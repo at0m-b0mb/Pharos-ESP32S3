@@ -207,7 +207,55 @@ static unsigned s_h_n;
  * and cost a third of the memory. The screen is not allowed to outbid the
  * radio: nothing on this glass is worth more than the thing it is reporting
  * on. */
-#define HOME_BEAM_BANDS 3
+/* FOUR, AND THEY ARE NESTED BY ANGLE RATHER THAN BY RADIUS.
+ *
+ * The beam was three annular bands stacked outward, each dimmer than the
+ * last, and it read as a flat brown wedge rather than as light. The reason
+ * is that it was softening along the wrong axis: light does not band with
+ * distance, and three steps of opacity across 80 px put two visible seams
+ * straight across the middle of the beam.
+ *
+ * What the eye reads as light is a soft EDGE. So all four spans now run the
+ * full length and differ only in how wide an angle they cover - 34, 24, 15
+ * and 8 degrees - each brighter than the one outside it. The result is a
+ * bright core fading sideways into nothing, with no seam anywhere along it,
+ * for one more object than before. */
+#define HOME_BEAM_BANDS 4
+
+/* Angular half-widths and opacities, outermost first. Kept as a table
+ * because they were tuned against a photograph of the glass and the next
+ * person to change them should be able to see what they are changing. */
+static const uint8_t k_beam_deg[HOME_BEAM_BANDS] = { 52, 38, 25, 13 };
+/* THE OUTER TWO ARE NEARLY INVISIBLE ON PURPOSE.
+ *
+ * At 16 and 34 over true black they still read as two distinct brown
+ * blocks - an AMOLED's black is so black that even a faint fill has a hard
+ * visible edge, which is the opposite of the usual assumption that low
+ * opacity hides a boundary. The outermost spans exist only to take the step
+ * out of the one inside them, so they are set below where that edge
+ * resolves and the beam ends in a gradient rather than a line. */
+static const uint8_t k_beam_opa[HOME_BEAM_BANDS] = { 7, 18, 45, 115 };
+
+/* THE BEAM LIVES ON THE RIM, NOT ACROSS THE FACE.
+ *
+ * A searchlight drawn from the lamp out to r=186 sweeps over everything in
+ * the lower half of the circle, and the lower half of this circle is where
+ * the six counters are. Photographed, the beam was drawn straight through
+ * CAMERAS and SKIMMERS. There is no opacity at which that is acceptable: a
+ * decoration that makes the content behind it harder to read has inverted
+ * its own priority.
+ *
+ * So it became the band the dots already live in - r=172 to 196, with the
+ * dots at 178 sitting inside it, which is also what it MEANS: the lamp is
+ * lighting that part of the rim, and the watch standing there is the one
+ * holding the radio. The tally's worst corner is at 170, so it clears by
+ * two pixels, and the dot arc deliberately skips the bottom notch, so the
+ * beam can never point at the sentence or the clock either.
+ *
+ * An annulus from r0 to r1 is an arc of width r1-r0 on an object 2*r1
+ * across. Getting that wrong is silent - the arc just lands somewhere else. */
+#define HOME_BEAM_R0 172
+#define HOME_BEAM_R1 196
 static lv_obj_t *s_h_beam[HOME_BEAM_BANDS];
 static int s_h_beam_at = -1;
 
@@ -943,6 +991,26 @@ static void log_touch(const char *what, unsigned tag)
  * actions - leave the page, then immediately act on whatever it landed on. */
 static bool s_long_fired;
 
+/* The pressed look, for whichever control the finger is actually on. Only
+ * the START pill has a drawn body to light; everywhere else the zone is
+ * invisible and there is nothing to show, which is correct - a quadrant of
+ * the screen is not a button and must not flash like one. */
+static void press_event(lv_event_t *e)
+{
+    (void)e;
+    if (s_b_go && !lv_obj_has_flag(s_b_go, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_set_style_bg_opa(s_b_go, 180, 0);
+    }
+}
+
+static void release_event(lv_event_t *e)
+{
+    (void)e;
+    if (s_b_go) {
+        lv_obj_set_style_bg_opa(s_b_go, LV_OPA_COVER, 0);
+    }
+}
+
 static void long_event(lv_event_t *e)
 {
     (void)e;
@@ -997,6 +1065,17 @@ static lv_obj_t *mk_zone(lv_obj_t *parent, int w, int h, int dx, int dy,
     lv_obj_add_flag(z, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_opa(z, LV_OPA_TRANSP, 0);
     lv_obj_add_event_cb(z, cb, LV_EVENT_CLICKED, (void *)(uintptr_t)tag);
+    /* ACKNOWLEDGE THE TOUCH THE INSTANT IT LANDS.
+     *
+     * Nothing on this glass reacted to a finger until the action completed,
+     * and starting a lens tears down and restarts the radio - so the gap
+     * between pressing and seeing anything was long enough to be read as
+     * "it did not register", which is what makes somebody press again, and
+     * hold longer, and trip the long press. Feedback is not decoration
+     * here; it is what stops the operator fighting the device. */
+    lv_obj_add_event_cb(z, press_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(z, release_event, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(z, release_event, LV_EVENT_PRESS_LOST, NULL);
     /* Every zone is also a way out. Whichever one the finger happens to be
      * over, holding it means "back" - so escaping never depends on having
      * found the right part of the glass first. */
@@ -1017,6 +1096,30 @@ static void zones_mode(bool detail)
 }
 
 /* ---- build ------------------------------------------------------------ */
+
+/* HOW LONG A PRESS HAS TO BE BEFORE IT MEANS "BACK".
+ *
+ * LVGL ships 400 ms, and every zone on this device treats a long press as
+ * back - so any tap held a fraction too long did not do the thing it was
+ * aimed at, it left the page. Four hundred milliseconds is a short press.
+ * A deliberate, aimed press on a small round screen held one-handed is
+ * routinely longer than that, and so is any press by somebody who is not
+ * sure the device heard them - which, because the previous press had
+ * silently gone back, was everybody.
+ *
+ * That is the "the button doesn't work" report, and it is not the button:
+ * the button was fine and the gesture underneath it was eating the press.
+ *
+ * 800 ms is long enough that holding is clearly deliberate and short enough
+ * that nobody waits for it. */
+#define HUD_LONG_PRESS_MS 800
+
+static void long_press_time_apply(void)
+{
+    for (lv_indev_t *d = lv_indev_get_next(NULL); d; d = lv_indev_get_next(d)) {
+        lv_indev_set_long_press_time(d, HUD_LONG_PRESS_MS);
+    }
+}
 
 bool pharos_hud_create(void)
 {
@@ -1149,16 +1252,9 @@ bool pharos_hud_create(void)
 
         /* The beam, UNDER everything, so the dots sit in it. */
         for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
-            /* THE BEAM STARTS OUTSIDE THE LAMP, NOT AT THE CENTRE.
-             *
-             * Drawn from r=34 it crossed the headline, and a wedge of
-             * colour under "quiet so far" makes the one word on the screen
-             * harder to read in order to decorate it. A lighthouse beam is
-             * seen leaving the lamp, not through it. From 112 it occupies
-             * the empty annulus the old face wasted and touches nothing. */
-            const int r0 = 112, r1 = PH_BEAM_R1 - 16;
-            const int a = r0 + (r1 - r0) * (int)i / HOME_BEAM_BANDS;
-            const int b = r0 + (r1 - r0) * (int)(i + 1) / HOME_BEAM_BANDS;
+            /* All four spans share the rim band; see HOME_BEAM_R0. */
+            const int a = HOME_BEAM_R0;
+            const int b = HOME_BEAM_R1;
             /* VALUE 100, NOT 0. mk_arc() ends with lv_arc_set_value(), and
              * a value of zero gives the indicator no extent - so the beam
              * was built, positioned, coloured and completely invisible.
@@ -1166,12 +1262,18 @@ bool pharos_hud_create(void)
              * value only has to be non-zero for there to be an indicator
              * at all. */
             s_h_beam[i] = mk_arc(p, b * 2, b - a, C_ACCENT, 100, 0,
-                                 PH_BEAM_WIDTH_DEG);
-            /* Square ends. mk_arc rounds its caps, which is right for a
-             * score needle and wrong for six abutting bands: each cap bulged
-             * past its neighbour and the beam read as a stack of lozenges
-             * rather than as light. */
-            lv_obj_set_style_arc_rounded(s_h_beam[i], false, LV_PART_INDICATOR);
+                                 k_beam_deg[i]);
+            /* ROUNDED ENDS, NOW THAT THE BANDS NEST BY ANGLE.
+             *
+             * Square ends were right while the bands were stacked radially
+             * and abutted each other - a rounded cap bulged past its
+             * neighbour and the beam read as a stack of lozenges. Nested by
+             * angle they do not abut, they overlap, and square ends draw
+             * four hard-edged rectangles one inside the next: the steps are
+             * the first thing the eye finds. Rounded caps let each span
+             * fade into the one below it, which is the whole point of
+             * nesting them. */
+            lv_obj_set_style_arc_rounded(s_h_beam[i], true, LV_PART_INDICATOR);
             show(s_h_beam[i], false);
         }
         /* A DOT AND, WHEN THERE IS ROOM, ITS NAME.
@@ -1228,7 +1330,10 @@ bool pharos_hud_create(void)
          * is the longest label, at PS_TYPE_MICRO. */
         for (unsigned i = 0; i < 6; i++) {
             const int dx = -84 + (int)(i % 3) * 84;
-            const int dy = (i < 3) ? 64 : 116;
+            /* 52 and 100, not 64 and 116: the beam is a rim band from 172
+             * and the lower row's outer corners reached 181 where they were.
+             * Two pixels of clearance, measured rather than eyeballed. */
+            const int dy = (i < 3) ? 52 : 100;
             s_h_tally_n[i] = mk_label(p, PS_TYPE_MICRO, C_DIMMER, dx,
                                       dy + 12, "");
             lv_obj_set_style_text_align(s_h_tally_n[i], LV_TEXT_ALIGN_CENTER, 0);
@@ -1628,6 +1733,8 @@ bool pharos_hud_create(void)
     s_zone_start = mk_zone(scr, 210, 72, 0, 130, nav_event, PHAROS_NAV_SELECT);
     show(s_zone_start, false);
 
+    long_press_time_apply();
+
     s_zone_page[0] = mk_zone(scr, 300, 74, 0, -186, nav_event, PHAROS_NAV_PREV);
     s_zone_page[1] = mk_zone(scr, 300, 74, 0,  186, nav_event, PHAROS_NAV_NEXT);
     show(s_zone_page[0], false);
@@ -1738,10 +1845,22 @@ void pharos_hud_splash(const char *version, bool fence_clean)
  * than as a second, unrelated ring.
  *
  * Degrees clockwise from 12 o'clock, matching pr_polar(). */
+/* WHERE A WATCH DOT SITS. ONE ANSWER, NOT TWO.
+ *
+ * This used to compute its own 225 + 270*i/(n-1) while ph_beam_deg()
+ * computed the same ring in pharos_halo.c, host-tested, from its own
+ * constants. Two copies of one geometry is a bug waiting for somebody to
+ * edit one of them - and somebody did: narrowing the dot arc to 200 degrees
+ * so the end dots stopped landing on the tally moved the BEAM and left the
+ * DOTS where they were, so the lamp pointed at empty rim and a dot still
+ * sat on the "S" of SKIMMERS. The host suite passed, because the host suite
+ * can only see the copy that lives in the engine.
+ *
+ * The beam and the dots describe the same ring, so they ask the same
+ * function. ph_beam_deg(i, i, ...) is its steady state. */
 static float home_dot_deg(unsigned i, unsigned n)
 {
-    if (n <= 1u) return 0.0f;
-    return 225.0f + 270.0f * (float)i / (float)(n - 1u);
+    return ph_beam_deg(i, i, n, 0);
 }
 
 static uint32_t home_dot_colour(uint8_t st)
@@ -1898,12 +2017,10 @@ void pharos_hud_home(const struct pharos_hud_home *h)
             /* lv_arc angles run from 3 o'clock; pharos bearings run from 12.
              * Ninety degrees between two conventions is the single easiest
              * mistake to make on this panel and it has been made twice. */
-            /* A cone: 45% of the full width at the lamp, all of it at the
-             * rim. A constant-width beam is a bar, and a bar is what the
-             * first version looked like. */
-            const float w = (float)PH_BEAM_WIDTH_DEG *
-                            (0.45f + 0.55f * (float)i /
-                             (float)(HOME_BEAM_BANDS - 1));
+            /* Each span is centred on the same bearing and differs only in
+             * how wide it is, so they nest and the overlap is what makes
+             * the core bright. */
+            const float w = (float)k_beam_deg[i];
             const float a0 = deg - 90.0f - w / 2.0f;
             lv_arc_set_angles(s_h_beam[i], (int32_t)a0, (int32_t)(a0 + w));
         }
@@ -1914,15 +2031,10 @@ void pharos_hud_home(const struct pharos_hud_home *h)
          * has to be, or three arcs invalidate themselves every frame for a
          * value that only changes when the verdict does. */
         set_arc_rgb(s_h_beam[i], rgb);
-        {
-            /* Quadratic falloff, so it dies away rather than stopping. */
-            const int k = (int)(HOME_BEAM_BANDS - i);
-            const int opa = 80 * k * k / (HOME_BEAM_BANDS * HOME_BEAM_BANDS);
-            if (lv_obj_get_style_arc_opa(s_h_beam[i], LV_PART_INDICATOR) !=
-                (lv_opa_t)opa) {
-                lv_obj_set_style_arc_opa(s_h_beam[i], (lv_opa_t)opa,
-                                         LV_PART_INDICATOR);
-            }
+        if (lv_obj_get_style_arc_opa(s_h_beam[i], LV_PART_INDICATOR) !=
+            (lv_opa_t)k_beam_opa[i]) {
+            lv_obj_set_style_arc_opa(s_h_beam[i], (lv_opa_t)k_beam_opa[i],
+                                     LV_PART_INDICATOR);
         }
     }
 
@@ -1960,7 +2072,12 @@ int pharos_hud_home_hit(int16_t x, int16_t y)
     /* Same layout the paint used, so the thing you press is the thing you
      * saw. A separate hit-test table is a second source of truth. */
     for (unsigned i = 0; i < s_h_n; i++) {
-        const pr_point_t pt = pr_polar(PS_RING_R - 28, home_dot_deg(i, s_h_n));
+        /* PD_RING_DOT_R, not PS_RING_R - 28. They happen to be the same
+         * number today and that is luck: this file has already shipped a
+         * layout that proved its clearances about r=168 while the HUD drew
+         * at 178, and the hit test is the half nobody photographs. The
+         * thing you press must be derived from the thing you saw. */
+        const pr_point_t pt = pr_polar(PD_RING_DOT_R, home_dot_deg(i, s_h_n));
         const int dx = (int)x - pt.x, dy = (int)y - pt.y;
         /* 30 px of slop, not 7: the dot is the TARGET, not the button. A
          * fingertip is ~9 mm and the dots are 14 px apart from nothing. */
@@ -2175,8 +2292,18 @@ void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
         set_text(s_l_score, num);
     }
 
-    set_line_fit(s_l_detail, PH_Y_DETAIL, PS_TYPE_LABEL, PS_TYPE_MICRO,
-                 d->detail);
+    /* THE SUPPORTING FIGURES ARE NOT FOR THE FRONT OF A LENS.
+     *
+     * "CH 1 HOPPING", "est 93.6/s peak 795", "score 58 caps 0x10" - every
+     * one of those is true, useful to somebody who already knows what this
+     * device does, and noise to everybody else. They were the second thing
+     * the eye landed on, directly under the verdict, so the face read as an
+     * instrument panel that happened to contain an answer rather than an
+     * answer with an instrument panel behind it.
+     *
+     * They are one tap away, on the detail page, which is where somebody
+     * goes when the verdict is not enough. Nothing is lost; it is ordered. */
+    show(s_l_detail, false);
 
     /* The drill banner owns its band outright; the context line only gets it
      * when no drill is running. */
@@ -2186,8 +2313,21 @@ void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
         set_text(s_l_ctx, "");
     }
 
-    /* EVIDENCE. */
-    evidence_set(d, rgb);
+    /* EVIDENCE IS THE SAME CALL, AND IT GOES WITH THEM.
+     *
+     * The bar is a good component and RATE / SHAPE / FORGE / AFTER is the
+     * vocabulary of the engine that produced it. A person who has not read
+     * the Watch design notes cannot tell what a lit FORGE means, and a bar
+     * whose segments cannot be named is a mystery with a colour. It belongs
+     * on the page that explains itself.
+     *
+     * What stays on the face is the shape of the thing over time - the
+     * pulse - which needs no vocabulary at all. */
+    for (unsigned i = 0; i < PH_EV_MAX; i++) {
+        show(s_l_ev[i], false);
+        show(s_l_ev_txt[i], false);
+    }
+    (void)evidence_set;
 
     /* THE PULSE. */
     for (unsigned i = 0; i < PHAROS_DISP_HISTORY; i++) {

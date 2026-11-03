@@ -1410,12 +1410,19 @@ static void nav_apply(void)
              * had happened. That is a bad thing for a monitor to be able to do
              * by accident. The pause is still available, as a labelled row on
              * the page this now opens. */
-            if (lens_switch("sys.ring")) {
-                s_view = VIEW_DETAIL;
-                s_detail_page = 0;
-                s_detail_cursor = 0;
-                ESP_LOGI(TAG, "watchtower: editing the ring");
-            }
+            /* A HOLD ON THE FRONT PAGE DOES NOTHING NOW.
+             *
+             * It used to open the ring editor - a settings page, reached by
+             * a gesture nothing on the glass mentions, from the one screen
+             * somebody is most likely to be holding while they walk. The
+             * hold is also what every other page uses for "back", so the
+             * single most practised gesture on the device had one screen
+             * where it meant "configure the rotation" instead, and pressing
+             * it there stopped the watchtower.
+             *
+             * The ring editor is in TOOLS, under its own name, where
+             * somebody who wants it can read what it is first. Home is
+             * already home; a hold here has nothing to go back to. */
             return;
         }
     }

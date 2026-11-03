@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "pharos_dial.h"
 #include "pharos_halo.h"
 #include "pharos_lens.h"
 #include "pharos_round.h"
@@ -542,8 +543,27 @@ static void test_the_beam_points_where_it_should(void)
      * edge, not at 12 o'clock - the watches describe the same 270 degrees
      * the gauge does, and the bottom of the rim stays clear for the clock
      * and the charge, which have nowhere else to go on this panel. */
-    CHECK_NEAR(ph_beam_deg(0, 0, 6, 0), (double)PH_NOTCH_HI, 0.01);
-    CHECK_NEAR(ph_beam_deg(5, 5, 6, 0), (double)PH_NOTCH_HI + 270.0, 0.01);
+    CHECK_NEAR(ph_beam_deg(0, 0, 6, 0), (double)PH_DOT_START, 0.01);
+    CHECK_NEAR(ph_beam_deg(5, 5, 6, 0),
+               (double)PH_DOT_START + (double)PH_DOT_SWEEP, 0.01);
+
+    /* AND THE DOTS MUST CLEAR THE TALLY, NOT ONLY THE NOTCH.
+     *
+     * The first fix moved them off the clock and onto the counters: at
+     * r=178 the gauge's end bearings are dy=+126, dx=+-126, which is the
+     * lower row of the tally. Checking "not in the notch" could never have
+     * caught that, because the collision was with content the notch rule
+     * knows nothing about. The dots now span 200 degrees about the top, so
+     * no dot may fall below the tally's lowest row. */
+    for (unsigned n = 2; n <= 16; n++) {
+        for (unsigned i = 0; i < n; i++) {
+            const pr_point_t p = pr_polar(PD_RING_DOT_R, ph_beam_deg(i, i, n, 0));
+            const int16_t dy = (int16_t)(p.y - PR_CY);
+            CHECK(dy < 120,
+                  "with %u watches, dot %u sits at dy=%d, on the tally",
+                  n, i, dy);
+        }
+    }
 
     /* NO WATCH DOT MAY LAND IN THE NOTCH. That is what the notch is for. */
     for (unsigned n = 2; n <= 16; n++) {
@@ -591,7 +611,8 @@ static void test_the_beam_points_where_it_should(void)
      * where dot 0 always sits - not at 12 o'clock. A single dot drawn
      * somewhere the ring never otherwise reaches reads as a different kind
      * of mark. */
-    CHECK_NEAR(ph_beam_deg(0, 0, 1, 0), (double)PH_NOTCH_HI, 0.01);
+    CHECK_NEAR(ph_beam_deg(0, 0, 1, 0),
+               (double)PH_DOT_START + (double)PH_DOT_SWEEP / 2.0, 0.01);
     CHECK_NEAR(ph_beam_deg(9, 9, 3, 0), ph_beam_deg(0, 0, 3, 0), 0.01);
 
     /* The beam's reach stays on the glass at its widest. */
