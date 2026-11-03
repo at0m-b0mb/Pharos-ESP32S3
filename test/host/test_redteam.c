@@ -317,9 +317,71 @@ static void test_flood_a_rate_falls_as_the_span_grows(void)
     }
 }
 
+/* THE URBAN GUARD, WITH THE GUARD ACTUALLY LOAD-BEARING.
+ *
+ * "VOLUME on its own cannot pass BUSY" is the clamp to 44 in pf_evaluate, and
+ * it is the single line that defeats this engine's whole false positive. The
+ * existing dense-city case above asserts score <= 44 - but that rooftop only
+ * ever reaches a RAW 35, so the clamp never fires and the assertion passes
+ * whatever the clamp is set to. Raising it to 49 (one band up: 45 is
+ * SUSPICIOUS) changed nothing anywhere in the suite.
+ *
+ * A busier block of flats does reach raw 46: the novelty curve tops out at 40
+ * and prefix reuse adds 6, because an estate where everyone has the same ISP's
+ * router really does put dozens of names behind one OUI. Every name here
+ * persists, every BSSID is globally administered, every beacon is fully
+ * dressed - one family, VOLUME, and nothing else. It is a city.
+ *
+ * So the guard is what holds it at 44, and this pins it there. */
+static void test_flood_the_urban_guard_is_load_bearing(void)
+{
+    banner("flood: volume alone is held at the top of BUSY, clamp engaged");
+
+    pf_engine_t e;
+    pf_verdict_t v;
+    pf_context_t camped = fctx(1000);
+
+    pf_reset(&e);
+    for (unsigned i = 0; i < 128u; i++) {
+        uint8_t b[6];
+        /* Three real vendor prefixes - an estate kitted out by one ISP. */
+        real_bssid(b, i % 3u, i);
+        char name[24];
+        snprintf(name, sizeof(name), "Resident_%03u_5G", i);
+        const uint64_t t0 = 20000ull * i;
+        /* And every one of them keeps beaconing, the way a real AP does. */
+        for (unsigned k = 0; k < 6u; k++) {
+            pf_observe_ies(&e, b, name, (uint8_t)strlen(name), 14,
+                           t0 + (uint64_t)k * 400000ull);
+        }
+    }
+    pf_evaluate(&e, &camped, &v);
+
+    /* The premise. If any of these stop holding the case has drifted and the
+     * assertions below would pass vacuously again - which is the bug this
+     * test exists to prevent, so they fail loudly instead. */
+    CHECK(v.raw_score > 44,
+          "premise: the clamp must actually be engaged (raw %u)", v.raw_score);
+    CHECK_EQ(v.families, PF_FAM_VOLUME);
+    CHECK(!(v.notes & PF_NOTE_SHORT),
+          "premise: the 49 short-window clamp must not be what is holding it");
+    CHECK(v.ceiling > 49,
+          "premise: the ceiling must not be what is holding it (ceiling %u)",
+          v.ceiling);
+
+    /* The guard itself. 44 is the top of BUSY; 45 is SUSPICIOUS. */
+    CHECK_EQ(v.score, 44);
+    CHECK_EQ(v.band, PF_BAND_BUSY);
+    CHECK(v.notes & PF_NOTE_URBAN, "and it is named as density, not churn");
+    CHECK(strcmp(v.headline,
+                 "Many networks, but they persist - a busy place, not a flood") == 0,
+          "an operator must be told it is a busy place, got \"%s\"", v.headline);
+}
+
 void test_flood(void)
 {
     test_flood_a_rate_falls_as_the_span_grows();
+    test_flood_the_urban_guard_is_load_bearing();
     test_flood_unmeasured_window_is_not_a_rate();
     test_flood_beacon_poverty();
     test_flood_rate_needs_a_real_denominator();
@@ -502,6 +564,19 @@ void test_opsec(void)
     po_assess(&empty, &empty, &r2);
     CHECK_EQ(r2.grade, PO_GRADE_GHOST);
     CHECK(!r2.invisible_to_hoppers, "a ghost is not 'invisible to hoppers' - it is invisible to all");
+    /* AND IT BLAMES NOBODY.
+     *
+     * Every component is zero, so there is no family to name - and the
+     * Footprint lens prints tell_name in a detail row on EVERY frame, whether
+     * or not anything was heard. The tie-breaks in dominant_tell() use >=, so
+     * the zero guard is the only thing stopping 0 >= 0 from electing the last
+     * >= branch: drop it and a silent room reports "forged identity ...
+     * loudest", in red, with nothing behind it. */
+    CHECK_EQ(r2.dominant_tell, PO_TELL_NONE);
+    CHECK(strcmp(r2.tell_name, po_tell_name(PO_TELL_NONE)) == 0,
+          "a ghost names no tell (got \"%s\")", r2.tell_name);
+    CHECK(strstr(r2.guidance, "No single family dominates") != NULL,
+          "ghost guidance claims no family it cannot show");
 
     /* Null hopping side is handled: worst-case still assessable. */
     po_assess(&camped, NULL, &r2);
@@ -539,6 +614,9 @@ void test_opsec(void)
         default: break;
         }
         po_assess(&fake, NULL, &r2);
+        /* The loop's own premise, asserted: the family carrying the points is
+         * the family named - and a verdict carrying none names none. */
+        CHECK_EQ(r2.dominant_tell, tells[i]);
         CHECK(strstr(r2.guidance, "evade") == NULL, "guidance never coaches evasion");
         CHECK(strstr(r2.guidance, "avoid detection") == NULL, "guidance is defensive");
     }

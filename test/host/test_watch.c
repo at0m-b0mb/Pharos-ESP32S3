@@ -997,10 +997,79 @@ static void test_watch_two_frames_cannot_silence_the_order_test(void)
           "(violations=%u)", bv.seq_violations);
 }
 
+/* A SILENT REFUSAL IS THE ONE OUTCOME THAT MUST NOT EXIST.
+ *
+ * The test above proves the order test cannot be switched off without leaving
+ * a mark - but it only ever drives the bound to 4096, and the refusal
+ * threshold is 3000. Everything it asserts is therefore also true of an engine
+ * whose two halves disagree about where the refusal starts, which is exactly
+ * the hole this test closes.
+ *
+ * seq_plausible() stops concluding at a bound of 3000. seq_unjudgeable() is
+ * what writes that refusal down. If the second threshold is ever moved above
+ * the first, every bound in between produces the forbidden outcome: the engine
+ * declines to judge AND declines to record that it declined. No violation
+ * counted, no note set, nothing in `forgery`. The report then reads as "I
+ * looked and found nothing" when the truth is "I was prevented from looking" -
+ * and those are different statements, which is the whole reason
+ * PW_NOTE_UNJUDGED exists.
+ *
+ * BOTH HALVES HAVE TO BE DRIVEN INTO THE BAND OR THE TEST PROVES NOTHING.
+ * The backward half is bounded by the beacon-to-deauth gap and the forward
+ * half by the beacon-to-beacon gap; whichever one lands above the band sets
+ * the note anyway and hides the other. So: deauth 200 ms after the inflating
+ * beacon (bound 3296) and the next beacon at 240 ms (bound 3936). Both sit
+ * inside [3000, 4000), and the forger matches the AP's level so the level test
+ * cannot speak for it either - the verdict's only remaining honest content is
+ * the admission that the order test was unanswerable. */
+static void test_watch_refusal_to_judge_is_never_silent(void)
+{
+    banner("watch: the order test may decline, but never in silence");
+
+    pw_engine_t e;
+    pw_verdict_t v;
+    const pw_context_t c = ctx_of(1000, 1000);
+
+    pw_reset(&e);
+    ap_t ap = mk_ap(0x19, -45, PHAROS_RSN_F_PRESENT, 400);
+    uint64_t t = T0;
+    for (int i = 0; i < 60; i++) {
+        ap.per_beacon = 400;      /* the inflating pair: 400 steps / 100 ms */
+        beacon(&e, &ap, t, 0);
+        t += 100000ull;
+        beacon(&e, &ap, t, 0);
+        /* Backward half: 200 ms after the beacon -> bound 3296. */
+        spoofed_deauth(&e, &ap, BCAST, t + 200000ull, 7, (uint16_t)(50 + i), -45);
+        /* Forward half: next beacon 240 ms after it -> bound 3936. */
+        t += 240000ull;
+    }
+    pw_evaluate(&e, t + 100000ull, &c, &v);
+
+    /* The refusal itself is legitimate: past a bound of 3000 every sequence
+     * value really is reachable. So this does not demand a violation. */
+    if (v.seq_violations == 0u && (v.forgery & PW_FORGE_SEQ_ORDER) == 0u) {
+        CHECK(v.notes & PW_NOTE_UNJUDGED,
+              "the order test declined to judge and said nothing about it: "
+              "violations=0, no PW_FORGE_SEQ_ORDER, and PW_NOTE_UNJUDGED "
+              "clear (notes=0x%x forgery=0x%x) - the report claims it found "
+              "nothing when it was prevented from looking",
+              v.notes, v.forgery);
+    }
+
+    /* And state the invariant directly, so it holds however the geometry
+     * lands: a bare verdict is only allowed when the test actually ran. */
+    CHECK(v.seq_violations != 0u || (v.forgery & PW_FORGE_SEQ_ORDER) ||
+              (v.notes & PW_NOTE_UNJUDGED),
+          "clean verdict from a forged-deauth flood with the order test "
+          "driven into its refusal band (notes=0x%x forgery=0x%x "
+          "violations=%u)", v.notes, v.forgery, v.seq_violations);
+}
+
 
 void test_watch(void)
 {
     test_watch_two_frames_cannot_silence_the_order_test();
+    test_watch_refusal_to_judge_is_never_silent();
     test_watch_bip_broadcast_is_not_forgery();
     test_watch_ceiling();
     test_watch_quiet();

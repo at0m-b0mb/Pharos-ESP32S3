@@ -140,6 +140,27 @@ void test_locate(void)
     pl_evaluate(&e, &v);
     CHECK(v.closeness >= 97, "top of the scale (got %u)", v.closeness);
 
+    /* ABOVE the top of the scale. The documented range is 0..100, and the
+     * test above feeds exactly PL_RSSI_NEAR, which lands on 100 whether or
+     * not the upper clamp exists - so it never tests the ceiling. A real
+     * walk-up does exceed it: standing beside a tracker reads -25 or -20 dBm,
+     * and the raw mapping is then 108 or 116. Without the clamp the face
+     * prints a closeness of 116 on a 0..100 gauge, and mid-hunt it prints it
+     * as "116 / 30" against its own confidence ceiling - a number past the
+     * ceiling its evidence earned, which is the one thing this firmware
+     * promises never to do. */
+    for (int r = -29; r <= 0; r++) {
+        pl_reset(&e, TARGET);
+        t = 1000000;
+        walk(&e, r, r, 12, 0, &t);
+        pl_evaluate(&e, &v);
+        CHECK(v.closeness == 100,
+              "a signal stronger than the scale pins at 100, not past it "
+              "(%d dBm gave %u)", r, v.closeness);
+        CHECK(v.confidence <= 100, "confidence stays on its own scale (got %u)",
+              v.confidence);
+    }
+
     /* Confidence is docked right after a deep fade below the peak (a body
      * stepped in front of the antenna). */
     pl_reset(&e, TARGET);

@@ -392,6 +392,122 @@ static void test_vigil_evidence_outranks_arrival(void)
     CHECK(kept, "the tag with locale evidence survives a crowd of strangers");
 }
 
+/* A TABLE WHERE *EVERYTHING* CARRIES TWO PLACES MUST REFUSE THE ARRIVAL.
+ *
+ * test_vigil_evidence_outranks_arrival above has ONE follower among thirty-one
+ * single-locale strangers, so the least evidential entry is always a stranger
+ * and the guard that protects two-locale tags is never the thing being
+ * exercised - the fall-through evicts noise either way. The guard only decides
+ * anything when the LEAST evidential entry in a full table already has two
+ * places, and nothing asserted that case.
+ *
+ * It is not a contrived one. Thirty-two trackers in other people's bags
+ * reaching two locales together is a bus, a train carriage or an office floor
+ * whose access points turned over in the evening - the header is explicit that
+ * locale turnover is evidence of movement, not proof, so this happens with
+ * nobody going anywhere. The quietest of those thirty-two is, by the file's
+ * own argument, the one worth keeping: BLE-Doubt measured separated AirTags
+ * going silent for up to an hour at a time.
+ *
+ * Relaxing the guard to three places evicts exactly that tag for a stranger
+ * seen once, and the operator is then told PERSISTENT - "keep watching" -
+ * about a stranger's Tile while the separated Find My tag that followed them
+ * across three places has been reduced to one place and dropped off the top
+ * of the device list. */
+static void test_vigil_two_places_outrank_a_full_table(void)
+{
+    banner("vigil: a table full of two-place tags refuses a new arrival");
+
+    /* Disjoint ten-bit landscapes: pairwise distance is the full 1000 permil,
+     * so each is unambiguously somewhere else. */
+    const uint32_t sig_a = 0x000003FFu;
+    const uint32_t sig_b = 0x000FFC00u;
+    const uint32_t sig_c = 0x3FF00000u;
+
+    pv_state_t s;
+    pv_reset(&s);
+    pv_set_moved(&s, true);
+
+    /* Place one. Tag 0x00 is a SEPARATED Find My tag - the device this lens
+     * exists to catch - among thirty-one strangers' Tiles. */
+    const uint8_t lost = mk_findmy(true);
+    pv_observe_locale(&s, sig_a, 1 * MIN);
+    see(&s, 0x00, lost, 1 * MIN);
+    const uint8_t tile = mk_service(0xFEED);
+    for (unsigned i = 1; i < PV_MAX_TAGS; i++) {
+        see(&s, (uint8_t)i, tile, 1 * MIN + i);
+    }
+
+    /* Place two: everybody travelled. The separated tag is heard once on
+     * arrival and then goes quiet, so it holds the OLDEST last_us of the
+     * thirty-two - it is what the eviction scan picks as "worst". */
+    pv_observe_locale(&s, sig_b, 10 * MIN);
+    const uint8_t lost2 = mk_findmy(true);
+    see(&s, 0x00, lost2, 10 * MIN);
+    const uint8_t tile2 = mk_service(0xFEED);
+    for (unsigned i = 1; i < PV_MAX_TAGS; i++) {
+        see(&s, (uint8_t)i, tile2, 11 * MIN + i);
+    }
+
+    unsigned least = 0xFFu;
+    for (unsigned i = 0; i < PV_MAX_TAGS; i++) {
+        if (s.tags[i].in_use && s.tags[i].n_locales < least) {
+            least = s.tags[i].n_locales;
+        }
+    }
+    CHECK_EQ(s.n, PV_MAX_TAGS);
+    CHECK_EQ(least, 2u);
+
+    /* THE ARRIVAL. A stranger's tracker, seen once, in a table where the
+     * least evidential entry already carries two places. */
+    const uint8_t tile3 = mk_service(0xFEED);
+    see(&s, 0xC1, tile3, 12 * MIN);
+
+    bool arrival = false, kept = false;
+    uint8_t want[6], newcomer[6];
+    addr_of(want, 0x00);
+    addr_of(newcomer, 0xC1);
+    for (unsigned i = 0; i < PV_MAX_TAGS; i++) {
+        if (!s.tags[i].in_use) { continue; }
+        if (memcmp(s.tags[i].addr, newcomer, 6) == 0) { arrival = true; }
+        if (memcmp(s.tags[i].addr, want, 6) == 0)     { kept = true; }
+    }
+    CHECK(!arrival, "an arrival seen once does not displace two-place evidence");
+    CHECK(kept, "the quietest two-place tag keeps its slot");
+
+    /* AND THE REASON IT MATTERS, stated as the thing the operator reads. The
+     * separated tag follows into a THIRD place, which is what lifts the
+     * verdict out of "stayed with you" and into "followed you". A tag evicted
+     * at place two cannot do that: it comes back as a first sighting. */
+    pv_observe_locale(&s, sig_c, 20 * MIN);
+    const uint8_t lost3 = mk_findmy(true);
+    see(&s, 0x00, lost3, 20 * MIN);
+    const uint8_t lost4 = mk_findmy(true);
+    see(&s, 0x00, lost4, 21 * MIN);
+
+    pv_verdict_t v;
+    pv_evaluate(&s, 22 * MIN, &v);
+    CHECK(v.band == PV_BAND_FOLLOWING,
+          "a tag across three places reads FOLLOWING, got %s (score %u)",
+          pv_band_name(v.band), v.score);
+    CHECK_EQ(v.worst_locales, 3u);
+    CHECK(v.worst_kind == PV_KIND_FINDMY_LOST,
+          "and the separated tag is the one named, got %s",
+          pv_kind_name(v.worst_kind));
+    CHECK(memcmp(v.worst_addr, want, 6) == 0,
+          "the named address is the follower, not a stranger (got ..:%02X)",
+          v.worst_addr[5]);
+    CHECK_EQ(v.n_following, PV_MAX_TAGS);
+
+    pv_tag_t t;
+    uint32_t mins = 0;
+    CHECK(pv_tag_at(&s, 0, 22 * MIN, &t, &mins), "the device list has a head");
+    CHECK(memcmp(t.addr, want, 6) == 0,
+          "and the operator is pointed at the follower (got ..:%02X)",
+          t.addr[5]);
+    CHECK_EQ(t.n_locales, 3u);
+}
+
 /* A BENIGN STRUCTURE IN FRONT OF A TRACKER MUST NOT HIDE IT.
  *
  * The file already paid for this once with an UNRECOGNISED prefix - "the
@@ -576,6 +692,7 @@ void test_vigil(void)
     test_vigil_short_findmy_is_not_separated();
     test_vigil_table_keeps_the_evidence();
     test_vigil_evidence_outranks_arrival();
+    test_vigil_two_places_outrank_a_full_table();
     test_vigil_google_find_my();
     test_vigil_named_tags();
     test_vigil_movement_gates_following();

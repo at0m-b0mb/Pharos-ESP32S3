@@ -235,6 +235,40 @@ void test_probe_grading(void)
     CHECK_EQ(v.grade, PP_GRADE_UNGRADED);
     CHECK(v.notes & PP_NOTE_THIN, "thin observation disclosed");
 
+    /* THE GATE IS AT FOUR, AND THREE IS THE SIDE THAT MATTERS.
+     *
+     * The honesty gate is the only thing stopping a device that happened to
+     * be in range for three frames from being handed "this is what good
+     * looks like". One probe tested above is far from the boundary; the
+     * off-by-one that moves the gate to three survives it. Three wildcard
+     * probes must still be a refusal, not an A+. */
+    pp_reset(&e);
+    seq = 50;
+    for (unsigned i = 0; i < 3u; i++) {
+        pp_probe_t thin = mk_probe(quiet, NULL, seq++, 0xAAAA1111u, 1000000ull * i);
+        pp_observe(&e, &thin);
+    }
+    CHECK_EQ(e.devices[0].probes, 3);
+    pp_grade_device(&e.devices[0], &v);
+    CHECK(v.grade == PP_GRADE_UNGRADED,
+          "three probes is not a grade (got %s)", pp_grade_name(v.grade));
+    CHECK(v.notes & PP_NOTE_THIN, "three probes must still disclose THIN");
+    CHECK(strstr(v.headline, "Too few probes") != NULL,
+          "headline must decline, not praise: %s", v.headline);
+    CHECK(strstr(pp_grade_advice(&v), "Stay in range longer") != NULL,
+          "advice must ask for more evidence: %s", pp_grade_advice(&v));
+
+    /* And the other side of the same gate: four is where judging starts. */
+    pp_reset(&e);
+    seq = 60;
+    for (unsigned i = 0; i < 4u; i++) {
+        pp_probe_t ok = mk_probe(quiet, NULL, seq++, 0xAAAA1111u, 1000000ull * i);
+        pp_observe(&e, &ok);
+    }
+    pp_grade_device(&e.devices[0], &v);
+    CHECK_EQ(v.grade, PP_GRADE_A_PLUS);
+    CHECK(!(v.notes & PP_NOTE_THIN), "four probes is enough to stop hedging");
+
     /* Volume of harmless names is not the same as exposure. */
     pp_reset(&e);
     seq = 200;
@@ -333,6 +367,52 @@ void test_probe_grading(void)
         pp_observe(&e, &p);
     }
     CHECK_EQ(e.devices[0].n_networks, PP_MAX_NETWORKS);
+
+
+    /* A+ IS A CLAIM OF SILENCE, AND ONLY SILENCE EARNS IT.
+     *
+     * The A+ arm of grade_of() is dead as written - the silent path returns
+     * before it, so every exposure that reaches the ladder is at least 1 -
+     * which means a one-off there is invisible to a test that only checks
+     * the good cases. PP_PLACE_GENERIC weighs exactly 1, so widening that
+     * arm by one hands "silent: passive scanning only" to a device whose
+     * own verdict records networks=1, narrowest=generic and
+     * PP_NOTE_DIRECTED. "Guest" is the commonest SSID in the world. */
+    pp_reset(&e);
+    seq = 900;
+    for (unsigned i = 0; i < 6; i++) {
+        pp_probe_t g = mk_probe(quiet, "Guest", seq++, 0xAAAA1111u,
+                                1000000ull * i);
+        pp_observe(&e, &g);
+    }
+    pp_grade_device(&e.devices[0], &v);
+    CHECK_EQ(v.networks, 1);
+    CHECK_EQ(v.exposure, 1);
+    CHECK(v.notes & PP_NOTE_DIRECTED, "a named probe is disclosed as directed");
+    CHECK(v.grade == PP_GRADE_A,
+          "one generic name is an A, not an A+ (got %s, exposure %u)",
+          pp_grade_name(v.grade), v.exposure);
+
+    /* The same rule stated once over every kind the table can classify: no
+     * verdict may pair an A+ with a network it admits to having named. */
+    static const char *const named_kinds[] = {
+        "Guest", "Public", "Hotspot", "Internet", "free wifi", "wireless",
+        "Default", "WiFi", "Costa", "btwifi", "amtrak", "hotel", "campus",
+        "tesla", "Acme Corp", "nhs", "bthub", "zzqq", NULL
+    };
+    for (unsigned i = 0; named_kinds[i]; i++) {
+        pp_reset(&e);
+        seq = (uint16_t)(1000 + i * 16);
+        for (unsigned k = 0; k < 6; k++) {
+            pp_probe_t p = mk_probe(quiet, named_kinds[i], seq++,
+                                    0xAAAA1111u, 1000000ull * k);
+            pp_observe(&e, &p);
+        }
+        pp_grade_device(&e.devices[0], &v);
+        CHECK(v.grade != PP_GRADE_A_PLUS,
+              "\"%s\" was named, so A+ is unearned (exposure %u, networks %u)",
+              named_kinds[i], v.exposure, v.networks);
+    }
 
     /* Vocabulary. */
     for (int g = PP_GRADE_UNGRADED; g <= PP_GRADE_F; g++) {
@@ -559,5 +639,89 @@ void test_power(void)
         const uint8_t pad[] = { 'n', 'e', 't', ' ', ' ' };
         CHECK(pharos_copy_printable(a, sizeof a, pad, sizeof pad) == 3,
               "trailing spaces were not trimmed");
+    }
+}
+
+/* THE EXPOSURE SCORE HAS A CEILING, AND THE CEILING IS LOAD-BEARING.
+ *
+ * pp_verdict_t::exposure is documented "0..100" and the lens paints it with
+ * o->ceiling = 100, but it is a uint8_t fed from an unsigned accumulator that
+ * can reach 12 * (22 + 6) + 12 = 348. Twelve healthcare names alone make 264.
+ *
+ * Without the clamp the sum does not merely overshoot the gauge, it wraps:
+ * 264 truncates to 8, grade_of(8) is A, and the worst-exposed phone in the
+ * room is reported as one of the best. k_probe_display() then picks its hero
+ * number with "v.exposure > worst.exposure", so the wrapped device loses the
+ * worst-device contest to a merely-bad one and vanishes from the headline
+ * entirely - a missed detection, not just a wrong number.
+ *
+ * The suite's other grading cases all sit under 100 by arithmetic, so nothing
+ * exercised the clamp. This walks the score up to saturation instead. */
+void test_probe_exposure_ceiling(void)
+{
+    banner("probe: the exposure score never exceeds the ceiling it is painted on");
+    pp_engine_t e;
+    pp_verdict_t v;
+    uint16_t seq;
+
+    /* Twelve healthcare names, each worth 22 and none of them looking unique
+     * (no digits, no punctuation), on a randomised address so no floor
+     * applies. Raw sum 264. */
+    static const char *const ward[] = {
+        "Hospital Ward Alpha", "Clinic Ward One", "Surgery Wing North",
+        "Medical Centre West", "Dental Practice East", "Pharmacy Counter Main",
+        "Health Visitor Team", "Patient Transport Bay", "Hospital Ward Beta",
+        "Clinic Reception Desk", "Surgery Theatre Blue", "Medical Records Room",
+        NULL
+    };
+    const uint8_t rnd[6] = { 0x9A, 0x11, 0x22, 0x33, 0x44, 0x55 }; /* LA bit set */
+    pp_reset(&e);
+    seq = 900;
+    feed(&e, rnd, ward, &seq, 0xFEEDu);
+    pp_grade_device(&e.devices[0], &v);
+
+    CHECK_EQ(v.networks, PP_MAX_NETWORKS);
+    CHECK_EQ(v.narrowest, PP_PLACE_HEALTHCARE);
+    CHECK(!(v.notes & PP_NOTE_UNIQUE_NAME), "no unique-name bonus in this set");
+    /* Saturated, not wrapped. 264 -> 100, never 8. */
+    CHECK_EQ(v.exposure, 100);
+    CHECK_EQ(v.grade, PP_GRADE_F);
+
+    /* And the ceiling holds at every count, with and without the unique-name
+     * bonus and the relink penalty - the sum crosses 100 at four names and
+     * crosses 255 at ten, so a single count would miss one failure or the
+     * other. */
+    static const char *const uniq[] = {
+        "Hospital 2024 Ward", "Clinic 2025 Annex", "Surgery 1987 Suite",
+        "Medical 3412 Block", "Dental 7781 Rooms", "Pharmacy 5520 Desk",
+        "Health 9043 Centre", "Patient 6610 Wing", "Hospital 4455 Lab",
+        "Clinic 8802 Theatre", "Surgery 1199 Bay", "Medical 7336 Store",
+        NULL
+    };
+    for (unsigned n = 1; n <= PP_MAX_NETWORKS; n++) {
+        for (unsigned set = 0; set < 2; set++) {
+            const char *const *src = set ? uniq : ward;
+            pp_reset(&e);
+            seq = 1000;
+            for (unsigned i = 0; i < n; i++) {
+                const uint16_t s = seq++;
+                pp_probe_t p = mk_probe(rnd, src[i], s, 0xFEEDu, 1000000ull * s);
+                pp_observe(&e, &p);
+            }
+            for (unsigned k = 0; k < 4; k++) { /* clear the thin-evidence gate */
+                const uint16_t s = seq++;
+                pp_probe_t p = mk_probe(rnd, NULL, s, 0xFEEDu, 1000000ull * s);
+                pp_observe(&e, &p);
+            }
+            pp_grade_device(&e.devices[0], &v);
+            CHECK(v.exposure <= 100,
+                  "%u %s names scored %u, past the 0..100 ceiling",
+                  n, set ? "unique" : "plain", v.exposure);
+            /* Monotone in the evidence: more revealing names can never read
+             * as a better grade. This is what the wrap actually broke. */
+            CHECK(!(n >= 4 && v.grade <= PP_GRADE_B),
+                  "%u %s healthcare names graded %s", n, set ? "unique" : "plain",
+                  pp_grade_name(v.grade));
+        }
     }
 }
