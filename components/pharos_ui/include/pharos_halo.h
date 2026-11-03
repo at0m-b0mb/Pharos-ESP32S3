@@ -311,6 +311,24 @@ uint32_t ph_face_colour(ph_face_t f, const struct pharos_lens_display *d,
 #define PH_NOTCH_LO   135
 #define PH_NOTCH_HI   225
 
+/* ---- where the watch dots sit ----------------------------------------
+ *
+ * TWO HUNDRED DEGREES, NOT THE GAUGE'S TWO HUNDRED AND SEVENTY.
+ *
+ * The dots followed the gauge's arc, which ends at 135 and 225 - and at
+ * r=178 those two bearings land at dy=+126, dx=+-126, which is exactly
+ * where the lower row of the tally's outer cells are. Photographed, a watch
+ * dot sat on the "S" of SKIMMERS. Moving the tally up only postpones it,
+ * because the collision is between two things both reaching for the widest
+ * part of the circle.
+ *
+ * The dots do not need the full sweep. 200 degrees centred on the top
+ * leaves the whole lower third of the rim to the counters, the sentence and
+ * the clock, and it reads better besides: a row of watches across the top
+ * of the face, with the lamp turning among them. */
+#define PH_DOT_START  260
+#define PH_DOT_SWEEP  200
+
 /* Is this bearing inside the gauge's opening? */
 bool ph_in_notch(float deg);
 

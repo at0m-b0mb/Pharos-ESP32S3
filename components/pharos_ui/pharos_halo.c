@@ -706,15 +706,17 @@ static float dot_deg(unsigned i, unsigned n)
      * and there is nowhere else on this panel they fit. Rendered, a watch
      * dot was drawn through the middle of "14:22".
      *
-     * So dot 0 sits at the notch's trailing edge, they run clockwise over
-     * the top, and dot n-1 lands on the leading edge. The gauge and the ring
-     * of watches then describe the same arc, which is also simply what it
-     * should look like. */
+     * The first fix ran them across the gauge's own 270 degrees, from 225
+     * over the top to 135. That cleared the clock and then collided with
+     * the tally instead: at r=178 those end bearings are dy=+126, dx=+-126,
+     * which is where the lower row of counters is. See PH_DOT_SWEEP - they
+     * span 200 degrees centred on the top now, which leaves the whole lower
+     * third of the rim to the content that lives there. */
     if (n <= 1) {
-        return (float)PH_NOTCH_HI;
+        return (float)PH_DOT_START + (float)PH_DOT_SWEEP / 2.0f; /* top */
     }
-    return (float)PH_NOTCH_HI +
-           (float)PS_GAUGE_SWEEP * (float)i / (float)(n - 1);
+    return (float)PH_DOT_START +
+           (float)PH_DOT_SWEEP * (float)i / (float)(n - 1);
 }
 
 float ph_beam_deg(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
