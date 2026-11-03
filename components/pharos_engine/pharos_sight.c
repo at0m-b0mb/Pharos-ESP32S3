@@ -115,11 +115,14 @@ static int rank(uint8_t cat)
 {
     switch (cat) {
     case PCAT_ATTACK:  return 5;
-    case PCAT_SKIMMER: return 4;
-    case PCAT_CAMERA:  return 3;
-    case PCAT_DRONE:   return 2;
-    case PCAT_TRACKER: return 1;
-    case PCAT_TOOL:    return 0;
+    case PCAT_CAMERA:  return 4;
+    case PCAT_DRONE:   return 3;
+    case PCAT_TRACKER: return 2;
+    case PCAT_TOOL:    return 1;
+    /* Last on purpose. A phone naming the networks it remembers is a fact
+     * about a BYSTANDER, not about the operator, and it must never be the
+     * sentence on the front page while something is actually happening. */
+    case PCAT_LEAK:    return 0;
     default:           return -1;
     }
 }

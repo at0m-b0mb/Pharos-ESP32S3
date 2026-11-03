@@ -186,18 +186,18 @@ static void test_the_filter_hides_guesses(void)
     const uint8_t a[6] = { 0x00, 0x25, 0xDF, 1, 1, 1 };
     const uint8_t c[6] = { 0xB4, 0x1E, 0x52, 2, 2, 2 };
     psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Axon body camera", a, 0);
-    psg_note(&b, PCAT_SKIMMER, PH_CONF_LOW, "maybe a skimmer", c, 0);
+    psg_note(&b, PCAT_LEAK, PH_CONF_LOW, "maybe a leak", c, 0);
 
     CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_MED), 1);
-    CHECK_EQ(psg_count(&b, PCAT_SKIMMER, PH_CONF_MED), 0);
-    CHECK_EQ(psg_count(&b, PCAT_SKIMMER, PH_CONF_LOW), 1);
+    CHECK_EQ(psg_count(&b, PCAT_LEAK, PH_CONF_MED), 0);
+    CHECK_EQ(psg_count(&b, PCAT_LEAK, PH_CONF_LOW), 1);
 
     /* ...and the headline obeys the same floor, or the counter and the
      * sentence would disagree about whether the thing exists. */
     char line[64];
     CHECK(psg_headline(&b, PH_CONF_MED, 0, line, sizeof(line)), "a headline");
     CHECK(strstr(line, "Axon") != NULL, "wrong headline: %s", line);
-    CHECK(strstr(line, "skimmer") == NULL,
+    CHECK(strstr(line, "leak") == NULL,
           "a LOW guess reached the headline under a MEDIUM floor: %s", line);
 }
 
@@ -297,8 +297,33 @@ static void test_the_headline_picks_what_matters(void)
           "an unnamed sighting should name its category: %s", line);
 }
 
+static void test_there_is_no_counter_for_what_we_cannot_see(void)
+{
+    banner("catalogue: no category may advertise a capability this device "
+           "has refused");
+
+    /* A SKIMMER CATEGORY WAS HERE AND IT COULD ONLY EVER READ ZERO.
+     *
+     * The card skimmers people want to find are classic Bluetooth and this
+     * radio is deaf to them; the BLE serial bridges it CAN see are reported
+     * as bridges and expressly not as skimmers, because the same module is
+     * in hobby electronics and door locks. A counter reading zero does not
+     * say "I cannot see these", it says "I looked and there are none" -
+     * which is the exact false reassurance pharos_vigil.h is loud about.
+     *
+     * So the rule, asserted rather than remembered: every category on the
+     * front page must have something in this firmware that can fill it. */
+    for (int c = 0; c < PCAT_N; c++) {
+        const char *l = pcat_cat_label((pcat_cat_t)c);
+        CHECK(strcmp(l, "SKIMMERS") != 0,
+              "a SKIMMERS counter is back, and nothing in this firmware can "
+              "ever fill it - see PV_BREDR_BLIND");
+    }
+}
+
 void test_catalogue(void)
 {
+    test_there_is_no_counter_for_what_we_cannot_see();
     test_no_row_claims_our_own_chip();
     test_every_grade_is_legal_for_its_source();
     test_a_randomised_address_matches_nothing();

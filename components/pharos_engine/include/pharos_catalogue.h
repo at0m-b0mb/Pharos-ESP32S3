@@ -92,10 +92,26 @@ typedef enum {
      * always says which, so the category never has to carry that weight. */
     PCAT_CAMERA = 0,
     PCAT_TRACKER,   /* item tags that travel with a person        */
-    PCAT_SKIMMER,   /* card skimmers                              */
+    /* THERE IS NO SKIMMER CATEGORY, AND THAT IS DELIBERATE.
+     *
+     * One was here, on the front page, reading zero. It could never read
+     * anything else: the card skimmers people actually want to find are the
+     * HC-05 and HC-06 modules documented in fuel-pump skimmers for a decade,
+     * those are CLASSIC Bluetooth, and this radio is deaf to them. The only
+     * thing it can see is the BLE serial-bridge family, which Vigil reports
+     * as a bridge and expressly refuses to call a skimmer, because the
+     * identical module sits inside hobby electronics and cheap door locks.
+     *
+     * A counter reading zero does not say "I cannot see these". It says
+     * "I looked, and there are none" - which is the exact false
+     * reassurance pharos_vigil.h is loud about: a quiet screen is not
+     * evidence that a pump is clean, and anyone told otherwise has been
+     * misled. Advertising a capability this device has deliberately
+     * refused is worse than a blank space, so there is a blank space. */
     PCAT_DRONE,     /* aircraft broadcasting Remote ID            */
     PCAT_ATTACK,    /* not a device: something being done to the air */
     PCAT_TOOL,      /* somebody else's pentest hardware           */
+    PCAT_LEAK,      /* a device broadcasting the networks it remembers */
     PCAT_N,
 } pcat_cat_t;
 

@@ -19,7 +19,7 @@ const char *pcat_cat_label(pcat_cat_t c)
     switch (c) {
     case PCAT_CAMERA:  return "CAMERAS";
     case PCAT_TRACKER: return "TRACKERS";
-    case PCAT_SKIMMER: return "SKIMMERS";
+    case PCAT_LEAK:    return "LEAKS";
     case PCAT_DRONE:   return "DRONES";
     case PCAT_ATTACK:  return "ATTACKS";
     case PCAT_TOOL:    return "TOOLS";
@@ -32,7 +32,7 @@ const char *pcat_cat_phrase(pcat_cat_t c)
     switch (c) {
     case PCAT_CAMERA:  return "a camera";
     case PCAT_TRACKER: return "a tracker";
-    case PCAT_SKIMMER: return "a card skimmer";
+    case PCAT_LEAK:    return "a device leaking names";
     case PCAT_DRONE:   return "a drone";
     case PCAT_ATTACK:  return "an attack";
     case PCAT_TOOL:    return "somebody's tooling";
