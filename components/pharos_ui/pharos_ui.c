@@ -814,8 +814,14 @@ static void paint_home(void)
     } else if (!s_tower_on) {
         snprintf(sub, sizeof(sub), "hold to start the %u watches", sum.armed);
     } else if (sum.worst_index >= 0 && sum.worst >= PTW_ELEVATED) {
-        snprintf(sub, sizeof(sub), "worst: %s",
-                 s_tower.w[sum.worst_index].name);
+        /* A DETECTOR'S NAME IS NOT AN ANSWER.
+         *
+         * This printed "worst: CENSUS", which tells the operator which part
+         * of this device's machinery is unhappy - the one fact they have no
+         * use for. The plain sentence lower down already names what was
+         * actually found, and the beam already says which watch is live, so
+         * the honest thing for this line to carry is neither. */
+        snprintf(sub, sizeof(sub), "watching this place");
     } else if (sum.latched_index >= 0) {
         /* WHAT HAPPENED WHILE NOBODY WAS LOOKING.
          *
@@ -834,12 +840,20 @@ static void paint_home(void)
                      s_tower.w[sum.latched_index].name, (unsigned)a);
         }
     } else {
-        const pharos_lens_t *live = pharos_lens_active();
-        if (live && live->purpose && live->purpose[0]) {
-            snprintf(sub, sizeof(sub), "%s", live->purpose);
-        } else {
-            snprintf(sub, sizeof(sub), "watching this place");
-        }
+        /* THE SECOND LINE MUST NOT CHANGE EVERY FIVE SECONDS.
+         *
+         * It used to print the ACTIVE LENS' purpose, and the ring hands the
+         * radio on every five seconds - so the line under the headline
+         * cycled "deauth attacks", "hacking hardware", "what phones leak"
+         * while nothing about the room had changed. Photographed twice in a
+         * row it said two different things, which makes a screen feel
+         * unstable and makes a reader distrust the line above it too.
+         *
+         * It is a property of the ROOM now, not of whichever detector
+         * happens to be holding the radio this second. Which detector that
+         * is, is already said by the beam - and said better, because the
+         * beam says it without using words. */
+        snprintf(sub, sizeof(sub), "watching this place");
     }
     h.sub = sub;
 
@@ -920,10 +934,22 @@ static void paint_home(void)
                 break;
             }
         }
-        char what[PSG_NAME];
-        snprintf(what, sizeof(what), "%s",
-                 say ? say : s_tower.w[sum.latched_index].name);
-        psg_note(&s_sight, PCAT_ATTACK, PH_CONF_HIGH, what, NULL, now);
+        /* A WATCH THAT IS NOT IN THAT TABLE IS NOT AN ATTACK.
+         *
+         * The first version fell back to the watch's own name, so ANY
+         * latched watch became an ATTACK - and Census latches routinely,
+         * because its job is to grade the neighbours' routers and plenty of
+         * them are badly configured. The glass read "ACT ON THIS" over
+         * "CENSUS, now" for somebody else's weak Wi-Fi three doors away.
+         *
+         * That is the same false alarm the display archetypes exist to
+         * prevent - a face deriving alarm from a number that is not alarm -
+         * arriving by a different road. Census, Spectrum, Survey and the
+         * rest describe a place; only the detectors in the table above are
+         * reporting something being DONE. No entry, no sighting. */
+        if (say) {
+            psg_note(&s_sight, PCAT_ATTACK, PH_CONF_HIGH, say, NULL, now);
+        }
     }
 
     /* Every category this device can name, including the ones at zero. The
@@ -945,6 +971,52 @@ static void paint_home(void)
      * name, the Survey's own plain line is the next best true thing - and
      * when that has nothing either, say so, because a blank row reads as a
      * component that failed rather than as a quiet room. */
+    /* THE HEADLINE AND THE COUNTERS MUST NOT DISAGREE.
+     *
+     * The headline came from the watchtower, which says "worth a look" when
+     * enough watches have reported SOMETHING - a neighbour's weak Wi-Fi, a
+     * busy channel. The counters below it come from the sightings book,
+     * which counts named things. So the glass could read "worth a look"
+     * over six zeros, and a reader has no way to resolve that except to
+     * stop trusting one of the two.
+     *
+     * The front page is about the ROOM, so the room wins. Anything the book
+     * has found names the headline; where it has found nothing, a tower
+     * that is merely interested is not a finding and the honest word is
+     * quiet. A tower that has LATCHED something, or that is not watching at
+     * all, still overrides both - those are facts about the device, and a
+     * fact about the device beats a fact about the room. */
+    {
+        const psg_item_t *worst = psg_worst(&s_sight, filter);
+        if (worst) {
+            switch ((pcat_cat_t)worst->cat) {
+            case PCAT_ATTACK:
+            case PCAT_SKIMMER:
+                h.headline = "ACT ON THIS";
+                if (h.worst_state < 3u) {
+                    h.worst_state = 3u;
+                }
+                break;
+            default:
+                h.headline = "WORTH A LOOK";
+                if (h.worst_state < 1u) {
+                    h.worst_state = 1u;
+                }
+                break;
+            }
+        } else if (sum.latched_index < 0 && sum.worst < PTW_ELEVATED) {
+            h.headline = "ALL QUIET";
+            h.worst_state = 0u;
+        }
+        /* ...and NOT WATCHING still beats everything, because a quiet room
+         * that nobody is listening to is the most dangerous sentence this
+         * screen can show. */
+        if (!s_tower_on && s_tower.n) {
+            h.headline = "NOT WATCHING";
+            h.worst_state = 2u;
+        }
+    }
+
     static char plain[64];
     if (!psg_headline(&s_sight, filter, now, plain, sizeof(plain))) {
         psv_report_t sv;
