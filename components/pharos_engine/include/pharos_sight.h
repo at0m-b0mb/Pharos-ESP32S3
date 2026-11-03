@@ -1,0 +1,128 @@
+/* Pharos - the sightings book: what has been found, by name
+ *
+ * Pure C, host-tested, no allocation.
+ *
+ * ---------------------------------------------------------------------------
+ * THE ONE PLACE THAT KNOWS WHAT IS HERE
+ *
+ * Twenty-one detectors ran continuously and each one knew a piece of the
+ * answer. The Survey accumulated statistics about the room; Aegis latched
+ * attacks; Vigil knew about trackers; Rival knew about somebody else's
+ * hardware. Nothing held all of it, so the front page could only show counts
+ * - "2 networks, 1 at risk" - and the actual answer, the one a person asks
+ * for, was four presses inside whichever lens happened to have found it:
+ *
+ *     WHAT IS HERE? An Axon body camera. A card skimmer. Somebody
+ *     deauthenticating clients off the network in this building.
+ *
+ * This is where every detector reports that. One book, written to by all of
+ * them, read by the front page. It is deliberately dumb - it does no
+ * detection and makes no judgements; it remembers what it was told, keeps
+ * one entry per thing, and can say which entry matters most.
+ *
+ * ---------------------------------------------------------------------------
+ * WHAT IT WILL NOT DO
+ *
+ *   1. IT NEVER INVENTS A NAME. An entry with no name is reported by its
+ *      category ("a camera"), never as a guess at a model. The name comes
+ *      from whoever found it, and that source had to be able to say why.
+ *
+ *   2. IT KEEPS THE GRADE. A sighting carries the confidence of the
+ *      signature that matched it, so the alert filter can keep a LOW guess
+ *      off the glass without the front page having to know what kind of
+ *      evidence produced it.
+ *
+ *   3. IT DOES NOT FORGET SILENTLY. The book is bounded; when it is full it
+ *      says so, and a caller that reports a count must say the count is a
+ *      floor. A number that quietly stops rising is worse than one that
+ *      admits its limit - the Survey learned that first.
+ *
+ *   4. NOTHING IDENTIFYING LEAVES. An address is held only to deduplicate,
+ *      exactly as the Survey holds its own, and is never displayed.
+ */
+#ifndef PHAROS_SIGHT_H
+#define PHAROS_SIGHT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "pharos_catalogue.h"
+#include "pharos_conf.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Thirty-two is what a room produces before the categories stop being
+ * useful. Past that the front page is counting, not naming, and the counts
+ * keep rising even though the book is full. */
+#define PSG_MAX 32
+
+/* The name is what goes on the glass, so it is sized for the glass: the
+ * headline band at PS_TYPE_BODY holds about this many characters, and a name
+ * that does not fit is the caller's problem to shorten rather than this
+ * file's to truncate silently. */
+#define PSG_NAME 28
+
+typedef struct {
+    char name[PSG_NAME];
+    uint8_t cat;      /* pcat_cat_t                                 */
+    uint8_t conf;     /* ph_conf_t - the signature's grade          */
+    uint8_t addr[6];
+    bool has_addr;
+    uint64_t first_us;
+    uint64_t last_us;
+} psg_item_t;
+
+typedef struct {
+    psg_item_t it[PSG_MAX];
+    unsigned n;
+    bool full;              /* the book filled; counts are a floor  */
+    unsigned seen[PCAT_N];  /* distinct things per category         */
+    uint64_t started_us;
+} psg_t;
+
+void psg_reset(psg_t *b, uint64_t now_us);
+
+/* Record a sighting.
+ *
+ * Idempotent per address: the same camera seen forty times is one entry with
+ * a moving last_us, which is what makes the counters mean "how many things"
+ * rather than "how many frames". A sighting with no address - an ATTACK, say,
+ * which is a thing happening rather than a thing present - deduplicates on
+ * its NAME instead, for the same reason.
+ *
+ * Returns true when this created a NEW entry, so a caller can chime once for
+ * a thing arriving rather than once per frame while it stays. */
+bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
+              const uint8_t addr[6], uint64_t now_us);
+
+/* How many distinct things in this category, at or above the filter. The
+ * front page counts with the operator's own floor applied, so lowering the
+ * filter shows more and raising it shows only what the registry confirms. */
+unsigned psg_count(const psg_t *b, pcat_cat_t cat, ph_conf_t filter);
+
+/* THE ONE THING WORTH PUTTING IN A SENTENCE.
+ *
+ * Not the newest and not the nearest - the one whose category matters most,
+ * and within a category the most recent. The order is the order a person
+ * cares in: something being done to you beats something watching you beats
+ * something following you beats hardware sitting there.
+ *
+ * Returns NULL when nothing passes the filter, which is a real answer and
+ * the common one. */
+const psg_item_t *psg_worst(const psg_t *b, ph_conf_t filter);
+
+/* The sentence for the front page: "an Axon body camera, 2 min ago".
+ *
+ * Writes at most `cap` bytes and returns false when there is nothing to say,
+ * leaving `buf` empty - a caller must then say something true about having
+ * found nothing, rather than printing a blank line that reads as a fault. */
+bool psg_headline(const psg_t *b, ph_conf_t filter, uint64_t now_us,
+                  char *buf, unsigned cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PHAROS_SIGHT_H */

@@ -1,0 +1,916 @@
+/* Host tests for HALO, the second design system.
+ *
+ * The same discipline test_style.c set for LUMEN, applied to what replaced
+ * it: whether a thing fits on a circle is arithmetic, and arithmetic gets
+ * proved on a laptop rather than discovered in a photograph. Four kinds of
+ * claim are checked here.
+ *
+ *   THE CONTRACT. The domain accents are chrome and may never collide with
+ *   the four frozen verdict colours. A refresh that made "Wi-Fi green" would
+ *   put an instrument's identity in the palette that means "nothing to do
+ *   here", and after that a green on the glass means two things.
+ *
+ *   THE ARCHETYPE. The whole point of deriving the face shape from the
+ *   display contract is that a lens cannot get it wrong. So the derivation
+ *   is tested against the exact shapes the twenty-one shipping lenses
+ *   produce, including the two that caused real bugs - a closeness reading
+ *   painted on the threat palette, and a full battery painted red.
+ *
+ *   THE GEOMETRY. Every band in the rhythm has to hold the text it is for,
+ *   at the size it is set in, inside PR_SAFE_R. The chord table in the header
+ *   is asserted so the comment cannot rot.
+ *
+ *   THE RULES THAT KEEP IT HONEST. An unsourced claim cannot be graded above
+ *   LOW; a registry hit cannot be graded below MEDIUM; the evidence bar drops
+ *   segments it cannot draw legibly rather than shrinking them all.
+ */
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "pharos_halo.h"
+#include "pharos_lens.h"
+#include "pharos_round.h"
+#include "pharos_style.h"
+#include "test_support.h"
+
+/* ---- the contract ----------------------------------------------------- */
+
+static int chan_gap(uint32_t a, uint32_t b)
+{
+    const int dr = (int)((a >> 16) & 0xFF) - (int)((b >> 16) & 0xFF);
+    const int dg = (int)((a >> 8) & 0xFF) - (int)((b >> 8) & 0xFF);
+    const int db = (int)(a & 0xFF) - (int)(b & 0xFF);
+    /* Rough perceptual distance. Not CIE anything - the question here is
+     * "could somebody confuse these at arm's length on an AMOLED", and
+     * weighted RGB answers that well enough to catch the drafts that matter.
+     * Green is weighted hardest because the eye resolves it hardest. */
+    return (int)sqrt((double)(2 * dr * dr + 4 * dg * dg + 3 * db * db));
+}
+
+static void test_accents_are_not_verdicts(void)
+{
+    banner("halo: an instrument's identity may not borrow a verdict colour");
+
+    const uint32_t verdict[] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
+    const char *vname[] = { "GOOD", "WARN", "HIGH", "BAD" };
+
+    for (int d = 0; d < PH_DOM_N; d++) {
+        const uint32_t a = ph_domain_colour((ph_domain_t)d);
+        for (unsigned v = 0; v < 4; v++) {
+            const int gap = chan_gap(a, verdict[v]);
+            CHECK(gap > 90,
+                  "domain %s accent %06x is %d from verdict %s %06x - too close",
+                  ph_domain_name((ph_domain_t)d), a, gap, vname[v], verdict[v]);
+        }
+    }
+
+    /* And they have to be distinguishable from EACH OTHER, or the wayfinding
+     * they exist for does not work. Eight marks that are eight shades of the
+     * same blue is one mark. */
+    for (int i = 0; i < PH_DOM_N; i++) {
+        for (int j = i + 1; j < PH_DOM_N; j++) {
+            const int gap = chan_gap(ph_domain_colour((ph_domain_t)i),
+                                     ph_domain_colour((ph_domain_t)j));
+            CHECK(gap > 40, "domains %s and %s are only %d apart",
+                  ph_domain_name((ph_domain_t)i), ph_domain_name((ph_domain_t)j),
+                  gap);
+        }
+    }
+}
+
+static void test_domain_is_read_off_the_id(void)
+{
+    banner("halo: the domain comes from the lens id, not from a second list");
+
+    CHECK_EQ(ph_domain_of("wifi.watch"), PH_DOM_WIFI);
+    CHECK_EQ(ph_domain_of("wifi.census"), PH_DOM_WIFI);
+    CHECK_EQ(ph_domain_of("ble.vigil"), PH_DOM_BLE);
+    CHECK_EQ(ph_domain_of("rf.rival"), PH_DOM_RF);
+    CHECK_EQ(ph_domain_of("mic.whisper"), PH_DOM_AUDIO);
+    CHECK_EQ(ph_domain_of("net.roster"), PH_DOM_NET);
+    CHECK_EQ(ph_domain_of("train.footprint"), PH_DOM_TRAIN);
+    CHECK_EQ(ph_domain_of("sys.audit"), PH_DOM_SYSTEM);
+    CHECK_EQ(ph_domain_of("air.remoteid"), PH_DOM_AIR);
+
+    /* An unknown prefix is the device talking about itself, which is the
+     * honest answer and not a crash. */
+    CHECK_EQ(ph_domain_of("quantum.tachyon"), PH_DOM_SYSTEM);
+    CHECK_EQ(ph_domain_of(NULL), PH_DOM_SYSTEM);
+
+    /* THE DOT IS THE DELIMITER AND A PREFIX MATCH WITHOUT IT IS A BUG.
+     *
+     * `wifiscanner` is not a Wi-Fi lens, it is a different tool whose name
+     * starts with the same four bytes. A substring match here would put it
+     * in the Wi-Fi family on the browse screen and under a sky-blue glyph,
+     * which is a quiet lie about what the operator is holding. */
+    CHECK_EQ(ph_domain_of("wifiscanner"), PH_DOM_SYSTEM);
+    CHECK_EQ(ph_domain_of("wifi"), PH_DOM_SYSTEM);
+    CHECK_EQ(ph_domain_of("systemic.thing"), PH_DOM_SYSTEM);
+}
+
+/* ---- the archetype ---------------------------------------------------- */
+
+static struct pharos_lens_display mk(const char *big, bool has_score,
+                                     uint8_t score, bool has_alert,
+                                     uint8_t alert)
+{
+    struct pharos_lens_display d;
+    memset(&d, 0, sizeof(d));
+    snprintf(d.big, sizeof(d.big), "%s", big);
+    d.has_score = has_score;
+    d.score = score;
+    d.has_alert = has_alert;
+    d.alert = alert;
+    return d;
+}
+
+static void test_archetype_is_derived_not_chosen(void)
+{
+    banner("halo: the face shape comes from the contract, so a lens cannot "
+           "get it wrong");
+
+    /* Watch: a score that IS a threat scale. Gauge, verdict colour. */
+    struct pharos_lens_display w = mk("85", true, 85, false, 0);
+    CHECK_EQ(ph_archetype_of(&w), PH_FACE_VERDICT);
+    CHECK(ph_face_has_gauge(ph_archetype_of(&w)), "watch has a gauge");
+    CHECK_EQ(ph_face_colour(PH_FACE_VERDICT, &w, PH_DOM_WIFI),
+             ps_score_colour(85));
+
+    /* Census: a score that is NOT a threat scale - it grades the neighbours'
+     * routers, which is worth knowing and is not an attack on you. The gauge
+     * is drawn in chrome and the AURA comes from the alert. This is the case
+     * that made the home ring shout ALERT because somebody down the hall had
+     * WPS switched on. */
+    struct pharos_lens_display c = mk("58", true, 58, true, 1);
+    CHECK_EQ(ph_archetype_of(&c), PH_FACE_GRADED);
+    CHECK_EQ(ph_face_colour(PH_FACE_GRADED, &c, PH_DOM_WIFI),
+             ps_alert_colour(1));
+
+    /* THE TWO BUGS THIS ENUM EXISTS TO MAKE UNREPRESENTABLE.
+     *
+     * Locate's number is closeness to a transmitter you are deliberately
+     * walking towards. Drawn on the threat palette it went RED as you got
+     * nearer your own target. sys.audit's number is battery charge; at 100%
+     * it painted alarm red. Both were a face deriving threat from a number
+     * that was not threat. Here the archetype decides where colour comes
+     * from, so neither can recur without this test failing. */
+    struct pharos_lens_display loc = mk("92", true, 92, true, 0);
+    CHECK_EQ(ph_archetype_of(&loc), PH_FACE_GRADED);
+    CHECK(ph_face_colour(PH_FACE_GRADED, &loc, PH_DOM_WIFI) != PS_BAD,
+          "walking TOWARD your own target must not paint the glass red");
+
+    struct pharos_lens_display batt = mk("100", true, 100, true, 0);
+    CHECK(ph_face_colour(PH_FACE_GRADED, &batt, PH_DOM_SYSTEM) != PS_BAD,
+          "a full battery must not paint the glass red");
+
+    /* Roster: a count. No score, so no gauge at all - drawing one was the
+     * lie, because the arc was claiming to measure an inventory. */
+    struct pharos_lens_display r = mk("11", false, 0, false, 0);
+    CHECK_EQ(ph_archetype_of(&r), PH_FACE_COUNT);
+    CHECK(!ph_face_has_gauge(ph_archetype_of(&r)), "a count has no gauge");
+
+    /* Ring: a selection. `11 of 16` is not a count and must not be rounded
+     * up to one - the half this refuses to ignore is what makes it a
+     * selection. */
+    struct pharos_lens_display ring = mk("11 of 16", false, 0, false, 0);
+    CHECK_EQ(ph_archetype_of(&ring), PH_FACE_STATE);
+
+    /* Ward with nothing chosen, Probe listening: states, not numbers.
+     *
+     * Note which field this reads. `big` is sixteen bytes and holds the
+     * METRIC - "0 / 60", "11" - while the sentence an operator reads as the
+     * verdict is `band`, which is twenty-four. Deriving the archetype from
+     * `band` would have been the obvious mistake: every face has a band, so
+     * every face would have looked like a state. */
+    struct pharos_lens_display ward = mk("--", false, 0, false, 0);
+    snprintf(ward.band, sizeof(ward.band), "no network chosen");
+    CHECK_EQ(ph_archetype_of(&ward), PH_FACE_STATE);
+
+    /* A count is not coloured by alarm it does not have: counting eleven
+     * devices is neither good news nor bad. Colouring it green taught people
+     * Roster had cleared the room, when it had only finished counting. */
+    CHECK_EQ(ph_face_colour(PH_FACE_COUNT, &r, PH_DOM_NET),
+             ph_domain_colour(PH_DOM_NET));
+
+    /* ...but a count whose lens DOES raise an alert still shows it. Vigil
+     * counts tags and means it when one is following you. */
+    struct pharos_lens_display v = mk("6", false, 0, true, 3);
+    CHECK_EQ(ph_face_colour(PH_FACE_COUNT, &v, PH_DOM_BLE), ps_alert_colour(3));
+
+    CHECK_EQ(ph_archetype_of(NULL), PH_FACE_STATE);
+}
+
+/* ---- the rhythm ------------------------------------------------------- */
+
+static void test_every_band_holds_its_text(void)
+{
+    banner("halo: every band in the rhythm fits the chord it sits on");
+
+    /* The chord table quoted in pharos_halo.h, asserted so that it cannot
+     * rot into a comment nobody believes. */
+    const struct { int16_t dy; int16_t chord; } k[] = {
+        { -196, 216 }, { -150, 333 }, { -112, 388 }, { -72, 424 },
+        {    0, 448 }, {   64, 429 }, {  112, 388 }, { 152, 329 },
+        {  192, 230 },
+    };
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        const int16_t got = (int16_t)(pr_chord_halfwidth(PR_SAFE_R, k[i].dy) * 2);
+        CHECK(abs(got - k[i].chord) <= 2,
+              "chord at dy=%d is %d, the header says %d",
+              k[i].dy, got, k[i].chord);
+    }
+
+    /* Each band, with the longest string it is specified to hold and the
+     * type step it is set in. These are not guesses - they are the widest
+     * values the shipping lenses actually produce, which is the measurement
+     * the old face skipped and paid for with SENTINEL written through its
+     * own headline. */
+    const struct {
+        int16_t dy;
+        ps_type_t t;
+        unsigned chars;
+        const char *what;
+    } band[] = {
+        { PH_Y_CHARGE,   PS_TYPE_LABEL,  5, "charge: '100%'" },
+        { PH_Y_IDENT,    PS_TYPE_TITLE, 10, "lens name: 'FOOTPRINT'" },
+        { PH_Y_SIM,      PS_TYPE_LABEL, 16, "drill banner" },
+        { PH_Y_HERO,     PS_TYPE_HERO,  14, "verdict: 'BUSY AIRSPACE'" },
+        { PH_Y_METRIC,   PS_TYPE_METRIC, 3, "the number" },
+        { PH_Y_WHY,      PS_TYPE_LABEL, 20, "one finding" },
+        { PH_Y_ACTION,   PS_TYPE_LABEL, 22, "what to do" },
+        { PH_Y_FOOT,     PS_TYPE_MICRO,  8, "page pips" },
+    };
+    for (unsigned i = 0; i < sizeof(band) / sizeof(band[0]); i++) {
+        /* MEASURED WITH THE BAND RULE, NOT THE CHORD.
+         *
+         * ps_capacity answers against a radius, and the caller then has to
+         * decide which radius - the glass, or the gauge's inner edge. Both
+         * are wrong somewhere: the glass lets text run under the track, and
+         * the inner edge throws away the bottom of the panel where the track
+         * is not drawn. The action line, which lives in the notch, measures
+         * 9 characters by the second rule and 23 by the truth. */
+        const unsigned cap = ph_band_capacity(band[i].t, band[i].dy);
+        CHECK(cap >= band[i].chars,
+              "%s needs %u chars at dy=%d, the band allows %u",
+              band[i].what, band[i].chars, band[i].dy, cap);
+    }
+
+    /* THE BANDS MAY NOT OVERLAP, AND THAT IS NOT OBVIOUS BY INSPECTION.
+     *
+     * LUMEN's drill banner sat at CONTEXT-30, which put its top edge at -130
+     * while a full-height activity bar reached -127. They touched on the
+     * Footprint render. The banner is the one thing on this device that must
+     * never be ambiguous, so HALO gives it a reserved band - and this check
+     * is what keeps it reserved. */
+    const int16_t pulse_bottom = (int16_t)(PH_Y_PULSE + PH_PULSE_H / 2);
+    const int16_t sim_top = (int16_t)(PH_Y_SIM - PS_TYPE_PX[PS_TYPE_LABEL]);
+    CHECK(sim_top > pulse_bottom,
+          "the drill banner's top (%d) is inside the pulse (bottom %d)",
+          sim_top, pulse_bottom);
+
+    const int16_t ev_bottom = (int16_t)(PH_Y_EVIDENCE + PH_EV_H / 2);
+    const int16_t evlabel_top =
+        (int16_t)(PH_Y_EVLABEL - PS_TYPE_PX[PS_TYPE_LABEL] / 2);
+    CHECK(evlabel_top >= ev_bottom,
+          "the evidence labels (%d) overlap their own bar (%d)",
+          evlabel_top, ev_bottom);
+}
+
+static void test_the_pulse_fits_and_is_never_invisible(void)
+{
+    banner("halo: the pulse spans its band, and a quiet second still draws");
+
+    int16_t x, y, w, h, minx = 32767, maxx = -32768;
+    for (unsigned i = 0; i < PHAROS_DISP_HISTORY; i++) {
+        CHECK(ph_pulse_bar(i, PHAROS_DISP_HISTORY, 0, PR_CX, PH_Y_PULSE + PR_CY,
+                           &x, &y, &w, &h),
+              "bar %u of %u does not fit", i, (unsigned)PHAROS_DISP_HISTORY);
+        if (x < minx) { minx = x; }
+        if (x + w > maxx) { maxx = (int16_t)(x + w); }
+
+        /* A QUIET SECOND DRAWS A STUB, NOT NOTHING.
+         *
+         * Sixteen seconds of nothing drawn as nothing is a blank patch of
+         * glass, and a blank patch of glass cannot be told from a component
+         * that failed to render. "Is it frozen?" was a real question asked of
+         * the face before this one. */
+        CHECK(h >= PH_PULSE_MIN_H, "a quiet bar is %d high - invisible", h);
+    }
+    CHECK(maxx - minx <= PH_PULSE_W, "the pulse spans %d, its band is %d",
+          maxx - minx, PH_PULSE_W);
+
+    /* Both edges clear the glass at this band. */
+    CHECK((int16_t)(PR_CX - pr_chord_halfwidth(PR_SAFE_R, PH_Y_PULSE)) < minx,
+          "the pulse's left edge is off the glass");
+    CHECK((int16_t)(PR_CX + pr_chord_halfwidth(PR_SAFE_R, PH_Y_PULSE)) > maxx,
+          "the pulse's right edge is off the glass");
+
+    /* A full bar fills the band and grows UPWARD from the baseline. */
+    ph_pulse_bar(0, PHAROS_DISP_HISTORY, 255, PR_CX, PH_Y_PULSE + PR_CY,
+                 &x, &y, &w, &h);
+    CHECK_EQ(h, PH_PULSE_H);
+
+    int16_t y_quiet, h_quiet;
+    ph_pulse_bar(0, PHAROS_DISP_HISTORY, 0, PR_CX, PH_Y_PULSE + PR_CY,
+                 &x, &y_quiet, &w, &h_quiet);
+    CHECK_EQ(y + h, y_quiet + h_quiet); /* a common baseline */
+
+    /* More bars than the band holds is a refusal, not a squeeze. A clamped
+     * bar stacks on its neighbour and reads as one tall event that never
+     * happened. */
+    CHECK(!ph_pulse_bar(0, 64, 128, PR_CX, PH_Y_PULSE + PR_CY, &x, &y, &w, &h),
+          "64 bars should not fit and should say so");
+}
+
+/* ---- the evidence bar -------------------------------------------------- */
+
+static void test_evidence_bar_weights_and_drops(void)
+{
+    banner("halo: segment width is contribution, and what cannot be read is "
+           "dropped rather than shrunk");
+
+    const int16_t avail = (int16_t)(pr_chord_halfwidth(PH_INNER_R, PH_Y_EVIDENCE) * 2);
+    ph_ev_seg_t seg[PH_EV_MAX];
+    unsigned dropped = 0;
+
+    /* Watch's four families with a realistic spread. */
+    const uint8_t weight[4] = { 34, 6, 30, 0 };
+    const ph_conf_t conf[4] = { PH_CONF_HIGH, PH_CONF_LOW, PH_CONF_HIGH,
+                                PH_CONF_MED };
+    unsigned n = ph_ev_layout(weight, 4, 0x07, conf, avail, seg, PH_EV_MAX,
+                              &dropped);
+    CHECK(n > 0, "the bar drew nothing at %d px", avail);
+
+    /* The bar spans its full track: a bar that stops short reads as a
+     * progress meter, which it is not. */
+    const int16_t left = seg[0].x;
+    const int16_t right = (int16_t)(seg[n - 1].x + seg[n - 1].w);
+    CHECK_EQ(right - left, avail);
+    CHECK_EQ(left, (int16_t)(PR_CX - avail / 2));
+
+    /* Order is lit-first, then strongest-first. The heaviest family leads. */
+    CHECK_EQ(seg[0].family, 0);
+    CHECK(seg[0].w >= seg[1].w, "the heavier family gets the wider segment");
+
+    /* No segment is below the floor, ever. Below it a segment cannot hold a
+     * label and cannot be touched, and a mark the operator can neither read
+     * nor interrogate is worse than one that is not there. */
+    for (unsigned i = 0; i < n; i++) {
+        CHECK(seg[i].w >= PH_EV_MIN_W, "segment %u is %d px - unreadable",
+              i, seg[i].w);
+        CHECK(ps_touchable(seg[i].w, PH_EV_H + PS_TYPE_PX[PS_TYPE_LABEL]) ||
+              seg[i].w >= PR_TOUCH_MIN,
+              "segment %u is %d px wide - a fingertip is %d",
+              i, seg[i].w, PR_TOUCH_MIN);
+    }
+
+    /* A family that did NOT fire is still laid out, because "shape never
+     * fired" is most of why a verdict stayed low, and an evidence display
+     * that shows only what fired cannot say it. That was the one genuinely
+     * good thing about the four fixed chips and it is kept. */
+    bool saw_unlit = false;
+    for (unsigned i = 0; i < n; i++) {
+        if (!seg[i].lit) {
+            saw_unlit = true;
+        }
+    }
+    CHECK(saw_unlit, "the bar hides the families that did not fire");
+
+    /* A narrow track drops the weakest and SAYS SO, rather than shrinking
+     * everything until nothing is legible - which is what a naive
+     * proportional layout does and is how instrument panels become
+     * unreadable. */
+    n = ph_ev_layout(weight, 4, 0x0F, conf, 100, seg, PH_EV_MAX, &dropped);
+    CHECK(n >= 1 && n <= 2, "a 100 px track took %u segments", n);
+    CHECK_EQ(dropped, 4 - n);
+    for (unsigned i = 0; i < n; i++) {
+        CHECK(seg[i].w >= PH_EV_MIN_W, "a dropped-down segment is still legible");
+    }
+
+    /* Nothing fired at all: equal shares, because weighting by zero would
+     * put the whole bar on whichever family happened to be first. */
+    const uint8_t zero[4] = { 0, 0, 0, 0 };
+    n = ph_ev_layout(zero, 4, 0x00, conf, avail, seg, PH_EV_MAX, &dropped);
+    CHECK(n > 1, "a quiet bar still shows its families");
+    for (unsigned i = 1; i < n; i++) {
+        CHECK(abs(seg[i].w - seg[0].w) <= 1,
+              "a quiet bar is not in equal shares (%d vs %d)",
+              seg[i].w, seg[0].w);
+    }
+
+    /* Degenerate inputs answer, they do not crash. */
+    CHECK_EQ(ph_ev_layout(weight, 4, 0x0F, conf, 0, seg, PH_EV_MAX, &dropped), 0);
+    CHECK_EQ(ph_ev_layout(NULL, 0, 0, NULL, avail, seg, PH_EV_MAX, &dropped), 0);
+    CHECK_EQ(ph_ev_layout(weight, 4, 0x0F, conf, avail, NULL, 0, &dropped), 0);
+}
+
+/* ---- confidence -------------------------------------------------------- */
+
+static void test_confidence_cannot_overclaim(void)
+{
+    banner("halo: an unsourced claim cannot be graded above LOW");
+
+    /* The rule that makes a grade mean anything. Without it the grade is a
+     * number an author typed next to a guess. */
+    CHECK(ph_conf_legal(PH_CONF_LOW, PH_SRC_OBSERVED), "observed+LOW is fine");
+    CHECK(!ph_conf_legal(PH_CONF_MED, PH_SRC_OBSERVED),
+          "an observation we cannot source is not MEDIUM confidence");
+    CHECK(!ph_conf_legal(PH_CONF_HIGH, PH_SRC_OBSERVED), "nor HIGH");
+    CHECK(!ph_conf_legal(PH_CONF_HIGH, PH_SRC_NONE), "nor unsourced at all");
+
+    /* ...and the other failure, which is the one that HIDES findings: a row
+     * that IS in the registry, graded LOW, is filtered out by an operator's
+     * default floor and never seen. */
+    CHECK(!ph_conf_legal(PH_CONF_LOW, PH_SRC_IEEE),
+          "a registry hit graded LOW would be filtered away");
+    CHECK(ph_conf_legal(PH_CONF_HIGH, PH_SRC_IEEE), "registry+HIGH is fine");
+    CHECK(ph_conf_legal(PH_CONF_MED, PH_SRC_IEEE),
+          "an ODM block consistent with a vendor is MEDIUM");
+    CHECK(ph_conf_legal(PH_CONF_HIGH, PH_SRC_STANDARD),
+          "a field decoded from a published standard is HIGH");
+
+    CHECK(!ph_conf_legal(PH_CONF_N, PH_SRC_IEEE), "out of range is not legal");
+    CHECK(!ph_conf_legal(PH_CONF_HIGH, PH_SRC_N), "out of range is not legal");
+}
+
+static void test_low_confidence_is_a_different_mark(void)
+{
+    banner("halo: LOW is drawn as a different kind of mark, not a fainter one");
+
+    /* The first draft ran 100/60/25 percent fills. On an AMOLED at arm's
+     * length a 25% fill and a 60% fill are the same grey, and asking
+     * somebody to tell two greys apart to learn whether the device is sure
+     * is not a confidence display. */
+    CHECK(ph_conf_outline_only(PH_CONF_LOW), "LOW is an outline");
+    CHECK(!ph_conf_outline_only(PH_CONF_MED), "MEDIUM is filled");
+    CHECK(!ph_conf_outline_only(PH_CONF_HIGH), "HIGH is filled");
+    CHECK(ph_conf_fill_pct(PH_CONF_HIGH) > ph_conf_fill_pct(PH_CONF_MED) + 25,
+          "HIGH and MEDIUM must not be two similar greys (%u vs %u)",
+          ph_conf_fill_pct(PH_CONF_HIGH), ph_conf_fill_pct(PH_CONF_MED));
+}
+
+static void test_the_filter_defaults_closed_enough(void)
+{
+    banner("halo: the alert filter ships at MEDIUM, and it is a floor");
+
+    /* A detector shipped wide open teaches its operator to ignore it in the
+     * first hour, and then the one real finding arrives into a habit of
+     * dismissal. Somebody who wants everything can ask; nobody can un-learn
+     * the habit. */
+    CHECK_EQ(PH_FILTER_DEFAULT, PH_CONF_MED);
+
+    CHECK(ph_alert_passes(PH_CONF_HIGH, PH_CONF_MED), "HIGH passes a MED floor");
+    CHECK(ph_alert_passes(PH_CONF_MED, PH_CONF_MED), "MED passes a MED floor");
+    CHECK(!ph_alert_passes(PH_CONF_LOW, PH_CONF_MED), "LOW does not");
+    CHECK(ph_alert_passes(PH_CONF_LOW, PH_CONF_LOW),
+          "an operator who lowers the floor sees everything");
+    CHECK(!ph_alert_passes(PH_CONF_MED, PH_CONF_HIGH),
+          "an operator who raises it sees only the registry");
+
+    /* A filter value from stale NVS must not open the gate. */
+    CHECK(!ph_alert_passes(PH_CONF_LOW, (ph_conf_t)99),
+          "a corrupt stored filter falls back to the default, not to wide open");
+}
+
+/* ---- glyphs ------------------------------------------------------------ */
+
+static void test_glyphs_stay_in_their_box(void)
+{
+    banner("halo: every glyph stroke stays inside the mark it is drawn in");
+
+    const char *ids[] = { "wifi.watch", "ble.vigil", "rf.rival", "mic.whisper",
+                          "net.roster", "air.remoteid", "train.footprint",
+                          "sys.audit", "nonsense" };
+
+    for (unsigned k = 0; k < sizeof(ids) / sizeof(ids[0]); k++) {
+        const ph_glyph_t *g = ph_glyph_of(ids[k]);
+        CHECK(g != NULL, "%s has no glyph", ids[k]);
+        CHECK(g->n > 0 && g->n <= PH_GLYPH_MAX, "%s has %u strokes", ids[k],
+              g ? g->n : 0);
+
+        /* The identity row sits at PH_Y_IDENT, left of the lens name. Check
+         * the mark there, at the size it is actually drawn. */
+        const int16_t cx = PR_CX - 90, cy = PR_CY + PH_Y_IDENT;
+        for (unsigned i = 0; i < g->n; i++) {
+            int16_t x0, y0, x1, y1;
+            CHECK(ph_glyph_stroke(g, i, cx, cy, PH_GLYPH_SIZE,
+                                  &x0, &y0, &x1, &y1),
+                  "%s stroke %u did not place", ids[k], i);
+
+            /* Inside its own box... */
+            const int16_t half = PH_GLYPH_SIZE / 2 + 1;
+            CHECK(abs(x0 - cx) <= half && abs(x1 - cx) <= half &&
+                  abs(y0 - cy) <= half && abs(y1 - cy) <= half,
+                  "%s stroke %u escapes its box", ids[k], i);
+
+            /* ...and inside the glass. A mark drawn off the panel is the
+             * same bug as text drawn off the panel, and the only reason it
+             * has never happened is that there were no marks. */
+            CHECK(pr_radius_of(x0, y0) <= PR_SAFE_R &&
+                  pr_radius_of(x1, y1) <= PR_SAFE_R,
+                  "%s stroke %u escapes the glass", ids[k], i);
+        }
+        CHECK(!ph_glyph_stroke(g, g->n, cx, cy, PH_GLYPH_SIZE,
+                               &(int16_t){ 0 }, &(int16_t){ 0 },
+                               &(int16_t){ 0 }, &(int16_t){ 0 }),
+              "%s: stroke past the end should refuse", ids[k]);
+    }
+
+    /* A SYMMETRIC MARK MUST STAY SYMMETRIC AFTER SCALING.
+     *
+     * Truncation towards zero shortens the negative half of a stroke pair by
+     * a pixel and lengthens nothing, so a centred glyph leans left. It is
+     * invisible in a unit test that only checks bounds and obvious on glass
+     * at 26 px, which is the wrong order to find it in. */
+    const ph_glyph_t *w = ph_glyph_of("wifi.watch");
+    int16_t ax0, ay0, ax1, ay1;
+    ph_glyph_stroke(w, 0, 0, 0, PH_GLYPH_SIZE, &ax0, &ay0, &ax1, &ay1);
+    int16_t bx0, by0, bx1, by1;
+    ph_glyph_stroke(w, 2, 0, 0, PH_GLYPH_SIZE, &bx0, &by0, &bx1, &by1);
+    CHECK_EQ(ax0, -bx1); /* the Wi-Fi arc's two outer strokes mirror */
+    CHECK_EQ(ay0, by1);
+}
+
+/* ---- the beam ---------------------------------------------------------- */
+
+static void test_the_beam_points_where_it_should(void)
+{
+    banner("halo: the beam points at the watch holding the radio");
+
+    /* Steady state: it sits on its dot. Dot 0 is at the notch's trailing
+     * edge, not at 12 o'clock - the watches describe the same 270 degrees
+     * the gauge does, and the bottom of the rim stays clear for the clock
+     * and the charge, which have nowhere else to go on this panel. */
+    CHECK_NEAR(ph_beam_deg(0, 0, 6, 0), (double)PH_NOTCH_HI, 0.01);
+    CHECK_NEAR(ph_beam_deg(5, 5, 6, 0), (double)PH_NOTCH_HI + 270.0, 0.01);
+
+    /* NO WATCH DOT MAY LAND IN THE NOTCH. That is what the notch is for. */
+    for (unsigned n = 2; n <= 16; n++) {
+        for (unsigned i = 0; i < n; i++) {
+            float d = ph_beam_deg(i, i, n, 0);
+            while (d >= 360.0f) { d -= 360.0f; }
+            CHECK(!ph_in_notch(d) || d == (float)PH_NOTCH_LO ||
+                  d == (float)PH_NOTCH_HI,
+                  "with %u watches, dot %u lands at %.1f - inside the notch, "
+                  "on top of the clock", n, i, (double)d);
+        }
+    }
+    CHECK_EQ(ph_beam_opa(0, 0, 0), 255);
+    CHECK_EQ(ph_beam_opa(2, 2, 9999), 255);
+
+    /* A handover starts at the old dot and ends at the new one. */
+    const float a = ph_beam_deg(0, 3, 6, 0);
+    const float b = ph_beam_deg(0, 3, 6, PH_BEAM_SWEEP_MS);
+    CHECK_NEAR(a, ph_beam_deg(0, 0, 6, 0), 0.01);
+    CHECK_NEAR(b, ph_beam_deg(3, 3, 6, 0), 0.01);
+    CHECK(b > a, "the beam travels toward the new watch");
+
+    /* Monotone across the sweep: it never backs up, which would read as a
+     * glitch rather than a handover. */
+    float prev = a;
+    for (uint32_t t = 0; t <= PH_BEAM_SWEEP_MS; t += 25) {
+        const float cur = ph_beam_deg(0, 3, 6, t);
+        CHECK(cur >= prev - 0.01f, "the beam went backwards at t=%u", t);
+        prev = cur;
+    }
+
+    /* It DIMS through the transit, so it does not read as illuminating the
+     * watches it crosses - which is the exact claim the faded-dot scheme
+     * exists to avoid making. */
+    CHECK(ph_beam_opa(0, 3, PH_BEAM_SWEEP_MS / 2) < 160,
+          "the beam stays bright through the handover");
+    CHECK_EQ(ph_beam_opa(0, 3, PH_BEAM_SWEEP_MS), 255);
+
+    /* ...and past the sweep it has arrived, however late the tick is. */
+    CHECK_NEAR(ph_beam_deg(0, 3, 6, 999999), b, 0.01);
+
+    /* Degenerate ring sizes answer rather than divide by zero. */
+    CHECK_NEAR(ph_beam_deg(0, 0, 0, 0), 0.0, 0.01);
+    /* One watch has no arc to spread along, so it sits at the notch edge
+     * where dot 0 always sits - not at 12 o'clock. A single dot drawn
+     * somewhere the ring never otherwise reaches reads as a different kind
+     * of mark. */
+    CHECK_NEAR(ph_beam_deg(0, 0, 1, 0), (double)PH_NOTCH_HI, 0.01);
+    CHECK_NEAR(ph_beam_deg(9, 9, 3, 0), ph_beam_deg(0, 0, 3, 0), 0.01);
+
+    /* The beam's reach stays on the glass at its widest. */
+    for (unsigned i = 0; i < 11; i++) {
+        const float deg = ph_beam_deg(i, i, 11, 0);
+        for (int e = -1; e <= 1; e += 2) {
+            const pr_point_t p =
+                pr_polar(PH_BEAM_R1, deg + (float)e * PH_BEAM_WIDTH_DEG / 2.0f);
+            CHECK(pr_radius_of(p.x, p.y) <= PR_SAFE_R,
+                  "the beam's edge escapes the glass at dot %u", i);
+        }
+    }
+}
+
+static void test_the_gauge_and_its_ceiling(void)
+{
+    banner("halo: the ceiling is an arc, and it is inside the track");
+
+    /* LUMEN drew the ceiling as a TICK, and three different people read it
+     * as "the score should be here". It is a range - everything past it was
+     * unreachable - so HALO draws it as one, on its own hairline inside the
+     * track. Inside, not on: a mark on the track competes with the score. */
+    CHECK(PH_CEIL_R < PH_RING_R - PH_RING_W / 2,
+          "the ceiling hairline (%d) is inside the score track (%d..%d)",
+          PH_CEIL_R, PH_RING_R - PH_RING_W / 2, PH_RING_R + PH_RING_W / 2);
+    CHECK(PH_RING_R + PH_RING_W / 2 <= PR_SAFE_R,
+          "the score track's outer edge escapes the glass");
+
+    /* Content on a gauge page is budgeted against the TRACK, not the glass.
+     * Fitted against PR_SAFE_R, the outer two evidence chips sat on top of
+     * the arc - that shipped. */
+    CHECK(PH_INNER_R < PH_CEIL_R,
+          "working radius %d is not inside the ceiling hairline %d",
+          PH_INNER_R, PH_CEIL_R);
+}
+
+static void test_the_track_is_not_the_glass(void)
+{
+    banner("halo: content is checked against the gauge track, not only the "
+           "edge of the panel");
+
+    /* THE REGRESSION THIS EXISTS FOR, AND IT IS MINE.
+     *
+     * HALO's first draft put a status rail at dy=-200 carrying the charge.
+     * It clears the GLASS comfortably - the chord there is 202 px and "100%"
+     * needs 40 - and the first version of this test checked exactly that and
+     * passed. It sits at radius 208, which is square inside a track drawn
+     * from 199 to 213. The identical mistake had already shipped twice in
+     * LUMEN. A test that checks text against the panel edge and not against
+     * the arc drawn 18 px inside it will keep passing it. */
+    CHECK(!ph_box_clears_gauge(0, -200, 40, PS_TYPE_PX[PS_TYPE_LABEL]),
+          "a rail at dy=-200 is inside the track and must be refused");
+
+    /* ...and where the charge actually went: the notch the gauge leaves
+     * open at the bottom. */
+    CHECK(ph_box_clears_gauge(0, PH_Y_CHARGE, 40, PS_TYPE_PX[PS_TYPE_LABEL]),
+          "the charge readout in the notch must be accepted");
+
+    /* THE ARC'S ENDS STILL DO NOT WORK, AND THE CORNER IS WHY.
+     *
+     * A horizontal box 30 degrees off the top clears on its near edge and
+     * fouls on its far corner. A centre-point or edge-midpoint test passes
+     * it; this one must not. */
+    CHECK(!ph_box_clears_gauge(104, -180, 40, PS_TYPE_PX[PS_TYPE_LABEL]),
+          "the arc's end still has no room, and the corner is the reason");
+
+    /* Every band in the rhythm, at the widest content it is specified to
+     * carry, against the track rather than the glass. */
+    const struct { int16_t dy; ps_type_t t; unsigned chars; const char *what; } b[] = {
+        { PH_Y_SIM,     PS_TYPE_LABEL,  16, "drill banner" },
+        { PH_Y_HERO,    PS_TYPE_HERO,   14, "verdict word" },
+        { PH_Y_METRIC,  PS_TYPE_METRIC,  3, "the number" },
+        { PH_Y_WHY,     PS_TYPE_LABEL,  20, "one finding" },
+        { PH_Y_ACTION,  PS_TYPE_LABEL,  22, "what to do" },
+        { PH_Y_FOOT,    PS_TYPE_MICRO,   8, "page pips" },
+        { PH_Y_CHARGE,  PS_TYPE_LABEL,   5, "charge" },
+    };
+    for (unsigned i = 0; i < sizeof(b) / sizeof(b[0]); i++) {
+        const int16_t w = ps_text_w(b[i].t, b[i].chars);
+        CHECK(ph_box_clears_gauge(0, b[i].dy, w, PS_TYPE_PX[b[i].t]),
+              "%s (%d x %d at dy=%d) fouls the track or the glass",
+              b[i].what, w, PS_TYPE_PX[b[i].t], b[i].dy);
+    }
+
+    /* THE IDENTITY ROW IS A GROUP, AND THE GROUP IS WHAT IS DRAWN.
+     *
+     * Testing the lens name alone understates it by the glyph and its gap -
+     * 36 px, which is exactly the margin this band did not have. Measure the
+     * thing that goes on the glass, not the largest piece of it. */
+    const int16_t ident_w = (int16_t)(PH_GLYPH_SIZE + PH_IDENT_GAP +
+                                      ps_text_w(PS_TYPE_TITLE, 10));
+    CHECK(ph_box_clears_gauge(0, PH_Y_IDENT, ident_w, PS_TYPE_PX[PS_TYPE_TITLE]),
+          "the identity group (%d px) fouls the track at dy=%d",
+          ident_w, PH_Y_IDENT);
+
+    /* The pulse is the widest thing on the face; check its corners too. */
+    CHECK(ph_box_clears_gauge(0, PH_Y_PULSE, PH_PULSE_W, PH_PULSE_H),
+          "the pulse fouls the track");
+
+    /* The evidence bar is budgeted against PH_INNER_R, so it must clear. */
+    const int16_t ev = (int16_t)(pr_chord_halfwidth(PH_INNER_R, PH_Y_EVIDENCE) * 2);
+    CHECK(ph_box_clears_gauge(0, PH_Y_EVIDENCE, ev, PH_EV_H),
+          "the evidence bar fouls the track");
+
+    /* The notch itself: straight down is in it, straight up is not, and a
+     * negative bearing is normalised rather than silently mis-answered. */
+    CHECK(ph_in_notch(180.0f), "straight down is the notch");
+    CHECK(ph_in_notch((float)PH_NOTCH_LO), "the notch includes its edges");
+    CHECK(ph_in_notch((float)PH_NOTCH_HI), "the notch includes its edges");
+    CHECK(!ph_in_notch(0.0f), "straight up is the arc");
+    CHECK(!ph_in_notch(90.0f), "the right-hand side is the arc");
+    CHECK(!ph_in_notch(-10.0f), "a negative bearing is 350, not the notch");
+    CHECK(!ph_in_notch(710.0f), "a bearing past 360 is normalised");
+    CHECK(ph_in_notch(540.0f), "540 is 180 and is the notch");
+}
+
+static void test_a_long_line_steps_down_before_it_is_cut(void)
+{
+    banner("halo: a line that will not fit is set smaller before it is cut");
+
+    char out[80];
+    bool whole = false;
+
+    /* The exact string whose truncation cost the operator the half that says
+     * what to DO. It is 40 characters; the action band holds 22 at
+     * PS_TYPE_LABEL and 25 at PS_TYPE_MICRO, so it still has to be cut -
+     * but it is cut VISIBLY, at the end, with an ellipsis, and the caller is
+     * told. The old interface cut it silently and returned nothing. */
+    ps_type_t t = ph_fit_line("Broad, spoofed deauth. Preserve the log.",
+                              PH_Y_ACTION, PH_BAND, PS_TYPE_LABEL,
+                              PS_TYPE_MICRO, out, sizeof(out), &whole);
+    CHECK(!whole, "that line does not fit and the caller must be told");
+    CHECK_EQ(t, PS_TYPE_MICRO);
+    CHECK(strlen(out) >= 3 && strcmp(out + strlen(out) - 3, "...") == 0,
+          "a cut line must END in an ellipsis, so the reader can see it: %s",
+          out);
+    CHECK(strncmp(out, "Broad, spoofed", 14) == 0, "the front survives: %s", out);
+
+    /* A line that fits at the largest step is NOT shrunk. Stepping down when
+     * there is room would make every short string tiny for no reason. */
+    t = ph_fit_line("QUIET", PH_Y_WHY, PH_BAND, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                    out, sizeof(out), &whole);
+    CHECK(whole, "a short line fits");
+    CHECK_EQ(t, PS_TYPE_LABEL);
+    CHECK(strcmp(out, "QUIET") == 0, "and is not touched");
+
+    /* A line that fits only at the smaller step gets the smaller step and
+     * keeps every character. This is the case that matters, and it is real
+     * engine vocabulary: Watch's "unprotected, MFP offered" is 24 characters
+     * against a why band that holds 22 at PS_TYPE_LABEL. Before this it was
+     * cut to "unprotected, MFP offe" - which inverts the finding, because
+     * the half that was dropped is the half that says the network had
+     * protection available and the frame did not use it. */
+    t = ph_fit_line("unprotected, MFP offered", PH_Y_ACTION, PH_BAND,
+                    PS_TYPE_LABEL, PS_TYPE_MICRO, out, sizeof(out), &whole);
+    CHECK(whole, "24 characters must survive at the smaller step");
+    CHECK_EQ(t, PS_TYPE_MICRO);
+    CHECK(strcmp(out, "unprotected, MFP offered") == 0, "whole: %s", out);
+
+    /* ...and one that already fits at the larger step is left there.
+     *
+     * Both of these are 24 characters. The action band holds 23 at
+     * PS_TYPE_LABEL and the why band holds 26, so the SAME string steps
+     * down on one row and not on the other - which is the entire reason
+     * this is a function of dy and not a constant. */
+    t = ph_fit_line("unprotected, MFP offered", PH_Y_WHY, PH_BAND,
+                    PS_TYPE_LABEL, PS_TYPE_MICRO, out, sizeof(out), &whole);
+    CHECK(whole && t == PS_TYPE_LABEL,
+          "24 characters fit the why band as-is");
+
+    /* Degenerate inputs answer rather than crash or invent. */
+    CHECK_EQ(ph_fit_line(NULL, 0, PH_BAND, PS_TYPE_HERO, PS_TYPE_MICRO, out,
+                         sizeof(out), &whole), PS_TYPE_MICRO);
+    CHECK(whole && out[0] == '\0', "nothing to say is said as nothing");
+    ph_fit_line("x", 0, PH_BAND, PS_TYPE_HERO, PS_TYPE_MICRO, NULL, 0, &whole);
+    CHECK(!whole, "no buffer is not a fit");
+
+    /* A tiny output buffer truncates to the buffer, never past it. */
+    char tiny[6];
+    ph_fit_line("a much longer line than this", PH_Y_WHY, PH_BAND,
+                PS_TYPE_LABEL, PS_TYPE_MICRO, tiny, sizeof(tiny), &whole);
+    CHECK(strlen(tiny) < sizeof(tiny), "the buffer was overrun: %zu",
+          strlen(tiny));
+}
+
+static void test_the_notch_is_worth_fourteen_characters(void)
+{
+    banner("halo: the action line is measured where it is, not where the "
+           "gauge is");
+
+    /* The whole reason ph_band_halfwidth exists. At PH_Y_ACTION the gauge is
+     * not drawn - that is the notch - so budgeting against its inner edge
+     * throws away more than half the line. */
+    const unsigned by_inner = ps_capacity(PS_TYPE_LABEL, PH_Y_ACTION, PH_INNER_R);
+    const unsigned by_band = ph_band_capacity(PS_TYPE_LABEL, PH_Y_ACTION);
+    CHECK(by_band > by_inner + 10,
+          "the notch should be worth far more than the inner radius allows "
+          "(%u vs %u)", by_band, by_inner);
+
+    /* ...and where the gauge IS drawn, the band rule must be no more
+     * generous than the inner radius, or it is just the glass by another
+     * name and the text goes under the track. */
+    const unsigned band_hero = ph_band_capacity(PS_TYPE_LABEL, PH_Y_EVIDENCE);
+    const unsigned glass_hero = ps_capacity(PS_TYPE_LABEL, PH_Y_EVIDENCE, PR_SAFE_R);
+    CHECK(band_hero < glass_hero,
+          "under the track the band must be tighter than the glass (%u vs %u)",
+          band_hero, glass_hero);
+
+    /* THE BAND RULE IS NOT MONOTONE IN HEIGHT, AND THAT IS CORRECT.
+     *
+     * The intuition - a taller box is never wider - holds everywhere the
+     * track is drawn and fails at the notch's edge, where a taller box
+     * reaches DEEPER into the opening and is limited only by the glass.
+     * Measured: at dy=140 a 48 px box gets 152 and a 16 px box gets 148,
+     * because the tall one's lower corners are at dy=164, inside the notch,
+     * while the short one's are at 148, right on its boundary.
+     *
+     * So the claim is made only where it is true: under the track. Asserting
+     * it everywhere would have forced a "fix" to a function that was right. */
+    for (int16_t dy = -200; dy <= -60; dy = (int16_t)(dy + 20)) {
+        const int16_t a = ph_band_halfwidth(dy, 16);
+        const int16_t b = ph_band_halfwidth(dy, 48);
+        CHECK(b <= a, "under the track at dy=%d a 48px box (%d) is wider than "
+              "a 16px one (%d)", dy, b, a);
+    }
+
+    /* THE CACHE MAY NOT CHANGE AN ANSWER.
+     *
+     * ph_band_halfwidth memoises a 224-step scan because the scan costs
+     * nine hundred trig calls and the live face asks five times a frame.
+     * A memoisation is only ever wrong one way - by returning a stale or
+     * mismatched answer - so every value is checked against the real
+     * computation, in both orders, so a cache hit and a cache miss are
+     * both covered. */
+    for (int pass = 0; pass < 2; pass++) {
+        for (int16_t dy = -210; dy <= 210; dy = (int16_t)(dy + 7)) {
+            for (int16_t hh = 10; hh <= 50; hh = (int16_t)(hh + 20)) {
+                CHECK_EQ(ph_band_halfwidth(dy, hh),
+                         ph_band_halfwidth_uncached(dy, hh));
+            }
+        }
+    }
+
+    /* And whatever it returns actually clears, which is the claim. */
+    for (int16_t dy = -200; dy <= 200; dy = (int16_t)(dy + 10)) {
+        const int16_t hw = ph_band_halfwidth(dy, 20);
+        CHECK(hw == 0 || ph_box_clears_gauge(0, dy, (int16_t)(hw * 2), 20),
+              "ph_band_halfwidth(%d) returned %d, which does not clear", dy, hw);
+        CHECK(!ph_box_clears_gauge(0, dy, (int16_t)((hw + 2) * 2), 20),
+              "ph_band_halfwidth(%d) returned %d but %d also clears - it is "
+              "not the widest", dy, hw, hw + 2);
+    }
+}
+
+static void test_no_two_bands_are_the_same_row(void)
+{
+    banner("halo: two bands may not land on the same row");
+
+    /* THE GAP THAT LET A REAL BUG THROUGH TO THE GLASS.
+     *
+     * Every other test here asks whether a band fits the CIRCLE. None asked
+     * whether two bands are the same number. PH_Y_DETAIL was written as
+     * PH_Y_METRIC + 46, which is 92, which was PH_Y_EVIDENCE - so the
+     * supporting figures and the evidence bar were drawn on top of each
+     * other, and it took a photograph of the device to see it. A band
+     * computed from another band is not a band. */
+    const struct { const char *name; int16_t dy; int16_t h; } b[] = {
+        { "ident",    PH_Y_IDENT,    PS_TYPE_PX[PS_TYPE_TITLE] },
+        { "pulse",    PH_Y_PULSE,    PH_PULSE_H },
+        { "drill",    PH_Y_SIM,      PS_TYPE_PX[PS_TYPE_LABEL] },
+        { "hero",     PH_Y_HERO,     PS_TYPE_PX[PS_TYPE_HERO] },
+        { "metric",   PH_Y_METRIC,   PS_TYPE_PX[PS_TYPE_METRIC] },
+        { "detail",   PH_Y_DETAIL,   PS_TYPE_PX[PS_TYPE_LABEL] },
+        { "evidence", PH_Y_EVIDENCE, PH_EV_H },
+        { "evlabel",  PH_Y_EVLABEL,  PS_TYPE_PX[PS_TYPE_LABEL] },
+        { "why",      PH_Y_WHY,      PS_TYPE_PX[PS_TYPE_LABEL] },
+        { "action",   PH_Y_ACTION,   PS_TYPE_PX[PS_TYPE_LABEL] },
+        { "foot",     PH_Y_FOOT,     PS_TYPE_PX[PS_TYPE_MICRO] },
+    };
+    const unsigned n = sizeof(b) / sizeof(b[0]);
+
+    for (unsigned i = 0; i < n; i++) {
+        for (unsigned j = i + 1; j < n; j++) {
+            CHECK(b[i].dy != b[j].dy, "%s and %s are both at dy=%d",
+                  b[i].name, b[j].name, b[i].dy);
+
+            /* ...and not merely different - they must not OVERLAP. Two rows
+             * one pixel apart are the same bug with a rounding error. */
+            const int16_t ai = (int16_t)(b[i].dy - b[i].h / 2);
+            const int16_t bi = (int16_t)(b[i].dy + b[i].h / 2);
+            const int16_t aj = (int16_t)(b[j].dy - b[j].h / 2);
+            const int16_t bj = (int16_t)(b[j].dy + b[j].h / 2);
+            CHECK(bi <= aj || bj <= ai,
+                  "%s (%d..%d) overlaps %s (%d..%d)",
+                  b[i].name, ai, bi, b[j].name, aj, bj);
+        }
+        /* Every band still has to clear the track and the glass at the
+         * widest content it carries. */
+        CHECK(ph_band_halfwidth(b[i].dy, b[i].h) > 20,
+              "%s at dy=%d has almost no width", b[i].name, b[i].dy);
+    }
+}
+
+void test_halo(void)
+{
+    test_accents_are_not_verdicts();
+    test_domain_is_read_off_the_id();
+    test_archetype_is_derived_not_chosen();
+    test_every_band_holds_its_text();
+    test_the_pulse_fits_and_is_never_invisible();
+    test_evidence_bar_weights_and_drops();
+    test_confidence_cannot_overclaim();
+    test_low_confidence_is_a_different_mark();
+    test_the_filter_defaults_closed_enough();
+    test_glyphs_stay_in_their_box();
+    test_the_beam_points_where_it_should();
+    test_the_gauge_and_its_ceiling();
+    test_the_track_is_not_the_glass();
+    test_a_long_line_steps_down_before_it_is_cut();
+    test_the_notch_is_worth_fourteen_characters();
+    test_no_two_bands_are_the_same_row();
+}

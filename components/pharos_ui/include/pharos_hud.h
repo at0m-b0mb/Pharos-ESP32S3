@@ -168,6 +168,52 @@ struct pharos_hud_home {
     int active;          /* which watch holds the radio, or -1     */
     const char *headline;/* "all quiet", "ALERT", ...              */
     const char *sub;     /* "6 watches armed"                      */
+
+    /* ---- THE TALLY: WHAT IS ACTUALLY AROUND YOU, WITHOUT ASKING ----
+     *
+     * The thing this device was worst at, and it was not a drawing problem.
+     * Twenty-one detectors ran continuously, accumulated real findings into
+     * the Survey, and then made somebody NAVIGATE to a lens to learn any of
+     * it. The answer to "what is in this room" was four presses away on a
+     * device whose entire purpose is to answer it.
+     *
+     * So the counts come to the front page and stay there. Three of them,
+     * because three is what fits across the circle at a size worth reading,
+     * and because the fourth thing anybody wants is already in the sentence
+     * above them.
+     *
+     * They are counted in PLAIN THINGS - networks, devices, how many are
+     * exposed - and never in the vocabulary of the engine that counted them.
+     * Nobody holding this device is asking how many BSSIDs lack 802.11w
+     * management frame protection. They are asking how many of these could
+     * be knocked over, and that is what the label says. */
+    /* SIX, IN TWO ROWS OF THREE, AND THE ZEROES STAY.
+     *
+     * Three was the circle's comfortable width and it was the wrong answer:
+     * with only CAMERAS, TRACKERS and ATTACKS on the glass, the device found
+     * a Flipper Zero in the room, said so in the sentence, and moved no
+     * counter at all. A tally that silently omits a category it can detect
+     * is worse than no tally - the operator learns the list is the whole
+     * list.
+     *
+     * So all six, always, including the ones reading zero. A zero is the
+     * device saying it looked, and the full set teaches what this thing can
+     * find without anybody reading a manual. That is the one idea worth
+     * taking wholesale from the comparable project: their twelve-counter
+     * strip is on screen permanently and it is why their device feels
+     * knowable. */
+    struct {
+        const char *label; /* "CAMERAS", "TRACKERS", ...         */
+        uint16_t count;
+    } tally[6];
+    unsigned n_tally;
+
+    /* ONE SENTENCE, IN WORDS A PERSON USES.
+     *
+     * psv_line() has been writing these all along - "23 networks here. 6
+     * would fall to a deauthentication flood." - and they were only ever
+     * visible inside the Survey lens. This is where they belong. */
+    const char *plain;
     const char *clock;   /* wall time, or uptime if never set      */
     uint8_t worst_state; /* drives the centre colour               */
     uint8_t worst_score; /* drives the rim arc                     */

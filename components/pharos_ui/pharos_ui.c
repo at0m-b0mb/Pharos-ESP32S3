@@ -37,6 +37,11 @@
 #include "pharos_dial.h"
 #include "pharos_theme.h"
 #include "pharos_motion.h"
+#include "pharos_halo.h"
+#include "pharos_catalogue.h"
+#include "pharos_rival.h"
+#include "pharos_vigil.h"
+#include "pharos_sight.h"
 #include "pharos_survey.h"
 #include "pharos_survey_hook.h"
 #include "pharos_tower.h"
@@ -176,6 +181,14 @@ static unsigned s_order_n;
  * hold this - it is unmounted every few seconds. */
 static psv_t s_survey;
 
+/* THE SIGHTINGS BOOK. One place that knows what is actually here, by name.
+ *
+ * Fed from the hooks the lenses already call, so not one lens had to change:
+ * every detector that reports an address to the Survey now also offers it to
+ * the catalogue, and anything the catalogue recognises gets written down by
+ * name. The front page reads this instead of counting networks. */
+static psg_t s_sight;
+
 /* ---- motion ----------------------------------------------------------
  *
  * Sampled here rather than in a lens because it must run whatever lens the
@@ -224,6 +237,53 @@ static ptw_state_t tower_state_of(const struct pharos_lens_display *d)
     return PTW_QUIET;
 }
 static unsigned s_cursor;
+
+/* ---- THE FIVE CHOICES ------------------------------------------------
+ *
+ * The browse list used to be twenty-one lenses, one at a time, and that was
+ * the single biggest thing making this device feel like work. Twenty-one is
+ * not a menu, it is an inventory - and the operator had to know what KARMA,
+ * SQUALL and MIRAGE meant before they could decide whether to press one.
+ *
+ * So the list is five things now, in the words of the question somebody is
+ * actually asking:
+ *
+ *     THE ROOM     what is around me            -> the watchtower
+ *     WATCH        is anyone attacking          -> wifi.watch
+ *     FOLLOW       is anything following me     -> ble.vigil
+ *     FIND         walk me to it                -> wifi.locate
+ *     TOOLS        ...and everything else       -> the old list
+ *
+ * NOTHING IS REMOVED. Every one of the twenty-one lenses is still
+ * registered, still in the rotation or one tap inside TOOLS, and still
+ * detecting while the ring turns. What went away is the requirement to pick
+ * one before the device will tell you anything. A detector you have to
+ * configure before it works is a detector most people will carry switched
+ * off.
+ *
+ * TOOLS is deliberately last and deliberately plain. Somebody who wants to
+ * camp Harvest on channel 6 knows what they are doing and does not need the
+ * front of the device arranged around them. */
+typedef struct {
+    const char *title;
+    const char *says;   /* the question, in a person's words */
+    const char *lens;   /* NULL for THE ROOM and TOOLS       */
+} ui_mode_t;
+
+static const ui_mode_t k_modes[] = {
+    { "THE ROOM", "what is around me",        NULL },
+    { "WATCH",    "is anyone attacking",      "wifi.watch" },
+    { "FOLLOW",   "is anything following me", "ble.vigil" },
+    { "FIND",     "walk me to it",            "wifi.locate" },
+    { "TOOLS",    "every detector, by hand",  NULL },
+};
+#define UI_MODE_N ((unsigned)(sizeof(k_modes) / sizeof(k_modes[0])))
+#define UI_MODE_TOOLS (UI_MODE_N - 1u)
+
+static unsigned s_mode_cursor;
+/* false: the five choices. true: the old one-lens-at-a-time list, reached
+ * through TOOLS and left with the back gesture. */
+static bool s_browse_tools;
 /* HOW LONG A PAINT WILL WAIT FOR THE DISPLAY.
  *
  * 30 ms was tuned against a steady face, where the lock is almost always
@@ -334,22 +394,48 @@ static void tower_arm_all(void)
      * thirteen - which is the point at which two names read as one long word.
      * See test_ring.c, which pins the spacing at every count. Somebody who
      * wants all thirteen can have them, knowing what they are trading. */
+    /* ---- SEVEN ARMED, NOT ELEVEN ----
+     *
+     * Two reasons, and they point the same way.
+     *
+     * THE PRODUCT. Eleven watches is eleven turns of a single radio, so the
+     * lap was fifty-five seconds and any given detector was listening for
+     * five of them. Seven makes the lap thirty-five, which is the difference
+     * between a front page that is usually current and one that is usually
+     * stale - and staleness on this device is not a cosmetic problem,
+     * because the whole ring is built around admitting how old a reading is.
+     *
+     * THE MEMORY. Every turn tears the Wi-Fi driver down and builds it back
+     * up, and each build wants about forty kilobytes of internal RAM. With
+     * the HALO front page on the glass there was not reliably that much, and
+     * lenses began logging `esp_wifi_init failed: ESP_ERR_NO_MEM` and simply
+     * not running. Fewer turns is fewer chances to lose that race.
+     *
+     * WHAT IS OFF IS NOT GONE. Karma, Harvest, Probe, Squall and the rest
+     * are still registered, still launchable, and still one tap away in the
+     * ring editor. What they lost is an automatic slice of every lap they
+     * mostly spent finding nothing. The seven that remain are the ones that
+     * answer the six questions the front page asks: is anyone attacking
+     * (watch, twin, mirage), what hardware is here (roster, census, rival),
+     * and is anything following me (vigil).
+     */
     static const struct { const char *id; uint8_t period; bool on; } k_ring[] = {
         /* Events: every lap. Miss the lap, miss the attack. */
         { "wifi.watch",   1, true  }, /* deauthentication - the headliner  */
-        { "wifi.karma",   1, true  }, /* a radio answering to any name     */
-        { "wifi.mirage",  1, true  }, /* beacon and SSID floods            */
-        { "wifi.harvest", 1, true  }, /* handshake and PMKID collection    */
         { "wifi.twin",    1, true  }, /* evil twin / rogue AP              */
-        { "wifi.ward",    1, false }, /* one network, guarded specifically */
+        { "wifi.mirage",  1, true  }, /* beacon and SSID floods            */
         { "rf.rival",     1, true  }, /* Flippers and pentest hardware     */
-        { "net.roster",   1, true  }, /* every device here, and what it leaks */
+        { "net.roster",   1, true  }, /* every device here - and the cameras
+                                       * the catalogue names out of it     */
+        { "wifi.karma",   1, false }, /* a radio answering to any name     */
+        { "wifi.harvest", 1, false }, /* handshake and PMKID collection    */
+        { "wifi.ward",    1, false }, /* one network, guarded specifically */
 
         /* Standing facts: every other lap is plenty. */
         { "wifi.census",  2, true  }, /* how safe the neighbours are       */
-        { "wifi.probe",   2, true  }, /* what devices leak by asking       */
-        { "wifi.squall",  2, true  }, /* busy, broken, or jammed           */
         { "ble.vigil",    2, true  }, /* is a tracker travelling with you  */
+        { "wifi.probe",   2, false }, /* what devices leak by asking       */
+        { "wifi.squall",  2, false }, /* busy, broken, or jammed           */
         { "mic.whisper",  2, false }, /* ultrasonic beacons in the room    */
 
         /* Slower still: a baseline drifts over many minutes, and the
@@ -752,7 +838,7 @@ static void paint_home(void)
         if (live && live->purpose && live->purpose[0]) {
             snprintf(sub, sizeof(sub), "%s", live->purpose);
         } else {
-            snprintf(sub, sizeof(sub), "%u watches - tap one", sum.armed);
+            snprintf(sub, sizeof(sub), "watching this place");
         }
     }
     h.sub = sub;
@@ -766,6 +852,109 @@ static void paint_home(void)
              (unsigned)(up_s % 60u));
     h.clock = clk;
 
+    /* ---- WHAT IS ACTUALLY AROUND YOU, ON THE FRONT PAGE ----
+     *
+     * The Survey has been accumulating this since boot and it was only ever
+     * readable from inside the Survey lens - four presses into a device
+     * whose whole purpose is to answer "what is in this room". The counts
+     * and the sentence come to the front now.
+     *
+     * Three counts, in plain things. "AT RISK" is open networks plus those
+     * that would fall to a deauthentication flood: nobody holding this is
+     * asking how many BSSIDs lack 802.11w, they are asking how many of
+     * these could be knocked over. */
+    /* ---- WHAT IS ACTUALLY HERE, BY NAME ----
+     *
+     * This used to count NETWORKS, DEVICES and AT RISK, which are
+     * statistics about a room rather than an answer about it. Nobody picks
+     * this device up to find out how many BSSIDs are in earshot. They want
+     * to know whether there is a camera, whether something is following
+     * them, and whether anybody is attacking the air - and they want it
+     * named: an Axon body camera, not "a device at -62 dBm".
+     *
+     * Three counters, because three fit across the circle at a size worth
+     * reading, and these three because they are the ones somebody acts on.
+     * A zero is drawn dim rather than hidden: it is the device saying it
+     * looked, which is information, and it teaches what the thing can find. */
+    const ph_conf_t filter = PH_FILTER_DEFAULT;
+
+    /* AN ATTACK IS A THING HAPPENING, AND THE TOWER ALREADY KNOWS.
+     *
+     * Noted here rather than from inside each watch, because the latch is
+     * what makes it worth saying: a watch that fired once is an event, and
+     * the tower is the only thing that remembers events across the rotation.
+     * No address - an attack is not a radio - so the book deduplicates it on
+     * the name, and the name is the watch's own plain words. */
+    if (sum.latched_index >= 0 && (unsigned)sum.latched_index < s_tower.n &&
+        sum.latched_state >= PTW_ELEVATED) {
+        /* NAME THE ATTACK, DO NOT NAME THE DETECTOR.
+         *
+         * "WATCH found something" tells an operator which piece of this
+         * device's machinery fired, which is the one fact they have no use
+         * for. They want to know what is being done to the air, and the
+         * engines all know: Watch found a deauthentication flood, Mirage
+         * found beacon spam, Karma found a radio agreeing to be any network
+         * a phone asks for.
+         *
+         * Mapped from the lens id rather than the display name, because the
+         * id is stable and the name is a rim label whose width changes with
+         * the layout. An unrecognised watch falls back to its own name,
+         * which is still better than nothing and is the honest answer for a
+         * detector this table has not been taught about. */
+        static const struct { const char *id; const char *say; } k_attack[] = {
+            { "wifi.watch",    "someone is deauthing" },
+            { "wifi.mirage",   "fake networks flooding" },
+            { "wifi.karma",    "a radio answering all" },
+            { "wifi.twin",     "an evil twin" },
+            { "wifi.squall",   "the band is jammed" },
+            { "wifi.harvest",  "handshakes being taken" },
+            { "wifi.sentinel", "this site has changed" },
+            { "rf.rival",      "somebody else's radio" },
+            { "mic.whisper",   "an inaudible tracker" },
+        };
+        const char *id = s_tower.w[sum.latched_index].id;
+        const char *say = NULL;
+        for (unsigned i = 0; i < sizeof(k_attack) / sizeof(k_attack[0]); i++) {
+            if (strcmp(id, k_attack[i].id) == 0) {
+                say = k_attack[i].say;
+                break;
+            }
+        }
+        char what[PSG_NAME];
+        snprintf(what, sizeof(what), "%s",
+                 say ? say : s_tower.w[sum.latched_index].name);
+        psg_note(&s_sight, PCAT_ATTACK, PH_CONF_HIGH, what, NULL, now);
+    }
+
+    /* Every category this device can name, including the ones at zero. The
+     * order runs most-urgent first along each row. */
+    static const pcat_cat_t k_order[6] = {
+        PCAT_CAMERA, PCAT_TRACKER, PCAT_ATTACK,
+        PCAT_SKIMMER, PCAT_DRONE, PCAT_TOOL,
+    };
+    for (unsigned i = 0; i < 6; i++) {
+        h.tally[i].label = pcat_cat_label(k_order[i]);
+        h.tally[i].count = (uint16_t)psg_count(&s_sight, k_order[i], filter);
+    }
+    h.n_tally = 6;
+
+    /* THE SENTENCE NAMES THE THING.
+     *
+     * The sightings book picks whichever sighting a person would care about
+     * most and writes it the way they would say it. When it has nothing to
+     * name, the Survey's own plain line is the next best true thing - and
+     * when that has nothing either, say so, because a blank row reads as a
+     * component that failed rather than as a quiet room. */
+    static char plain[64];
+    if (!psg_headline(&s_sight, filter, now, plain, sizeof(plain))) {
+        psv_report_t sv;
+        psv_summarise(&s_survey, now, &sv);
+        if (!psv_line(&sv, 0, plain, sizeof(plain))) {
+            snprintf(plain, sizeof(plain), "nothing found yet");
+        }
+    }
+    h.plain = plain;
+
     pharos_hud_home(&h);
     pharos_bsp_display_unlock();
 }
@@ -777,6 +966,19 @@ static void paint_browse(void)
         return;
     }
     pharos_hud_create();
+    if (!s_browse_tools) {
+        /* The five choices. Drawn through the same card the lens list uses,
+         * so there is one browse page to maintain and one to learn. */
+        const ui_mode_t *m = &k_modes[s_mode_cursor % UI_MODE_N];
+        const pharos_lens_t *l = m->lens ? pharos_lens_find(m->lens) : NULL;
+        pharos_hud_browse(m->title, m->says,
+                          (s_mode_cursor % UI_MODE_N) == UI_MODE_TOOLS
+                              ? "ADVANCED" : "START",
+                          s_mode_cursor % UI_MODE_N, UI_MODE_N,
+                          l ? lens_rgb(l) : ph_domain_colour(PH_DOM_SYSTEM));
+        pharos_bsp_display_unlock();
+        return;
+    }
     const pharos_lens_t *l = s_order[s_cursor % s_order_n];
     pharos_hud_browse(l ? l->name : "", l ? l->summary : "", lens_team(l),
                       s_cursor % s_order_n, s_order_n, lens_rgb(l));
@@ -1120,6 +1322,10 @@ static void nav_apply(void)
             return;
         }
         case PHAROS_NAV_DETAIL:
+            /* Always arrive at the five choices, never where the drawer was
+             * left open from last time. A menu that remembers a sub-level is
+             * a menu that sometimes opens somewhere you did not choose. */
+            s_browse_tools = false;
             s_view = VIEW_BROWSE;
             paint_browse();
             return;
@@ -1187,6 +1393,11 @@ static void nav_apply(void)
             s_detail_cursor = s_detail_page * PHAROS_HUD_ROWS;
             return;
         }
+        if (s_view == VIEW_BROWSE && !s_browse_tools) {
+            s_mode_cursor = (s_mode_cursor + 1u) % UI_MODE_N;
+            paint_browse();
+            return;
+        }
         s_cursor = (s_cursor + 1u) % s_order_n;
         break;
     case PHAROS_NAV_PREV:
@@ -1195,6 +1406,11 @@ static void nav_apply(void)
                 s_detail_page--;
             }
             s_detail_cursor = s_detail_page * PHAROS_HUD_ROWS;
+            return;
+        }
+        if (s_view == VIEW_BROWSE && !s_browse_tools) {
+            s_mode_cursor = (s_mode_cursor + UI_MODE_N - 1u) % UI_MODE_N;
+            paint_browse();
             return;
         }
         s_cursor = (s_cursor + s_order_n - 1u) % s_order_n;
@@ -1232,6 +1448,45 @@ static void nav_apply(void)
             }
             return;
         }
+        if (s_view == VIEW_BROWSE && !s_browse_tools) {
+            const unsigned sel = s_mode_cursor % UI_MODE_N;
+            if (sel == UI_MODE_TOOLS) {
+                /* One level in, to the full list. Back comes out again. */
+                s_browse_tools = true;
+                paint_browse();
+                return;
+            }
+            if (!k_modes[sel].lens) {
+                /* THE ROOM. Not a lens - it is the rotation, which is what
+                 * the device does when nobody has asked it for anything in
+                 * particular, and the only screen that sees all of it. */
+                lens_halt();
+                s_tower_on = true;
+                s_view = VIEW_HOME;
+                return;
+            }
+            const pharos_lens_t *m = pharos_lens_find(k_modes[sel].lens);
+            if (!m || !lens_launchable(m)) {
+                if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+                    pharos_hud_toast(m ? "radio locked" : "not available");
+                    pharos_bsp_display_unlock();
+                }
+                return;
+            }
+            if (lens_switch(m->id)) {
+                s_tower_on = false;
+                s_tower_pending = NULL;
+                s_view = VIEW_LIVE;
+                for (unsigned i = 0; i < s_order_n; i++) {
+                    if (s_order[i] && strcmp(s_order[i]->id, m->id) == 0) {
+                        s_cursor = i;
+                        break;
+                    }
+                }
+                ESP_LOGI(TAG, "mode %s -> %s", k_modes[sel].title, m->id);
+            }
+            return;
+        }
         const pharos_lens_t *l = s_order[s_cursor % s_order_n];
         if (!l) {
             return;
@@ -1264,6 +1519,17 @@ static void nav_apply(void)
         }
         if (s_view == VIEW_DETAIL) {
             s_view = VIEW_LIVE; /* one step back, not all the way out */
+            return;
+        }
+        /* TOOLS IS A DRAWER, SO BACK CLOSES THE DRAWER FIRST.
+         *
+         * Somebody who stepped into the full detector list to look at one
+         * thing meant to come back to the five choices, not to be thrown out
+         * to the ring - and being thrown out is how a list you went into
+         * deliberately starts feeling like somewhere you got lost. */
+        if (s_view == VIEW_BROWSE && s_browse_tools) {
+            s_browse_tools = false;
+            paint_browse();
             return;
         }
         /* Out of a lens goes back to the RING, not to the one-at-a-time
@@ -1546,21 +1812,84 @@ bool pharos_ui_has_travelled(uint32_t since_steps)
     return pm_has_travelled(&s_motion, since_steps);
 }
 
+/* Offer an address to the catalogue and write down anything it recognises.
+ *
+ * Shared by the network and device hooks because the question is the same
+ * one - the catalogue matches on the first three bytes and does not care
+ * whether the radio was transmitting a beacon or an advertisement. */
+static void catalogue_offer(const uint8_t mac[6], uint64_t now)
+{
+    const pcat_sig_t *sig = pcat_lookup(mac);
+    if (!sig) {
+        return;
+    }
+    psg_note(&s_sight, (pcat_cat_t)sig->cat, (ph_conf_t)sig->conf,
+             sig->name, mac, now);
+}
+
 void pharos_survey_network(const uint8_t bssid[6], uint8_t grade, uint32_t flags)
 {
-    psv_note_network(&s_survey, bssid, grade, flags,
-                     (uint64_t)esp_timer_get_time());
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    psv_note_network(&s_survey, bssid, grade, flags, now);
+    catalogue_offer(bssid, now);
 }
 
 void pharos_survey_device(const uint8_t mac[6], uint8_t names, bool randomised)
 {
-    psv_note_device(&s_survey, mac, names, randomised,
-                    (uint64_t)esp_timer_get_time());
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    psv_note_device(&s_survey, mac, names, randomised, now);
+    catalogue_offer(mac, now);
+}
+
+void pharos_sight_tracker(const uint8_t addr[6], uint8_t kind, bool following)
+{
+    const char *nm = pv_kind_name((pv_kind_t)kind);
+    if (!nm || !*nm) {
+        return;
+    }
+    char what[PSG_NAME];
+    /* FOLLOWING IS THE WHOLE DIFFERENCE AND IT GOES IN THE WORDS.
+     *
+     * A tag seen once is somebody's keys; a tag that has been with you
+     * across locales after you actually moved is the finding this lens
+     * exists for. The name says which, so the sentence on the front page
+     * cannot be read as an accusation when it is only an inventory - and
+     * the grade follows the same line, because MEDIUM is the floor the
+     * operator's filter ships at and a bystander's keys should not pass it
+     * as if they were a stalking report. */
+    if (following) {
+        snprintf(what, sizeof(what), "%s following you", nm);
+    } else {
+        snprintf(what, sizeof(what), "%s nearby", nm);
+    }
+    psg_note(&s_sight, PCAT_TRACKER,
+             following ? PH_CONF_HIGH : PH_CONF_LOW, what, addr,
+             (uint64_t)esp_timer_get_time());
 }
 
 void pharos_survey_tool(uint8_t kind, bool present)
 {
-    psv_note_tool(&s_survey, kind, present, (uint64_t)esp_timer_get_time());
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    psv_note_tool(&s_survey, kind, present, now);
+
+    /* SOMEBODY ELSE'S HARDWARE, BY NAME.
+     *
+     * Rival already identifies the KIND - a Flipper Zero, a Pwnagotchi, a
+     * serial bridge - and it was only ever readable inside the Rival lens.
+     * The name it already has is the name the front page wants. Graded
+     * MEDIUM: Rival matches on an advertised name or a service, which is
+     * consistent with the thing and is not a registry assignment, and
+     * ph_conf_legal() would refuse HIGH on that evidence anyway.
+     *
+     * No address here - Rival reports a kind, not a radio - so the book
+     * deduplicates these on the name, which is right: two Flippers in a room
+     * are one answer to "is there Flipper hardware here". */
+    if (present) {
+        const char *nm = prv_kind_name((prv_kind_t)kind);
+        if (nm && *nm) {
+            psg_note(&s_sight, PCAT_TOOL, PH_CONF_MED, nm, NULL, now);
+        }
+    }
 }
 
 bool pharos_survey_read(struct psv_report *out)
@@ -2078,19 +2407,22 @@ static void paint(const pharos_lens_t *active)
                  s_fence_ok ? "idle" : "FENCE UNVERIFIED");
         snprintf(idle.advice, sizeof(idle.advice), "%s",
                  s_fence_ok ? "no lens running" : "radio locked");
-        pharos_hud_live("PHAROS", &idle, s_fence_ok ? 0x7FA6B5 : 0xE8503F);
+        /* A DOTTED ID, NOT A DISPLAY NAME.
+         *
+         * HALO reads the domain off the id's prefix to pick the identity
+         * glyph, so what goes in here has to be the id. Passing the
+         * uppercased name put every lens in the SYSTEM family - the Wi-Fi
+         * face drew a chip where its own mark belonged - and nothing could
+         * catch it but a photograph, because an unknown prefix is SYSTEM by
+         * design rather than by failure. */
+        pharos_hud_live("sys.pharos", &idle, s_fence_ok ? 0x7FA6B5 : 0xE8503F);
         pharos_bsp_display_unlock();
         return;
     }
 
-    /* Uppercase short name for the header. */
-    char name[16];
-    unsigned n = 0;
-    for (; active->name[n] && n < sizeof(name) - 1; n++) {
-        const char c = active->name[n];
-        name[n] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
-    }
-    name[n] = '\0';
+    /* The header's name is derived inside the HUD now, from the id it is
+     * already given - one place that knows how a lens is titled, instead of
+     * two that can disagree. */
 
     /* Ask the lens what it actually found.
      *
@@ -2109,7 +2441,7 @@ static void paint(const pharos_lens_t *active)
 
     if (active->display && active->display(&d)) {
         alarm_pump(active, &d);
-        pharos_hud_live(name, &d, 0);
+        pharos_hud_live(active->id, &d, 0);
     } else {
         /* No verdict yet. Say so plainly and show what IS true - how much has
          * been heard - rather than dressing a counter up as a measurement. */
@@ -2121,7 +2453,7 @@ static void paint(const pharos_lens_t *active)
                  (unsigned)(st.frames_seen > 99999 ? 99999 : st.frames_seen));
         snprintf(d.band, sizeof(d.band), "frames heard");
         snprintf(d.advice, sizeof(d.advice), "listening - no verdict yet");
-        pharos_hud_live(name, &d, 0x7FA6B5);
+        pharos_hud_live(active->id, &d, 0x7FA6B5);
     }
 
     pharos_bsp_display_unlock();

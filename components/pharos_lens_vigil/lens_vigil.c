@@ -33,6 +33,7 @@
 #include "pharos_radio.h"
 #include "pharos_report.h"
 #include "pharos_vigil.h"
+#include "pharos_survey_hook.h"
 
 static const char *TAG = "lens.vigil";
 
@@ -186,6 +187,32 @@ static void vigil_tick(uint32_t dt_ms)
         return;
     }
     const uint64_t now = (uint64_t)esp_timer_get_time();
+
+    /* TELL THE FRONT PAGE WHAT IS HERE, BY NAME.
+     *
+     * Vigil has always known that the thing in the room is an AirTag and
+     * that it has been in three places with you; that knowledge reached the
+     * glass only if somebody navigated into this lens at the moment the
+     * rotation was holding the radio. The book remembers it instead.
+     *
+     * Deduplicated by address inside the book, so once per tag per tick is
+     * both correct and cheap - and the engine's own verdict decides whether
+     * a tag is "nearby" or "following you", because that judgement needs
+     * locale history this loop does not have. */
+    {
+        pv_verdict_t vv;
+        pv_evaluate(&s_engine, now, &vv);
+        for (unsigned i = 0; i < PV_MAX_TAGS; i++) {
+            pv_tag_t t;
+            uint32_t mins = 0;
+            if (!pv_tag_at(&s_engine, i, now, &t, &mins)) {
+                break;
+            }
+            const bool following = (vv.band >= PV_BAND_FOLLOWING) &&
+                                   (t.n_locales >= 2u);
+            pharos_sight_tracker(t.addr, (uint8_t)t.kind, following);
+        }
+    }
 
     s_locale_ms += dt_ms;
     if (s_locale_ms >= VIGIL_LOCALE_MS) {

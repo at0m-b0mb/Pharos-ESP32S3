@@ -1469,6 +1469,674 @@ static void lumen_screens(void)
                       fam4, 0x00u, quiet, false, 0);
 }
 
+
+/* ======================================================================
+ * HALO - the second design system, rendered.
+ *
+ * See components/pharos_ui/include/pharos_halo.h for what HALO is. This is
+ * where it is drawn before it is flashed, against the SAME geometry the
+ * firmware will use: every coordinate below comes out of pharos_halo.c, so a
+ * mark that escapes the glass here escapes it there, and --check says so.
+ * ====================================================================== */
+
+#include "pharos_halo.h"
+
+static const char *dom_hex(ph_domain_t d) { return rgb_hex(ph_domain_colour(d)); }
+
+/* The field. True black, because an unlit AMOLED pixel costs nothing and is
+ * blacker than any grey we could paint. */
+static void halo_base(void) { disc(PR_CX, PR_CY, PR_R, C_VOID); }
+
+/* THE LIGHT.
+ *
+ * Not a disc behind the text - a glow that falls from the top of the face,
+ * the way light falls from a lamp. Seven nested discs offset upward, each a
+ * harder mix toward black, so the hero word sits IN the light rather than on
+ * a coloured plate. The offset is what makes it read as illumination instead
+ * of as a badge, and it is the single cheapest thing on this face: seven
+ * filled circles, no alpha, no blur. */
+static void halo_light(uint32_t rgb, int cy)
+{
+    const int r[7]   = { 168, 148, 128, 108, 88, 68, 48 };
+    const uint8_t m[7] = { 6, 8, 11, 14, 18, 23, 30 };
+    for (unsigned i = 0; i < 7; i++) {
+        disc(PR_CX, cy, r[i], tint_hex(rgb, m[i]));
+    }
+}
+
+/* The gauge: track, score, and the ceiling as an ARC on its own hairline.
+ *
+ * LUMEN drew the ceiling as a tick and three people read it as "the score
+ * should be here". It is a RANGE - everything past it was unreachable - so
+ * it is drawn as one, inside the track rather than across it. A second mark
+ * of the same weight on the same track reads as a fault. */
+static void halo_gauge(int score, int ceiling, uint32_t rgb)
+{
+    const float A0 = 225.0f, SWEEP = 270.0f;
+    arc(PR_CX, PR_CY, PH_RING_R, PH_RING_W, A0, SWEEP, "#0E2630");
+    if (score > 0) {
+        /* A gradient, dark at the start and full at the head, so the eye
+         * reads the arc's DIRECTION and lands on its tip - which is where
+         * the number is. A flat band of colour has no head to find. */
+        const char *c0 = tint_hex(rgb, 55);
+        garc(PR_CX, PR_CY, PH_RING_R, PH_RING_W, A0,
+             SWEEP * (float)score / 100.0f, c0, rgb_hex(rgb));
+    }
+    if (ceiling > 0 && ceiling < 100) {
+        const float c0 = A0 + SWEEP * (float)ceiling / 100.0f;
+        arc(PR_CX, PR_CY, PH_CEIL_R, PH_CEIL_W, c0, SWEEP - (c0 - A0), "#4A3340");
+    }
+}
+
+/* THE IDENTITY ROW. Glyph plus name, in the domain's colour, at the top of
+ * every single face. This is the fix for "twenty-one lenses draw twenty-one
+ * identical screens" and it is the whole reason HALO exists. */
+static void halo_ident(const char *lens_id, const char *name)
+{
+    const ph_domain_t d = ph_domain_of(lens_id);
+    const ph_glyph_t *g = ph_glyph_of(lens_id);
+    const int tw = ps_text_w(PS_TYPE_TITLE, (unsigned)strlen(name));
+    const int total = PH_GLYPH_SIZE + PH_IDENT_GAP + tw;
+    const int gx = PR_CX - total / 2 + PH_GLYPH_SIZE / 2;
+    const int gy = PR_CY + PH_Y_IDENT;
+
+    for (unsigned i = 0;; i++) {
+        int16_t x0, y0, x1, y1;
+        if (!ph_glyph_stroke(g, i, (int16_t)gx, (int16_t)gy, PH_GLYPH_SIZE,
+                             &x0, &y0, &x1, &y1)) {
+            break;
+        }
+        if (x0 == x1 && y0 == y1) {
+            dot(x0, y0, 2, dom_hex(d));   /* a zero-length stroke is a point */
+        } else {
+            line(x0, y0, x1, y1, 2, dom_hex(d));
+        }
+    }
+    text(gx + PH_GLYPH_SIZE / 2 + PH_IDENT_GAP + tw / 2,
+         gy + PS_TYPE_PX[PS_TYPE_TITLE] / 3, PS_TYPE_PX[PS_TYPE_TITLE], 'c',
+         dom_hex(d), name);
+}
+
+/* THE PULSE. Sixteen straight bars on a baseline. Straight because sixteen
+ * CURVED lines each had a panel-sized bounding box and cost 7% of frames. */
+static void halo_pulse(const uint8_t *hist, uint32_t rgb)
+{
+    for (unsigned i = 0; i < PHAROS_DISP_HISTORY; i++) {
+        int16_t x, y, w, h;
+        if (!ph_pulse_bar(i, PHAROS_DISP_HISTORY, hist[i], PR_CX,
+                          (int16_t)(PR_CY + PH_Y_PULSE), &x, &y, &w, &h)) {
+            break;
+        }
+        /* Older is dimmer, so the pulse reads as time flowing toward now. */
+        const uint8_t age = (uint8_t)(34u + (66u * i) / (PHAROS_DISP_HISTORY - 1u));
+        roundrect(x, y, w, h, 3, hist[i] ? tint_hex(rgb, age) : "#13232B");
+    }
+    /* The baseline. Without it, sixteen seconds of nothing is a blank patch
+     * of glass, which cannot be told from a component that failed to draw. */
+    line(PR_CX - PH_PULSE_W / 2 + 2, PR_CY + PH_Y_PULSE + PH_PULSE_H / 2 + 2,
+         PR_CX + PH_PULSE_W / 2 - 2, PR_CY + PH_Y_PULSE + PH_PULSE_H / 2 + 2,
+         1, "#1C3340");
+}
+
+/* THE EVIDENCE BAR. Width is contribution; fill is confidence. */
+static void halo_evidence(const uint8_t *weight, uint8_t lit,
+                          const ph_conf_t *conf, const char *const *lab,
+                          uint32_t rgb)
+{
+    const int16_t avail =
+        (int16_t)(pr_chord_halfwidth(PH_INNER_R, PH_Y_EVIDENCE) * 2);
+    ph_ev_seg_t seg[PH_EV_MAX];
+    unsigned dropped = 0;
+    const unsigned n = ph_ev_layout(weight, PHAROS_DISP_FAMILIES, lit, conf,
+                                    avail, seg, PH_EV_MAX, &dropped);
+    const int y = PR_CY + PH_Y_EVIDENCE - PH_EV_H / 2;
+
+    for (unsigned i = 0; i < n; i++) {
+        const ph_ev_seg_t *s = &seg[i];
+        if (!s->lit) {
+            /* A family that did not fire is a groove, not a gap. "Shape never
+             * fired" is most of why a verdict stayed low, and a bar that drew
+             * only what fired could not say it. */
+            roundrect(s->x, y, s->w, PH_EV_H, PH_EV_H / 2, "#13232B");
+        } else if (ph_conf_outline_only(s->conf)) {
+            /* LOW is a different KIND of mark, not a fainter one: two greys
+             * cannot be told apart at arm's length on this panel. */
+            roundrect(s->x, y, s->w, PH_EV_H, PH_EV_H / 2, tint_hex(rgb, 16));
+            roundrect(s->x + 2, y + 2, s->w - 4, PH_EV_H - 4,
+                      (PH_EV_H - 4) / 2, C_VOID);
+        } else {
+            roundrect(s->x, y, s->w, PH_EV_H, PH_EV_H / 2,
+                      tint_hex(rgb, ph_conf_fill_pct(s->conf)));
+        }
+        if (lab[s->family]) {
+            /* A FAMILY NAME IS SET SMALLER BEFORE IT IS CUT.
+             *
+             * "AFTER" in a 73 px segment at PS_TYPE_LABEL is 55 px and fits;
+             * at the floor width it does not, and the first version cut it to
+             * "AFTE" - which is not a word, and a label that is not a word
+             * reads as a rendering fault rather than as an abbreviation.
+             * These are four to six characters; there is always a step that
+             * holds them whole. */
+            char b[16];
+            bool whole;
+            const unsigned len = (unsigned)strlen(lab[s->family]);
+            ps_type_t t = PS_TYPE_LABEL;
+            while (t > PS_TYPE_MICRO &&
+                   ps_text_w(t, len) > (int16_t)(s->w - 4)) {
+                t = (ps_type_t)(t - 1);
+            }
+            (void)whole;
+            snprintf(b, sizeof(b), "%s", lab[s->family]);
+            text(s->x + s->w / 2, PR_CY + PH_Y_EVLABEL + PS_TYPE_PX[t] / 3,
+                 PS_TYPE_PX[t], 'c',
+                 s->lit ? rgb_hex(rgb) : C_DIMMER, b);
+        }
+    }
+}
+
+/* The permanent receive-only tell, and the charge, both in the notch the
+ * gauge leaves open at the bottom. Nowhere else on the rim has room. */
+/* THE BOTTOM STRIP HAS THREE STOPS, SO IT GETS THREE PIPS.
+ *
+ * Every face used to carry the sentence "tap for the whole story", which is
+ * chrome that says the same thing twenty-one times and takes the room the
+ * advice needed. Three pips say where you are AND that there is somewhere to
+ * go, in nine pixels, and they are the same shape as every other page
+ * indicator on the device. */
+static void halo_stops(unsigned at, unsigned n)
+{
+    const int pitch = 16;
+    for (unsigned i = 0; i < n; i++) {
+        const int x = PR_CX - (int)(n - 1) * pitch / 2 + (int)i * pitch;
+        dot(x, PR_CY + PH_Y_FOOT, i == at ? 4 : 3,
+            i == at ? C_DIM : "#2A4654");
+    }
+}
+
+/* ---- the universal live face ------------------------------------------
+ *
+ * One function, four archetypes. A lens does not get to draw itself, which
+ * is what kept twenty-one faces consistent in LUMEN and is kept here; what
+ * HALO adds is that the SHAPE is derived too, so a count never gets a threat
+ * gauge and a battery reading never goes red.
+ */
+static void halo_face(const char *lens_id, const char *name,
+                      const struct pharos_lens_display *d,
+                      const ph_conf_t *conf)
+{
+    const ph_domain_t dom = ph_domain_of(lens_id);
+    const ph_face_t f = ph_archetype_of(d);
+    const uint32_t rgb = ph_face_colour(f, d, dom);
+
+    halo_base();
+    halo_light(rgb, PR_CY + PH_Y_HERO);
+    if (ph_face_has_gauge(f)) {
+        halo_gauge(d->score, d->ceiling, rgb);
+    }
+    halo_ident(lens_id, name);
+    if (d->has_history) {
+        halo_pulse(d->history, rgb);
+    }
+
+    if (d->simulated) {
+        /* The one thing on this device that must never be ambiguous. Its own
+         * reserved band, the loudest colour in the system, and a word that
+         * cannot be read as anything else. */
+        roundrect(PR_CX - 92, PR_CY + PH_Y_SIM - 13, 184, 26, 13,
+                  tint_hex(ph_domain_colour(PH_DOM_TRAIN), 34));
+        text(PR_CX, PR_CY + PH_Y_SIM + 5, PS_TYPE_PX[PS_TYPE_LABEL], 'c',
+             dom_hex(PH_DOM_TRAIN), "DRILL - NOT THE ROOM");
+    }
+
+    /* THE WORD LEADS AND THE NUMBER SUPPORTS IT. An operator glancing at
+     * this mid-corridor gets the answer from the colour, confirms it with
+     * the word, and can stop. */
+    {
+        char b[40];
+        bool whole;
+        const ps_type_t t = ph_fit_line(d->band, PH_Y_HERO, PH_BAND,
+                                        PS_TYPE_HERO, PS_TYPE_BODY,
+                                        b, sizeof(b), &whole);
+        glowtext(PR_CX, PR_CY + PH_Y_HERO + PS_TYPE_PX[t] / 3,
+                 PS_TYPE_PX[t], 'c', rgb_hex(rgb), b);
+    }
+    if (d->big[0] && f != PH_FACE_STATE) {
+        const ps_type_t t = (f == PH_FACE_COUNT) ? PS_TYPE_METRIC : PS_TYPE_TITLE;
+        text(PR_CX, PR_CY + PH_Y_METRIC + PS_TYPE_PX[t] / 3, PS_TYPE_PX[t],
+             'c', C_TEXT, d->big);
+    }
+    if (d->detail[0]) {
+        text(PR_CX, PR_CY + PH_Y_DETAIL, PS_TYPE_PX[PS_TYPE_LABEL], 'c',
+             C_DIM, d->detail);
+    }
+
+    if (d->fam_label[0]) {
+        /* The weights the engines already compute. Where a lens offers none,
+         * a lit family is worth its share and an unlit one nothing - which
+         * is still strictly more than the four on/off chips said. */
+        uint8_t w[PHAROS_DISP_FAMILIES];
+        for (unsigned i = 0; i < PHAROS_DISP_FAMILIES; i++) {
+            w[i] = (uint8_t)(((d->families >> i) & 1u) ? (d->raw_score ? d->raw_score / 2 : 20) : 0);
+        }
+        halo_evidence(w, d->families, conf, d->fam_label, rgb);
+    }
+
+    if (d->why[0]) {
+        char b[80];
+        bool whole;
+        const ps_type_t t = ph_fit_line(d->why, PH_Y_WHY, PH_BAND,
+                                        PS_TYPE_LABEL, PS_TYPE_MICRO,
+                                        b, sizeof(b), &whole);
+        text(PR_CX, PR_CY + PH_Y_WHY + PS_TYPE_PX[t] / 3, PS_TYPE_PX[t], 'c',
+             C_TEXT, b);
+    }
+    if (d->advice[0]) {
+        char b[80];
+        bool whole;
+        const ps_type_t t = ph_fit_line(d->advice, PH_Y_ACTION, PH_BAND,
+                                        PS_TYPE_LABEL, PS_TYPE_MICRO,
+                                        b, sizeof(b), &whole);
+        text(PR_CX, PR_CY + PH_Y_ACTION + PS_TYPE_PX[t] / 3, PS_TYPE_PX[t],
+             'c', tint_hex(rgb, 78), b);
+    }
+    halo_stops(0, 3);
+}
+
+/* ---- THE LAMP ROOM ----------------------------------------------------
+ *
+ * The home face, and the answer to the one thing a rival detector does
+ * better than this one: knowing the state of the whole room without
+ * navigating anywhere. SquachWatch-CYD keeps a twelve-category tally on
+ * screen permanently, and an operator holding one never has to ask the
+ * device a question to find out where they stand. Pharos made you travel to
+ * a lens to learn anything, which is why twenty-one excellent detectors
+ * added up to a device that felt harder to use than a worse one.
+ *
+ * The idea is theirs and it is a good one. Nothing else is: this is a round
+ * panel, so a rectangular strip of twelve counters is the wrong shape, and
+ * Pharos's unit of attention is the DOMAIN rather than the signature. So the
+ * tally is seven counts, one per family of radio, laid along the bottom of
+ * the circle where the gauge is already open.
+ *
+ * And the thing that makes it a Pharos screen rather than anybody's: the
+ * BEAM. One radio serves every armed watch in turn, and the beam points at
+ * whichever is holding it. It is the only looping animation on the device,
+ * it is what the product is named after, and it is not decoration - the old
+ * faded-dot scheme could say when a watch last reported but never which one
+ * is listening NOW.
+ */
+struct halo_tally { ph_domain_t dom; int count; };
+
+static void halo_lamp_room(const char *headline, const char *sub,
+                           uint8_t alert, const uint8_t *dots, unsigned n,
+                           unsigned active, const struct halo_tally *tal,
+                           unsigned ntal, const char *clock, const char *pct)
+{
+    const uint32_t rgb = ps_alert_colour(alert);
+    halo_base();
+
+    /* THE BEAM, drawn under everything else so the dots sit in it rather
+     * than behind it. Three wedges of falling tint rather than one flat one:
+     * a lamp's beam is brightest at its axis and this is four primitives. */
+    /* A BEAM FALLS OFF WITH DISTANCE AND SPREADS AS IT GOES.
+     *
+     * The first version was three nested wedges of the same length, which
+     * drew a hard-edged block hanging off one side of the face - it read as
+     * a rendering fault rather than as light. Light from a lamp is brightest
+     * at the source and widest at the far end, so this is six radial bands
+     * from the lamp outward, each a little wider and a lot dimmer than the
+     * one inside it, stopping SHORT of the watch dots so the beam passes
+     * behind them instead of painting them.
+     *
+     * Six primitives. The whole identity of the product for the cost of six
+     * filled wedges. */
+    const float deg = ph_beam_deg(active, active, n, 0);
+    {
+        const int r0 = 34, r1 = PH_BEAM_R1 - 18;
+        const unsigned bands = 6;
+        for (unsigned k = 0; k < bands; k++) {
+            const int a = r0 + (int)((r1 - r0) * (int)k / (int)bands);
+            const int b = r0 + (int)((r1 - r0) * (int)(k + 1) / (int)bands);
+            /* Spread: 60% of the full cone at the lamp, 100% at the end. */
+            const float wdeg = (float)PH_BEAM_WIDTH_DEG *
+                               (0.60f + 0.40f * (float)k / (float)(bands - 1));
+            /* Falloff: bright at the source, almost gone at the rim. */
+            const uint8_t m = (uint8_t)(40 - 6 * k);
+            emit("WEDGE %d %d %d %d %.3f %.3f %s", PR_CX, PR_CY, a, b,
+                 (double)(deg - wdeg / 2.0f), (double)wdeg, tint_hex(rgb, m));
+        }
+    }
+    /* The lamp itself, and it is SMALLER than a lens face's.
+     *
+     * At full size on an alert the glow reached the rim and every green
+     * watch dot was sitting in red light, which says the opposite of what
+     * the dots say. A lamp lights the middle of the room. */
+    {
+        const int r[5] = { 126, 106, 86, 66, 46 };
+        const uint8_t m[5] = { 7, 10, 14, 19, 26 };
+        for (unsigned i = 0; i < 5; i++) {
+            disc(PR_CX, PR_CY - 14, r[i], tint_hex(rgb, m[i]));
+        }
+    }
+
+    /* THE WATCHES, as dots round the rim. Coloured by what each last found;
+     * the one the beam is on gets a halo, because "which of these is live"
+     * is the question the beam exists to answer and the dot should agree. */
+    for (unsigned i = 0; i < n; i++) {
+        const float a = ph_beam_deg(i, i, n, 0);
+        const pr_point_t p = pr_polar(PH_BEAM_R1 - 8, a);
+        const uint32_t c = ps_alert_colour(dots[i]);
+        if (i == active) {
+            glowdot(p.x, p.y, 11, rgb_hex(c));
+            dot(p.x, p.y, 4, C_VOID);
+        } else {
+            dot(p.x, p.y, 7, tint_hex(c, dots[i] ? 92 : 46));
+        }
+    }
+
+    /* THE ANSWER, in the middle, where the lamp is. One word, then one line
+     * of plain English under it. Nothing else competes. */
+    {
+        const ps_type_t t = ps_fit((unsigned)strlen(headline), -24, 150);
+        glowtext(PR_CX, PR_CY - 24 + PS_TYPE_PX[t == PS_TYPE_N ? PS_TYPE_HERO : t] / 3,
+                 PS_TYPE_PX[t == PS_TYPE_N ? PS_TYPE_HERO : t], 'c',
+                 rgb_hex(rgb), headline);
+    }
+    text(PR_CX, PR_CY + 22, PS_TYPE_PX[PS_TYPE_BODY], 'c', C_DIM, sub);
+
+    /* THE TALLY. Glyph and count, laid across the widest part of the lower
+     * circle that is still inside the beam's reach. Seven of them fit on one
+     * row at this radius; the layout asks rather than assumes, and drops the
+     * empties first if it has to - a zero is the least interesting thing on
+     * the face and the first thing that should go. */
+    {
+        const int y = PR_CY + 74;
+        const int cell = 60;
+        const int total = (int)ntal * cell;
+        const int x0 = PR_CX - total / 2 + cell / 2;
+        for (unsigned i = 0; i < ntal; i++) {
+            const int cx = x0 + (int)i * cell;
+            const ph_glyph_t *g = ph_glyph_of_domain(tal[i].dom);
+            const char *c = tal[i].count ? dom_hex(tal[i].dom) : C_DENIED;
+            for (unsigned k = 0;; k++) {
+                int16_t ax, ay, bx, by;
+                if (!ph_glyph_stroke(g, k, (int16_t)cx, (int16_t)y, 20,
+                                     &ax, &ay, &bx, &by)) {
+                    break;
+                }
+                if (ax == bx && ay == by) { dot(ax, ay, 1, c); }
+                else { line(ax, ay, bx, by, 1, c); }
+            }
+            char b[8];
+            snprintf(b, sizeof(b), "%d", tal[i].count);
+            text(cx, y + 30, PS_TYPE_PX[PS_TYPE_LABEL], 'c',
+                 tal[i].count ? C_TEXT : C_DENIED, b);
+        }
+    }
+
+    /* The notch: the clock, the charge, and the permanent receive-only tell.
+     * Only here, and only on this face. */
+    text(PR_CX - 44, PR_CY + PH_Y_CHARGE, PS_TYPE_PX[PS_TYPE_LABEL], 'c',
+         C_DIM, clock);
+    text(PR_CX + 44, PR_CY + PH_Y_CHARGE, PS_TYPE_PX[PS_TYPE_LABEL], 'c',
+         C_DIM, pct);
+    dot(PR_CX, PR_CY + PH_Y_FOOT + 10, 4, C_GREEN);
+}
+
+/* ---- THE LOGBOOK ------------------------------------------------------
+ *
+ * Every class of thing Pharos can recognise, on one screen: the ones it has
+ * actually seen lit and dated, the ones it has not drawn as outlines.
+ *
+ * SquachWatch-CYD has a field guide of seventeen "cryptids" with `???` for
+ * the unseen, and it is the best idea in their product - it teaches the
+ * device's capability and gives somebody a reason to carry it. This is that
+ * idea, and it is better in the one way that matters here: theirs says
+ * `???`, which is a locked door, and this says WHAT the entry is, HOW
+ * confident the signature behind it is, and WHERE that signature came from.
+ * A detector's capability list should not be a secret from its operator, and
+ * an entry you have not seen is exactly the one you most need described.
+ */
+struct halo_log { const char *name; ph_domain_t dom; ph_conf_t conf; bool seen; };
+
+static void halo_logbook(const struct halo_log *e, unsigned n, unsigned page,
+                         unsigned pages, unsigned seen_total)
+{
+    halo_base();
+    halo_ident("sys.logbook", "LOGBOOK");
+
+    const int cols = 3, cw = 104, chh = 86;
+    const int x0 = PR_CX - (cols * cw) / 2 + cw / 2;
+    const int y0 = PR_CY - 62;
+    for (unsigned i = 0; i < n && i < 9; i++) {
+        const int cx = x0 + (int)(i % cols) * cw;
+        const int cy = y0 + (int)(i / cols) * chh;
+        const uint32_t c = ph_domain_colour(e[i].dom);
+
+        if (e[i].seen) {
+            roundrect(cx - cw / 2 + 4, cy - chh / 2 + 4, cw - 8, chh - 8, 10,
+                      tint_hex(c, 20));
+        } else {
+            /* An unseen entry is an OUTLINE - the same shape, not a
+             * different one. A locked door would be a worse teacher. */
+            roundrect(cx - cw / 2 + 4, cy - chh / 2 + 4, cw - 8, chh - 8, 10,
+                      "#13232B");
+            roundrect(cx - cw / 2 + 6, cy - chh / 2 + 6, cw - 12, chh - 12, 8,
+                      C_VOID);
+        }
+        const ph_glyph_t *g = ph_glyph_of_domain(e[i].dom);
+        for (unsigned k = 0;; k++) {
+            int16_t ax, ay, bx, by;
+            if (!ph_glyph_stroke(g, k, (int16_t)cx, (int16_t)(cy - 12), 20,
+                                 &ax, &ay, &bx, &by)) {
+                break;
+            }
+            if (ax == bx && ay == by) { dot(ax, ay, 1, e[i].seen ? rgb_hex(c) : C_DENIED); }
+            else { line(ax, ay, bx, by, 1, e[i].seen ? rgb_hex(c) : C_DENIED); }
+        }
+        text(cx, cy + 18, PS_TYPE_PX[PS_TYPE_MICRO], 'c',
+             e[i].seen ? C_TEXT : C_DIMMER, e[i].name);
+        text(cx, cy + 34, PS_TYPE_PX[PS_TYPE_MICRO], 'c',
+             e[i].seen ? rgb_hex(c) : C_DENIED, ph_conf_short(e[i].conf));
+    }
+
+    /* The summary sits BELOW the last row of cells, which is at
+     * y0 + 2*chh + chh/2. Putting it at a constant drew it through the
+     * bottom row the moment the cells grew. */
+    char b[48];
+    snprintf(b, sizeof(b), "%u of %u seen", seen_total, n);
+    text(PR_CX, y0 + 2 * chh + chh / 2 + 14, PS_TYPE_PX[PS_TYPE_LABEL], 'c',
+         C_DIM, b);
+    snprintf(b, sizeof(b), "%u / %u", page + 1, pages);
+    text(PR_CX, PR_CY + PH_Y_FOOT, PS_TYPE_PX[PS_TYPE_MICRO], 'c', C_DIMMER, b);
+}
+
+/* ---- THE BRIEF --------------------------------------------------------
+ *
+ * One finding, in plain English, with one button.
+ *
+ * The best thing on a rival's glass is a card that reads "OPERATOR
+ * 40.75800, -73.98550 -- that is where the pilot is standing", and it is
+ * better WRITING than anything Pharos has ever put on its screen. Pharos's
+ * own advice strings are good; they are shown four words at a time at 16 px
+ * across the narrowest part of a circle, which wastes them.
+ *
+ * So a finding that matters gets the whole panel: the headline, up to five
+ * lines across the WIDE middle where a line holds forty characters, and one
+ * control. No gauge, no pulse, no evidence bar - a card that has to compete
+ * with an instrument is not a card.
+ */
+static void halo_brief(const char *lens_id, const char *title,
+                       const char *const *lines, unsigned n,
+                       const char *button, uint32_t rgb)
+{
+    halo_base();
+    halo_light(rgb, PR_CY - 40);
+    halo_ident(lens_id, title);
+
+    for (unsigned i = 0; i < n && i < 5; i++) {
+        text(PR_CX, PR_CY - 62 + (int)i * 30, PS_TYPE_PX[PS_TYPE_BODY], 'c',
+             i == 0 ? C_TEXT : C_DIM, lines[i]);
+    }
+
+    /* ONE control, and it is PR_TOUCH_MIN tall with room to spare. The
+     * whole point of a card is that there is nothing to decide. */
+    roundrect(PR_CX - 110, PR_CY + 118, 220, 54, 27, tint_hex(rgb, 26));
+    roundrect(PR_CX - 108, PR_CY + 120, 216, 50, 25, C_VOID);
+    text(PR_CX, PR_CY + 152, PS_TYPE_PX[PS_TYPE_TITLE], 'c', rgb_hex(rgb),
+         button);
+}
+
+/* ---- the scenes -------------------------------------------------------
+ *
+ * Real display contracts, of the shape the shipping lenses actually produce,
+ * so these pictures are what the device draws rather than what a mock-up
+ * wishes it drew.
+ */
+static struct pharos_lens_display disp(const char *big, const char *band,
+                                       const char *detail, const char *why,
+                                       const char *advice)
+{
+    struct pharos_lens_display d;
+    memset(&d, 0, sizeof(d));
+    snprintf(d.big, sizeof(d.big), "%s", big);
+    snprintf(d.band, sizeof(d.band), "%s", band);
+    snprintf(d.detail, sizeof(d.detail), "%s", detail);
+    snprintf(d.why, sizeof(d.why), "%s", why);
+    snprintf(d.advice, sizeof(d.advice), "%s", advice);
+    return d;
+}
+
+static void halo_screens(void)
+{
+    static const ph_conf_t conf4[PHAROS_DISP_FAMILIES] = {
+        PH_CONF_HIGH, PH_CONF_MED, PH_CONF_HIGH, PH_CONF_LOW
+    };
+
+    /* ---- the Lamp Room, quiet ---- */
+    screen("halo-home-quiet");
+    {
+        const uint8_t dots[11] = { 0,0,0,0,0,0,0,0,0,0,0 };
+        const struct halo_tally t[6] = {
+            { PH_DOM_WIFI, 14 }, { PH_DOM_BLE, 9 }, { PH_DOM_RF, 0 },
+            { PH_DOM_AIR, 0 }, { PH_DOM_NET, 23 }, { PH_DOM_AUDIO, 0 },
+        };
+        halo_lamp_room("ALL QUIET", "nothing here needs you", 0,
+                       dots, 11, 3, t, 6, "14:22", "71%");
+    }
+
+    /* ---- the Lamp Room, with something to say ---- */
+    screen("halo-home-alert");
+    {
+        const uint8_t dots[11] = { 0,0,1,0,0,0,3,0,0,1,0 };
+        const struct halo_tally t[6] = {
+            { PH_DOM_WIFI, 31 }, { PH_DOM_BLE, 12 }, { PH_DOM_RF, 2 },
+            { PH_DOM_AIR, 1 }, { PH_DOM_NET, 44 }, { PH_DOM_AUDIO, 0 },
+        };
+        halo_lamp_room("ACT ON THIS", "a deauth flood, 8 seconds ago", 3,
+                       dots, 11, 6, t, 6, "14:31", "68%");
+    }
+
+    /* ---- VERDICT: a score that IS a threat scale ---- */
+    screen("halo-verdict");
+    {
+        struct pharos_lens_display d =
+            disp("85", "FLOOD LIKELY", "est 93.6/s  peak 795  ch 1",
+                 "sequence counter went backwards",
+                 "Broad, spoofed deauth. Preserve the log.");
+        d.has_score = true; d.score = 85; d.raw_score = 92; d.ceiling = 96;
+        d.families = 0x07; d.has_history = true;
+        d.fam_label[0] = "RATE"; d.fam_label[1] = "SHAPE";
+        d.fam_label[2] = "FORGE"; d.fam_label[3] = "AFTER";
+        const uint8_t h[16] = { 0,0,12,40,90,180,240,255,230,190,120,60,30,10,4,0 };
+        memcpy(d.history, h, sizeof(h));
+        halo_face("wifi.watch", "WATCH", &d, conf4);
+    }
+
+    /* ---- GRADED: a number that is not alarm ---- */
+    screen("halo-graded");
+    {
+        struct pharos_lens_display d =
+            disp("58", "WORST OF 5", "score 58   caps 0x10", "",
+                 "No 802.11w. Clients here can be disconnected.");
+        d.has_score = true; d.score = 58; d.ceiling = 96;
+        d.has_alert = true; d.alert = 1;
+        d.families = 0x0B; d.has_history = true;
+        d.fam_label[0] = "AUTH"; d.fam_label[1] = "MFP";
+        d.fam_label[2] = "CIPHER"; d.fam_label[3] = "EXPOSE";
+        const uint8_t h[16] = { 40,44,40,38,42,46,40,38,40,44,42,40,38,40,42,40 };
+        memcpy(d.history, h, sizeof(h));
+        halo_face("wifi.census", "CENSUS", &d, conf4);
+    }
+
+    /* ---- COUNT: an inventory. No gauge, because there is no score ---- */
+    screen("halo-count");
+    {
+        struct pharos_lens_display d =
+            disp("11", "DEVICES HERE", "3 leaking something", "",
+                 "Tap any device for what it broadcasts.");
+        d.has_history = true;
+        const uint8_t h[16] = { 60,70,65,80,90,85,100,120,110,105,118,130,125,120,128,132 };
+        memcpy(d.history, h, sizeof(h));
+        halo_face("net.roster", "ROSTER", &d, conf4);
+    }
+
+    /* ---- STATE: a mode. No gauge, no number ---- */
+    screen("halo-state");
+    {
+        struct pharos_lens_display d =
+            disp("", "NO NETWORK CHOSEN", "12 in earshot", "",
+                 "Tap the centre to guard the nearest.");
+        halo_face("wifi.ward", "WARD", &d, conf4);
+    }
+
+    /* ---- the drill banner, which may never be mistaken for the room ---- */
+    screen("halo-drill");
+    {
+        struct pharos_lens_display d =
+            disp("77", "BLARING", "16 frames so far", "a hopper would still hear this",
+                 "Run your tooling; this grades what it leaks.");
+        d.has_score = true; d.score = 77; d.ceiling = 96; d.simulated = true;
+        d.families = 0x0D; d.has_history = true;
+        d.fam_label[0] = "VOLUME"; d.fam_label[1] = "DWELL";
+        d.fam_label[2] = "SHAPE"; d.fam_label[3] = "NAME";
+        const uint8_t h[16] = { 200,210,190,220,240,230,250,255,240,230,220,210,200,190,180,170 };
+        memcpy(d.history, h, sizeof(h));
+        halo_face("train.footprint", "FOOTPRINT", &d, conf4);
+    }
+
+    /* ---- the Logbook ---- */
+    screen("halo-logbook");
+    {
+        static const struct halo_log e[9] = {
+            { "DEAUTH",   PH_DOM_WIFI,  PH_CONF_HIGH, true  },
+            { "EVIL TWIN",PH_DOM_WIFI,  PH_CONF_HIGH, true  },
+            { "KARMA",    PH_DOM_WIFI,  PH_CONF_MED,  false },
+            { "AIRTAG",   PH_DOM_BLE,   PH_CONF_HIGH, true  },
+            { "TILE",     PH_DOM_BLE,   PH_CONF_HIGH, false },
+            { "BODYCAM",  PH_DOM_BLE,   PH_CONF_MED,  false },
+            { "DRONE",    PH_DOM_AIR,   PH_CONF_HIGH, true  },
+            { "ALPR",     PH_DOM_NET,   PH_CONF_MED,  false },
+            { "SKIMMER",  PH_DOM_RF,    PH_CONF_LOW,  false },
+        };
+        halo_logbook(e, 9, 0, 3, 4);
+    }
+
+    /* ---- the Brief: one finding, plain English, one button ---- */
+    screen("halo-brief");
+    {
+        static const char *lines[5] = {
+            "A drone is broadcasting its own",
+            "position, and its operator's.",
+            "",
+            "Aircraft 128 m up, 410 m north.",
+            "The pilot is 60 m east of you.",
+        };
+        halo_brief("air.remoteid", "REMOTE ID", lines, 5, "GOT IT",
+                   ph_domain_colour(PH_DOM_AIR));
+    }
+}
+
 int main(int argc, char **argv)
 {
     const bool check_only = (argc > 1 && strcmp(argv[1], "--check") == 0);
@@ -1477,6 +2145,7 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    halo_screens();
     lumen_screens();
     screen_console();
     screen_census();

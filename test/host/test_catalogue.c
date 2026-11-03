@@ -1,0 +1,310 @@
+/* Host tests for the catalogue and the sightings book.
+ *
+ * The catalogue is the only part of this project that makes a claim about
+ * somebody else's hardware by name, which makes it the part most able to be
+ * confidently wrong. Three classes of claim are checked here.
+ *
+ *   THE TABLE'S OWN RULES. No row may match this board's chip; no grade may
+ *   be illegal for its source; no row may be unnamed or uncategorised.
+ *   These are the two failures the comparable project published an audit
+ *   about, and they are cheaper to assert than to find in the field.
+ *
+ *   THE LOOKUP. A locally administered address can never match, because the
+ *   IEEE never assigned it to anybody.
+ *
+ *   THE BOOK. It counts THINGS, not frames; it keeps the best grade it is
+ *   offered; it reports being full rather than plateauing quietly; and it
+ *   picks the sighting a person would care about most.
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "pharos_catalogue.h"
+#include "pharos_conf.h"
+#include "pharos_sight.h"
+#include "test_support.h"
+
+static void test_no_row_claims_our_own_chip(void)
+{
+    banner("catalogue: no signature may match the chip this board is built on");
+
+    unsigned n = 0;
+    const pcat_sig_t *t = pcat_table(&n);
+    CHECK(n > 0, "the catalogue is empty");
+
+    for (unsigned i = 0; i < n; i++) {
+        /* THE BUG THIS EXISTS TO MAKE IMPOSSIBLE.
+         *
+         * SquachWatch-CYD shipped BC:DD:C2 labelled "Arlo" for several
+         * releases. That block is registered to Espressif, so every ESP32 in
+         * range read as a covert camera - including their own boards - and
+         * no real Arlo was ever matched, because none of Arlo's three actual
+         * blocks were in the table. All three are in ours. This assertion is
+         * what stops the same row being added here in a hurry. */
+        CHECK(!pcat_is_own_chip(t[i].oui),
+              "row %u (%s) matches this board's own chip %02X:%02X:%02X",
+              i, t[i].name, t[i].oui[0], t[i].oui[1], t[i].oui[2]);
+
+        /* A row with the locally administered bit set cannot be an
+         * assignment at all - the registry does not hand those out. One was
+         * already in the roster's table (DA:A1:19) before anybody looked. */
+        CHECK((t[i].oui[0] & 0x02u) == 0,
+              "row %u (%s) has the locally-administered bit set, so it is a "
+              "randomised prefix and cannot be a registry assignment",
+              i, t[i].name);
+
+        /* A multicast prefix is not a device address either. */
+        CHECK((t[i].oui[0] & 0x01u) == 0,
+              "row %u (%s) is a multicast prefix", i, t[i].name);
+    }
+}
+
+static void test_every_grade_is_legal_for_its_source(void)
+{
+    banner("catalogue: a grade must be legal for the evidence behind it");
+
+    unsigned n = 0;
+    const pcat_sig_t *t = pcat_table(&n);
+    for (unsigned i = 0; i < n; i++) {
+        CHECK(ph_conf_legal((ph_conf_t)t[i].conf, (ph_src_t)t[i].src),
+              "row %u (%s) is graded %s on a %s source, which is not legal",
+              i, t[i].name, ph_conf_name((ph_conf_t)t[i].conf),
+              ph_src_name((ph_src_t)t[i].src));
+
+        /* Every row names the registrant it rests on, so the audit can
+         * compare against the live registry rather than trusting this file,
+         * and so the detail page can show what the claim is built on. A row
+         * with no citation is a rumour. */
+        CHECK(t[i].registrant && t[i].registrant[0],
+              "row %u (%s) cites no registrant", i, t[i].name);
+        CHECK(t[i].name && t[i].name[0], "row %u has no name", i);
+        CHECK(t[i].cat < PCAT_N, "row %u (%s) has no category", i, t[i].name);
+
+        /* THE NAME HAS TO FIT THE GLASS IT IS WRITTEN FOR.
+         *
+         * A name longer than the sightings book's field is cut by snprintf
+         * before the UI ever sees it, which is how "popup models / advs"
+         * became "p models / advs" on an earlier page. Catch it here, where
+         * the string is, rather than on a photograph. */
+        CHECK(strlen(t[i].name) < PSG_NAME,
+              "row %u name \"%s\" is %u chars, the book holds %u",
+              i, t[i].name, (unsigned)strlen(t[i].name),
+              (unsigned)PSG_NAME - 1u);
+    }
+}
+
+static void test_a_randomised_address_matches_nothing(void)
+{
+    banner("catalogue: a locally administered address can never match");
+
+    unsigned n = 0;
+    const pcat_sig_t *t = pcat_table(&n);
+    CHECK(n > 0, "no table");
+
+    /* A real row matches. */
+    uint8_t mac[6] = { t[0].oui[0], t[0].oui[1], t[0].oui[2], 0x11, 0x22, 0x33 };
+    const pcat_sig_t *hit = pcat_lookup(mac);
+    CHECK(hit != NULL, "a known prefix did not match");
+    if (hit) {
+        CHECK(strcmp(hit->name, t[0].name) == 0, "matched the wrong row");
+    }
+
+    /* THE SAME PREFIX WITH THE LOCAL BIT SET MUST NOT.
+     *
+     * Phones randomise their addresses constantly. Without this guard a
+     * randomised address that happened to collide with a vendor prefix would
+     * be reported, confidently and by name, as that vendor's camera - and
+     * the person carrying the phone would be the one accused. */
+    mac[0] = (uint8_t)(t[0].oui[0] | 0x02u);
+    CHECK(pcat_lookup(mac) == NULL,
+          "a randomised address matched %02X:%02X:%02X",
+          mac[0], mac[1], mac[2]);
+
+    /* An unknown prefix is NULL, not a guess. */
+    const uint8_t unknown[6] = { 0x00, 0x00, 0x5E, 0x00, 0x53, 0x01 };
+    CHECK(pcat_lookup(unknown) == NULL, "an unknown prefix was matched");
+    CHECK(pcat_lookup(NULL) == NULL, "NULL must answer, not crash");
+
+    /* Every category has a label and a phrase, so the front page never
+     * prints an empty counter. */
+    for (int c = 0; c < PCAT_N; c++) {
+        CHECK(pcat_cat_label((pcat_cat_t)c)[0] != '\0',
+              "category %d has no label", c);
+        CHECK(pcat_cat_phrase((pcat_cat_t)c)[0] != '\0',
+              "category %d has no phrase", c);
+        CHECK(strlen(pcat_cat_label((pcat_cat_t)c)) <= 8u,
+              "category %d's label \"%s\" is too wide for the tally cell",
+              c, pcat_cat_label((pcat_cat_t)c));
+    }
+}
+
+static void test_the_book_counts_things_not_frames(void)
+{
+    banner("sight: the book counts things, not frames");
+
+    psg_t b;
+    psg_reset(&b, 0);
+
+    const uint8_t cam[6] = { 0x00, 0x25, 0xDF, 1, 2, 3 };
+    CHECK(psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Axon body camera", cam, 0),
+          "the first sighting is new");
+    /* Forty more frames from the same camera are the same camera. */
+    for (unsigned i = 0; i < 40; i++) {
+        CHECK(!psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Axon body camera", cam,
+                        (uint64_t)i * 1000000ull),
+              "frame %u counted again", i);
+    }
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_LOW), 1);
+
+    /* A DIFFERENT camera is a different thing, even with the same name. */
+    const uint8_t cam2[6] = { 0x00, 0x25, 0xDF, 9, 9, 9 };
+    CHECK(psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Axon body camera", cam2, 0),
+          "a second camera is a second thing");
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_LOW), 2);
+
+    /* An ATTACK has no address - it is something happening, not something
+     * present - so it deduplicates on its name instead. Two reports of one
+     * flood are one event. */
+    CHECK(psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "deauth flood", NULL, 0),
+          "the attack is new");
+    CHECK(!psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "deauth flood", NULL, 1),
+          "the same attack reported twice is one attack");
+    CHECK_EQ(psg_count(&b, PCAT_ATTACK, PH_CONF_LOW), 1);
+
+    /* Categories do not bleed into each other. */
+    CHECK_EQ(psg_count(&b, PCAT_DRONE, PH_CONF_LOW), 0);
+    CHECK_EQ(psg_count(&b, PCAT_N, PH_CONF_LOW), 0);
+    CHECK_EQ(psg_count(NULL, PCAT_CAMERA, PH_CONF_LOW), 0);
+}
+
+static void test_the_filter_hides_guesses(void)
+{
+    banner("sight: the operator's floor keeps guesses off the front page");
+
+    psg_t b;
+    psg_reset(&b, 0);
+    const uint8_t a[6] = { 0x00, 0x25, 0xDF, 1, 1, 1 };
+    const uint8_t c[6] = { 0xB4, 0x1E, 0x52, 2, 2, 2 };
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Axon body camera", a, 0);
+    psg_note(&b, PCAT_SKIMMER, PH_CONF_LOW, "maybe a skimmer", c, 0);
+
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_MED), 1);
+    CHECK_EQ(psg_count(&b, PCAT_SKIMMER, PH_CONF_MED), 0);
+    CHECK_EQ(psg_count(&b, PCAT_SKIMMER, PH_CONF_LOW), 1);
+
+    /* ...and the headline obeys the same floor, or the counter and the
+     * sentence would disagree about whether the thing exists. */
+    char line[64];
+    CHECK(psg_headline(&b, PH_CONF_MED, 0, line, sizeof(line)), "a headline");
+    CHECK(strstr(line, "Axon") != NULL, "wrong headline: %s", line);
+    CHECK(strstr(line, "skimmer") == NULL,
+          "a LOW guess reached the headline under a MEDIUM floor: %s", line);
+}
+
+static void test_a_better_grade_arriving_late_is_taken(void)
+{
+    banner("sight: a confirmation that arrives late must not be ignored");
+
+    /* The first frame from a device is often a bare address; the element
+     * that identifies it comes later. Keeping the first grade would leave a
+     * confirmed camera under the operator's filter for the whole session
+     * because of the order the frames happened to arrive in. */
+    psg_t b;
+    psg_reset(&b, 0);
+    const uint8_t m[6] = { 0xE0, 0xA7, 0x00, 5, 5, 5 };
+
+    psg_note(&b, PCAT_CAMERA, PH_CONF_LOW, "unknown device", m, 0);
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_MED), 0);
+
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Verkada camera", m, 1000000);
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_MED), 1);
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_LOW), 1); /* still ONE thing */
+
+    char line[64];
+    psg_headline(&b, PH_CONF_MED, 1000000, line, sizeof(line));
+    CHECK(strstr(line, "Verkada") != NULL,
+          "the better name did not replace the placeholder: %s", line);
+
+    /* ...and a WORSE grade arriving later must not undo it. */
+    psg_note(&b, PCAT_CAMERA, PH_CONF_LOW, "unknown device", m, 2000000);
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_MED), 1);
+}
+
+static void test_full_is_reported_not_hidden(void)
+{
+    banner("sight: a full book says so rather than plateauing quietly");
+
+    psg_t b;
+    psg_reset(&b, 0);
+    for (unsigned i = 0; i < PSG_MAX + 8u; i++) {
+        uint8_t m[6] = { 0x00, 0x25, 0xDF, (uint8_t)(i >> 8), (uint8_t)i, 7 };
+        psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Axon body camera", m, 0);
+    }
+    CHECK_EQ(b.n, PSG_MAX);
+    CHECK(b.full, "the book filled and did not say so - a count that quietly "
+                  "stops rising is a lie that looks like calm");
+}
+
+static void test_the_headline_picks_what_matters(void)
+{
+    banner("sight: the sentence names the thing a person would care about");
+
+    psg_t b;
+    psg_reset(&b, 0);
+    const uint8_t t1[6] = { 0x00, 0x25, 0xDF, 1, 0, 0 };
+    const uint8_t t2[6] = { 0x48, 0x62, 0x64, 2, 0, 0 };
+
+    psg_note(&b, PCAT_TOOL,    PH_CONF_HIGH, "a Flipper Zero",     t2, 0);
+    psg_note(&b, PCAT_CAMERA,  PH_CONF_HIGH, "Axon body camera",   t1, 0);
+
+    char line[64];
+    CHECK(psg_headline(&b, PH_CONF_LOW, 0, line, sizeof(line)), "a headline");
+    CHECK(strstr(line, "Axon") != NULL,
+          "a camera outranks loose hardware: %s", line);
+
+    /* An ATTACK outranks everything: it is being done TO you. */
+    psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "someone is deauthing", NULL, 0);
+    psg_headline(&b, PH_CONF_LOW, 0, line, sizeof(line));
+    CHECK(strstr(line, "deauthing") != NULL,
+          "an attack outranks a camera: %s", line);
+
+    /* THE AGE IS PART OF THE ANSWER.
+     *
+     * "there is a camera here" and "there was one, an hour ago" are
+     * different facts and the glass must not conflate them. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Axon body camera", t1, 0);
+    psg_headline(&b, PH_CONF_LOW, 0, line, sizeof(line));
+    CHECK(strstr(line, "now") != NULL, "fresh should read as now: %s", line);
+    psg_headline(&b, PH_CONF_LOW, 90ull * 1000000ull, line, sizeof(line));
+    CHECK(strstr(line, "1min ago") != NULL, "90s should be 1min: %s", line);
+    psg_headline(&b, PH_CONF_LOW, 7200ull * 1000000ull, line, sizeof(line));
+    CHECK(strstr(line, "2h ago") != NULL, "7200s should be 2h: %s", line);
+
+    /* Nothing found is an empty buffer AND a false return, so the caller has
+     * to say something true rather than drawing a blank row. */
+    psg_reset(&b, 0);
+    CHECK(!psg_headline(&b, PH_CONF_LOW, 0, line, sizeof(line)),
+          "an empty book has no headline");
+    CHECK(line[0] == '\0', "...and leaves the buffer empty");
+    CHECK(!psg_headline(&b, PH_CONF_LOW, 0, NULL, 0), "NULL must answer");
+
+    /* A sighting with no name falls back to its category, never to a guess
+     * at a model. */
+    psg_note(&b, PCAT_DRONE, PH_CONF_HIGH, "", t1, 0);
+    CHECK(psg_headline(&b, PH_CONF_LOW, 0, line, sizeof(line)), "a headline");
+    CHECK(strstr(line, "drone") != NULL,
+          "an unnamed sighting should name its category: %s", line);
+}
+
+void test_catalogue(void)
+{
+    test_no_row_claims_our_own_chip();
+    test_every_grade_is_legal_for_its_source();
+    test_a_randomised_address_matches_nothing();
+    test_the_book_counts_things_not_frames();
+    test_the_filter_hides_guesses();
+    test_a_better_grade_arriving_late_is_taken();
+    test_full_is_reported_not_hidden();
+    test_the_headline_picks_what_matters();
+}

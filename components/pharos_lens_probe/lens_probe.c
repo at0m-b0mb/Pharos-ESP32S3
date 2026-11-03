@@ -305,7 +305,7 @@ static const pharos_lens_t k_probe = {
     .ingest = probe_ingest,
     .display = k_probe_display,
     .row = k_probe_row,
-    .row_head_left = "DEVICE / NETWORK",
+    .row_head_left = "DEVICE & NET",
     .row_head_right = "GRADE",
 };
 
