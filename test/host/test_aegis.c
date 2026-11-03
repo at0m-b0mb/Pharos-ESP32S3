@@ -76,6 +76,33 @@ void test_aegis(void)
     CHECK(v.band <= PA_BAND_NOTED, "background stays background (got %s)",
           pa_band_name(v.band));
 
+    /* THE CLEAR/NOTED FLOOR, FROM BOTH SIDES.
+     *
+     * The check above is one-sided on purpose - background must not be
+     * promoted - but it also accepts CLEAR, so nothing here pinned the floor
+     * down. Twenty is the quietest reading this device is willing to put a
+     * name to: NOTED says "worth a skim, not a response", which is a
+     * different instruction from "nothing was raised". A floor that moves up
+     * by one turns the quietest real finding into silence, and the band then
+     * contradicts the 20 printed next to it. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_DRIFT, 25, 96, 1 * SEC); /* 25 * 0.8 = exactly 20 */
+    pa_evaluate(&s, 2 * SEC, &v);
+    CHECK_EQ(v.score, 20);
+    CHECK_EQ(v.band, PA_BAND_NOTED);
+    CHECK(strstr(v.headline, "Background activity") != NULL,
+          "a score of 20 is background worth knowing, not silence: \"%s\"",
+          v.headline);
+    CHECK(strstr(pa_band_advice(v.band), "background activity") != NULL,
+          "and the advice at 20 does not deny the reading");
+
+    /* One count below the floor is the other side of it, and stays CLEAR. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_DRIFT, 24, 96, 1 * SEC); /* 24 * 0.8 = 19 */
+    pa_evaluate(&s, 2 * SEC, &v);
+    CHECK_EQ(v.score, 19);
+    CHECK_EQ(v.band, PA_BAND_CLEAR);
+
     /* THE anti-invention rule: one stage raised, alone, reports its OWN score.
      * Correlation with nothing to correlate must add exactly zero. */
     pa_reset(&s);
