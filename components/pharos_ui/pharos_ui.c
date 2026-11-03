@@ -956,7 +956,7 @@ static void paint_home(void)
      * order runs most-urgent first along each row. */
     static const pcat_cat_t k_order[6] = {
         PCAT_CAMERA, PCAT_TRACKER, PCAT_ATTACK,
-        PCAT_SKIMMER, PCAT_DRONE, PCAT_TOOL,
+        PCAT_DRONE, PCAT_TOOL, PCAT_LEAK,
     };
     for (unsigned i = 0; i < 6; i++) {
         h.tally[i].label = pcat_cat_label(k_order[i]);
@@ -991,7 +991,6 @@ static void paint_home(void)
         if (worst) {
             switch ((pcat_cat_t)worst->cat) {
             case PCAT_ATTACK:
-            case PCAT_SKIMMER:
                 h.headline = "ACT ON THIS";
                 if (h.worst_state < 3u) {
                     h.worst_state = 3u;
@@ -1515,15 +1514,46 @@ static void nav_apply(void)
             return;
         }
         if (s_view == VIEW_LIVE) {
-            /* The centre used to do nothing here, and that hole is why a
-             * SUSPICIOUS Watch reading was a dead end: the way to raise the
-             * confidence ceiling is to stop hopping, and no control on the
-             * glass did it. A running lens may now claim the tap. This runs on
-             * the UI task, which is the only task allowed to touch the radio -
-             * see the note on the touch callback above. */
+            /* A running lens may claim the tap - Watch camps the channel to
+             * raise its own confidence ceiling, which is the one control on
+             * the glass that changes what the reading can prove. This runs
+             * on the UI task, the only task allowed to touch the radio.
+             *
+             * A PRESS THAT DOES NOTHING IS WORSE THAN NO TARGET.
+             *
+             * Most lenses have no on_select, so on most live faces the
+             * centre of the screen - the largest, most obvious place to
+             * press - did absolutely nothing. Nothing moved, nothing
+             * flashed, nothing said why. That is indistinguishable from a
+             * device that has crashed, and it is what makes somebody press
+             * harder and longer until the hold fires and takes them
+             * somewhere they did not ask to go.
+             *
+             * Where a lens does not claim the press, the centre means what
+             * the bottom strip means: show me the whole story. Every press
+             * on every screen now does something. */
             const pharos_lens_t *live = pharos_lens_active();
             if (live && live->on_select) {
                 live->on_select();
+                return;
+            }
+            s_view = VIEW_ADVICE;
+            return;
+        }
+        if (s_view == VIEW_ADVICE) {
+            /* ...and the advice page was not handled at all, so a centre
+             * press fell through to the browse arm below and RE-LAUNCHED
+             * whatever lens the cursor happened to be on - tearing the
+             * radio down and back up for a press that was meant to turn a
+             * page. It goes forward to the rows, or back to the face when
+             * there are none. */
+            const pharos_lens_t *live = pharos_lens_active();
+            if (live && live->row) {
+                s_detail_page = 0;
+                s_detail_cursor = 0;
+                s_view = VIEW_DETAIL;
+            } else {
+                s_view = VIEW_LIVE;
             }
             return;
         }
@@ -1918,6 +1948,30 @@ void pharos_survey_device(const uint8_t mac[6], uint8_t names, bool randomised)
     const uint64_t now = (uint64_t)esp_timer_get_time();
     psv_note_device(&s_survey, mac, names, randomised, now);
     catalogue_offer(mac, now);
+
+    /* A DEVICE NAMING THE NETWORKS IT REMEMBERS.
+     *
+     * Probe and Roster have always known this and it only ever reached the
+     * glass from inside those lenses. It is the most quietly alarming thing
+     * this device finds in an ordinary room: a phone in somebody's pocket
+     * listing the places it has been, to anybody with a receiver.
+     *
+     * Graded by what it actually proves. A device that randomises its
+     * address and still leaks names is trackable despite trying not to be,
+     * which is a finding; one broadcasting from a stable address is simply
+     * doing what the standard allows and is noted, not alarmed on. Counting
+     * it at all is only honest because the sentence never names the device
+     * and the book never shows an address. */
+    if (names > 0u) {
+        char what[PSG_NAME];
+        /* Sized to the field, which the compiler checked and I had not:
+         * "a device naming 255 networks" is exactly PSG_NAME and the last
+         * character had nowhere to go. 23 characters at the worst case. */
+        snprintf(what, sizeof(what), "leaks %u network name%s",
+                 (unsigned)names, names == 1u ? "" : "s");
+        psg_note(&s_sight, PCAT_LEAK,
+                 randomised ? PH_CONF_HIGH : PH_CONF_MED, what, mac, now);
+    }
 }
 
 void pharos_sight_tracker(const uint8_t addr[6], uint8_t kind, bool following)
