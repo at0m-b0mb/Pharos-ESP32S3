@@ -203,8 +203,28 @@ static void display_buffers_to_internal(lv_display_t *disp)
     if (!disp) {
         return;
     }
-    /* Descending ladder. 466 px * 2 bytes = 932 bytes a row. */
-    static const int rows[] = { 24, 20, 16, 12 };
+    /* Descending ladder. 466 px * 2 bytes = 932 bytes a row.
+     *
+     * THE TOP OF THIS LADDER CAME DOWN FROM 24 ROWS, AND THE RADIO IS WHY.
+     *
+     * A pair of 24-row buffers is 44 KB of the scarcest memory on the chip.
+     * That was affordable until the HALO front page added widgets, and then
+     * it was not: the Wi-Fi driver could no longer allocate its static RX
+     * buffers, logged `malloc buffer fail` and `Expected to init 10 rx
+     * buffer, actual is 0`, and EVERY Wi-Fi lens in the rotation refused to
+     * start. The screen was perfect and the device had stopped listening.
+     *
+     * Ten rows costs 18 KB for the pair, against 44 KB at twenty-four, and
+     * gives 26 KB straight back to the driver that needs it.
+     * It buys nothing worse than more transfers per repaint, which was never
+     * the problem - these buffers are in internal RAM precisely so the SPI
+     * master never needs a bounce buffer, and without a bounce buffer there
+     * is no allocation on the flush path that can fail.
+     *
+     * The ordering principle, written down because it will come up again:
+     * THE DISPLAY MAY NOT OUTBID THE RADIO. Nothing drawn on this glass is
+     * worth more than the thing it is drawn about. */
+    static const int rows[] = { 10, 8, 6 };
 
     const size_t before =
         heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
@@ -239,21 +259,54 @@ static void display_buffers_to_internal(lv_display_t *disp)
          * a bounce buffer there is no allocation on the flush path to fail -
          * so a smaller buffer only means more transfers per repaint, and
          * transfers were never the problem. */
-        if (before < (bytes * 2u) + 140u * 1024u) {
+        /* THE RESERVE STAYS AT 140 KB, AND RAISING IT WAS A MISTAKE WORTH
+         * RECORDING.
+         *
+         * Pushing it to 160 looked like the same kind of fix as shrinking
+         * the buffers and is the opposite of one. This ladder runs at BSP
+         * init, long before the widget tree exists, so `before` is the same
+         * number it always was - about 186 KB - and the only thing a higher
+         * reserve can do is make every rung unaffordable. Every rung was,
+         * so the function fell through to its warning and left the vendor's
+         * PSRAM buffers in place.
+         *
+         * That is the configuration this whole function exists to avoid. A
+         * PSRAM source whose transfer length is not 64-byte aligned gets
+         * bounced through an internal copy of the WHOLE transfer, and the
+         * glass filled with `Draw bitmap failed: ESP_ERR_NO_MEM`.
+         *
+         * Shrinking the buffers gives memory back. Refusing to allocate
+         * them does not - it hands the same memory to a bounce buffer on
+         * the flush path, where it can fail. */
+        if (before < bytes + 140u * 1024u) {
             continue;
         }
+        /* ONE BUFFER, NOT TWO.
+         *
+         * Double buffering lets LVGL render the next strip while the last
+         * one is still going out over SPI. That is worth having when the
+         * memory is spare and it is not spare here: the second buffer is
+         * nine kilobytes of the only pool the Wi-Fi driver can initialise
+         * from, and without those nine kilobytes lenses intermittently
+         * logged `esp_wifi_init failed: ESP_ERR_NO_MEM` and did not run.
+         *
+         * The trade is honest and small. In PARTIAL mode each strip is 466
+         * by 10 pixels, the flush is a single DMA transfer out of internal
+         * RAM with no bounce, and the render of the next strip waits for it.
+         * What that costs is throughput on a full-screen repaint, and full
+         * -screen repaints are exactly what this design system spent its
+         * effort eliminating - a steady reading invalidates nothing at all.
+         *
+         * What it buys is a radio that starts every time. The display may
+         * not outbid the radio. */
         void *b1 = heap_caps_aligned_alloc(64, bytes,
                                            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-        void *b2 = heap_caps_aligned_alloc(64, bytes,
-                                           MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-        if (!b1 || !b2) {
-            if (b1) heap_caps_free(b1);
-            if (b2) heap_caps_free(b2);
+        if (!b1) {
             continue;
         }
-        lv_display_set_buffers(disp, b1, b2, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+        lv_display_set_buffers(disp, b1, NULL, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
         ESP_LOGI(TAG,
-                 "draw buffers: 2 x %ux%u in INTERNAL DMA RAM (%u KB each); "
+                 "draw buffer: 1 x %ux%u in INTERNAL DMA RAM (%u KB); "
                  "flushes no longer bounce, so a busy radio cannot drop a frame. "
                  "internal free %u -> %u KB",
                  (unsigned)BSP_LCD_H_RES, (unsigned)rows[i],

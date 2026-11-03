@@ -96,13 +96,32 @@ uint32_t ps_tone_verdict_colour(pharos_tone_t t);
 /* Point size of each step, for layout maths on the host. */
 extern const int16_t PS_TYPE_PX[PS_TYPE_N];
 
-/* Montserrat's caps are close enough to 0.60 em wide, averaged over mixed
- * case, that this is what the layout uses to decide whether a string fits.
- * It is deliberately a slight OVER-estimate: guessing narrow puts text
- * through the edge of the glass, guessing wide only wastes a few pixels.
- * (The old dial guessed 0.6 em against a real 73 px and wrote SENTINEL
- * through the middle of the face. Round up.) */
-#define PS_EM_W(px) (((px) * 62 + 50) / 100)
+/* THE AVERAGE CHARACTER WIDTH, AND WHY IT IS 0.66 AND NOT 0.62.
+ *
+ * This is what the whole layout uses to decide whether a string fits, so it
+ * has to be an OVER-estimate: guessing narrow puts text through the edge of
+ * the glass, guessing wide only wastes a few pixels. That was always the
+ * stated intent. It was wrong for four releases.
+ *
+ * MEASURED, against the shipping typeface rather than recalled, over mixed
+ * case and digits at every size in the scale:
+ *
+ *     Montserrat-Regular    0.628 - 0.630 em
+ *     Montserrat-Medium     0.634 - 0.639 em
+ *     Montserrat-SemiBold   0.644 - 0.650 em
+ *     Montserrat-Bold       0.652 - 0.658 em
+ *
+ * Every one of those is ABOVE 0.62, so the "deliberate over-estimate" was an
+ * under-estimate for every weight the device draws - by one to two pixels a
+ * character, which is twenty to thirty-five pixels over a thirty-character
+ * line. That is the whole margin, and it is why long headlines were observed
+ * to spill and the spill was written down as a quirk of the renderer rather
+ * than fixed here. A fit function that answers "yes" to a line that does not
+ * fit is worse than no fit function: everything downstream trusts it.
+ *
+ * 0.66 clears the heaviest weight with a hair to spare. Rounding is up, for
+ * the same reason the constant is. */
+#define PS_EM_W(px) (((px) * 66 + 99) / 100)
 
 /* Width in px of an n-character run at a type step. */
 int16_t ps_text_w(ps_type_t t, unsigned chars);

@@ -1,0 +1,842 @@
+/* Pharos - HALO: the design system's arithmetic.
+ *
+ * Everything here is pure C with no ESP-IDF, no allocation and no device
+ * state, for the same reason the detection engines are: a layout that can be
+ * tested on a laptop gets tested, and one that can only be tested by
+ * flashing a board gets looked at. Every number this file produces is
+ * asserted in test/host/test_halo.c before it reaches a pixel.
+ *
+ * See pharos_halo.h for what HALO is and why it replaced LUMEN.
+ */
+#include "pharos_halo.h"
+
+#include "pharos_conf.h"
+
+#include <stddef.h>
+#include <string.h>
+
+/* ---- domains --------------------------------------------------------- */
+
+/* The prefix table. This is the ONE place a domain is named, and it is
+ * matched against the part of a lens id before the dot - which the lens
+ * registry already guarantees exists, because `lens` prints dotted ids and
+ * sweep.py parses them on that assumption.
+ *
+ * An unknown prefix is SYSTEM, deliberately. The alternative - refusing to
+ * draw, or asserting - turns "somebody added a lens with a new prefix" into
+ * a blank identity row or a crash on a device in somebody's hand, when the
+ * honest answer is available and harmless: it is a tool, and we do not yet
+ * know what kind. */
+static const struct {
+    const char *prefix;
+    ph_domain_t dom;
+} k_prefix[] = {
+    { "wifi",  PH_DOM_WIFI },
+    { "ble",   PH_DOM_BLE },
+    { "rf",    PH_DOM_RF },
+    { "mic",   PH_DOM_AUDIO },
+    { "net",   PH_DOM_NET },
+    { "air",   PH_DOM_AIR },
+    { "train", PH_DOM_TRAIN },
+    { "sys",   PH_DOM_SYSTEM },
+};
+
+ph_domain_t ph_domain_of(const char *lens_id)
+{
+    if (!lens_id) {
+        return PH_DOM_SYSTEM;
+    }
+    const char *dot = strchr(lens_id, '.');
+    /* AN ID WITH NO DOT IS NOT A LENS ID, AND GUESSING IS WORSE THAN SYSTEM.
+     *
+     * Matching a prefix against an undotted string would make `wifi` match
+     * `wifiscanner`, which is a different tool with the same first four
+     * bytes. The dot is the delimiter; without it there is no prefix. */
+    if (!dot) {
+        return PH_DOM_SYSTEM;
+    }
+    const size_t n = (size_t)(dot - lens_id);
+    for (size_t i = 0; i < sizeof(k_prefix) / sizeof(k_prefix[0]); i++) {
+        if (strlen(k_prefix[i].prefix) == n &&
+            strncmp(lens_id, k_prefix[i].prefix, n) == 0) {
+            return k_prefix[i].dom;
+        }
+    }
+    return PH_DOM_SYSTEM;
+}
+
+const char *ph_domain_name(ph_domain_t d)
+{
+    switch (d) {
+    case PH_DOM_WIFI:   return "WI-FI";
+    case PH_DOM_BLE:    return "BLE";
+    case PH_DOM_RF:     return "RF";
+    case PH_DOM_AUDIO:  return "AUDIO";
+    case PH_DOM_NET:    return "DEVICES";
+    case PH_DOM_AIR:    return "AIRSPACE";
+    case PH_DOM_TRAIN:  return "DRILL";
+    case PH_DOM_SYSTEM: return "DEVICE";
+    default:            return "DEVICE";
+    }
+}
+
+/* THE DOMAIN ACCENTS, AND THE RULE THEY LIVE UNDER.
+ *
+ * These are chrome. They say what KIND of instrument you are holding and
+ * they never say how alarmed to be, because the four verdict colours own
+ * that and the whole value of a frozen palette is that nothing else borrows
+ * from it. test_halo.c asserts that no accent here is within a perceptual
+ * hair of PS_GOOD, PS_WARN, PS_HIGH or PS_BAD - which rules out the obvious
+ * first drafts, because "Wi-Fi is green" and "drill is amber" are exactly
+ * what somebody reaches for and both are collisions.
+ *
+ * So the accents are SEVEN EVENLY SPACED HUES ACROSS THE COOL ARC, 169 to
+ * 327 degrees - cyan through blue and violet to rose - plus a desaturated
+ * slate for the device talking about itself. Even spacing is not a flourish:
+ * it is what maximises the smallest gap between any two of them, which is
+ * the number that decides whether the wayfinding works.
+ *
+ * THE ARC IS THE CONSTRAINT AND THE DISTANCE METRIC CANNOT EXPRESS IT. A
+ * first pass searched the whole wheel for eight maximally-separated colours
+ * and returned a red and two greens. Every one of them passed the numeric
+ * check against the four verdicts by a wide margin, and every one was
+ * unusable: a red domain accent reads as alarm whatever its distance from
+ * PS_BAD happens to be, because the operator is reading the HUE for meaning,
+ * not the coordinates. Warm is spoken for and so is green. The search space
+ * has to exclude them, not score them.
+ *
+ * DRILL IS MAGENTA ON PURPOSE. It is the loudest thing on the device and
+ * deliberately unlike anything else, because a simulation read as a real
+ * incident is the worst failure this project can have, and it has been read
+ * that way once already.
+ *
+ * Every value is snapped to something RGB565 represents exactly (5/6/5 bits),
+ * so the laptop renders and the panel agree rather than approximating each
+ * other. */
+uint32_t ph_domain_colour(ph_domain_t d)
+{
+    switch (d) {
+    /* RF carries the lenses that look for the OTHER OPERATOR'S hardware, so
+     * it gets the hottest accent in the arc; DEVICES is an inventory of the
+     * room and gets the calmest. They were the other way round in the first
+     * draft and the Roster face - a count of eleven ordinary phones - was
+     * the loudest screen on the device. */
+    case PH_DOM_RF:     return 0xEF349Cu; /* rose    h327 */
+    case PH_DOM_WIFI:   return 0x31BEEFu; /* sky     h195 */
+    case PH_DOM_AIR:    return 0x3169EFu; /* deep    h222 */
+    case PH_DOM_BLE:    return 0x4A34EFu; /* indigo  h248 */
+    case PH_DOM_AUDIO:  return 0x9C34EFu; /* purple  h274 */
+    case PH_DOM_TRAIN:  return 0xEF34EFu; /* magenta h301 */
+    case PH_DOM_NET:    return 0x31EBCEu; /* aqua    h169 */
+    case PH_DOM_SYSTEM: return 0x9CAEBDu; /* slate        */
+    default:            return 0x9CAEBDu;
+    }
+}
+
+/* ---- glyphs -----------------------------------------------------------
+ *
+ * EIGHT MARKS, NOT TWENTY-ONE, AND THAT IS THE DESIGN.
+ *
+ * The obvious reading of "give every lens an identity" is twenty-one little
+ * pictures. It is the wrong one. Icon sets stop being readable somewhere
+ * around eight to ten marks - past that nobody learns them, they read the
+ * label underneath, and all the icon does is take the space the label needed.
+ * Twenty-one abstract marks at 26 px would be twenty-one blurs.
+ *
+ * So the glyph carries the DOMAIN - which is eight things, learnable in a
+ * minute - and the lens is named in full beside it at PS_TYPE_TITLE, which
+ * is 28 px and the thing an operator actually reads. Wayfinding is "I am in
+ * Wi-Fi, three along"; identification is the name. Those are different jobs
+ * and the old face did neither.
+ *
+ * ph_glyph_of() still takes a lens id rather than a domain, so a lens that
+ * one day earns its own mark can have one without changing every call site.
+ *
+ * Coordinates are tenths of a box unit about the centre, so the usable range
+ * is -160..+160 and a stroke at +-160 touches the box edge. Nothing here
+ * goes past +-150: a glyph is optically centred against text, and text has
+ * side bearings.
+ */
+#define G(...) { __VA_ARGS__ }
+
+/* Wi-Fi: three rising arcs and the source dot, each arc drawn as a shallow
+ * three-segment polyline. At 26 px a polyline and a curve are the same
+ * picture, and a polyline needs no trigonometry on the device. */
+static const ph_glyph_t k_g_wifi = {
+    .n = 10,
+    .s = {
+        { -130,  -40,  -70,  -85 }, { -70,  -85,   70,  -85 }, { 70,  -85, 130,  -40 },
+        {  -88,    6,  -46,  -30 }, { -46,  -30,   46,  -30 }, { 46,  -30,  88,    6 },
+        {  -44,   52,  -18,   26 }, { -18,   26,   18,   26 }, { 18,   26,  44,   52 },
+        {    0,   96,    0,   96 },
+    },
+};
+
+/* BLE: the rune. Two triangles meeting on the stem - the actual Bluetooth
+ * mark's geometry, which is a letter (Hagall) and not anybody's logo. */
+static const ph_glyph_t k_g_ble = {
+    .n = 6,
+    .s = {
+        {    0, -140,    0,  140 },
+        {    0, -140,   86,  -70 }, {  86,  -70,    0,    0 },
+        {    0,    0,   86,   70 }, {  86,   70,    0,  140 },
+        {  -86,  -70,   86,   70 },
+    },
+};
+
+/* RF: a mast with two radiating ticks on each side. */
+static const ph_glyph_t k_g_rf = {
+    .n = 7,
+    .s = {
+        {    0,  -60,    0,  140 },
+        {  -50,  140,   50,  140 },
+        {  -46,  -96,  -78, -128 }, {  46,  -96,   78, -128 },
+        {  -74,  -46, -126,  -72 }, {  74,  -46,  126,  -72 },
+        {    0, -110,    0, -110 },
+    },
+};
+
+/* Audio: a capsule on a yoke. Not a waveform - every other domain here is
+ * already a wave of some kind and they would not be told apart. */
+static const ph_glyph_t k_g_audio = {
+    .n = 8,
+    .s = {
+        {  -36, -140,   36, -140 }, {  36, -140,  36,   10 },
+        {   36,   10,  -36,   10 }, { -36,   10, -36, -140 },
+        {  -84,  -18,  -84,   20 }, {  84,  -18,  84,   20 },
+        {  -84,   20,   84,   20 },
+        {    0,   20,    0,  140 },
+    },
+};
+
+/* Devices: four nodes and the links between them. The inventory lenses count
+ * things that are talking to each other, which is what this says. */
+static const ph_glyph_t k_g_net = {
+    .n = 8,
+    .s = {
+        {    0, -120,    0, -120 },
+        { -110,   40, -110,   40 }, { 110,   40, 110,   40 },
+        {    0,  130,    0,  130 },
+        {    0, -120, -110,   40 }, {   0, -120, 110,   40 },
+        { -110,   40,    0,  130 }, { 110,   40,   0,  130 },
+    },
+};
+
+/* Airspace: a quadrotor seen from above - the arms as an X, the rotors as
+ * ticks across each arm end. Unmistakably a drone at 26 px, which matters
+ * because this is the one domain whose subject is overhead. */
+static const ph_glyph_t k_g_air = {
+    .n = 9,
+    .s = {
+        { -100, -100,  100,  100 }, { 100, -100, -100,  100 },
+        { -136,  -74,  -64, -126 }, {  64, -126, 136,  -74 },
+        { -136,   74,  -64,  126 }, {  64,  126, 136,   74 },
+        {  -30,  -30,   30,  -30 }, {  30,  -30,  30,   30 },
+        {   30,   30,  -30,   30 },
+    },
+};
+
+/* Drill: a flag on a pole. A target was the first draft and it was wrong -
+ * a bullseye reads as "found something", which is the exact misreading this
+ * mark exists to prevent. */
+static const ph_glyph_t k_g_train = {
+    .n = 5,
+    .s = {
+        {  -70, -140,  -70,  140 },
+        {  -70, -140,  110,  -96 }, { 110,  -96, -70,  -52 },
+        {  -70, -140,  -70, -140 },
+        { -110,  140,  -30,  140 },
+    },
+};
+
+/* The device itself: a die with its pins. */
+static const ph_glyph_t k_g_system = {
+    .n = 9,
+    .s = {
+        {  -80,  -80,   80,  -80 }, {  80,  -80,  80,   80 },
+        {   80,   80,  -80,   80 }, { -80,   80, -80,  -80 },
+        {  -40, -130,  -40,  -80 }, {  40, -130,  40,  -80 },
+        {  -40,   80,  -40,  130 }, {  40,   80,  40,  130 },
+        {  -30,  -30,   30,   30 },
+    },
+};
+
+static const ph_glyph_t *k_glyph[PH_DOM_N] = {
+    [PH_DOM_WIFI]   = &k_g_wifi,
+    [PH_DOM_BLE]    = &k_g_ble,
+    [PH_DOM_RF]     = &k_g_rf,
+    [PH_DOM_AUDIO]  = &k_g_audio,
+    [PH_DOM_NET]    = &k_g_net,
+    [PH_DOM_AIR]    = &k_g_air,
+    [PH_DOM_TRAIN]  = &k_g_train,
+    [PH_DOM_SYSTEM] = &k_g_system,
+};
+
+const ph_glyph_t *ph_glyph_of_domain(ph_domain_t d)
+{
+    const ph_glyph_t *g = (d < PH_DOM_N) ? k_glyph[d] : NULL;
+    /* Never NULL. A blank where an identity should be reads as a rendering
+     * fault, and the caller would have to handle it on every face. */
+    return g ? g : &k_g_system;
+}
+
+const ph_glyph_t *ph_glyph_of(const char *lens_id)
+{
+    return ph_glyph_of_domain(ph_domain_of(lens_id));
+}
+
+bool ph_glyph_stroke(const ph_glyph_t *g, unsigned i, int16_t cx, int16_t cy,
+                     int16_t size, int16_t *x0, int16_t *y0,
+                     int16_t *x1, int16_t *y1)
+{
+    if (!g || i >= g->n || !x0 || !y0 || !x1 || !y1) {
+        return false;
+    }
+    const ph_stroke_t *s = &g->s[i];
+    /* A box unit is a tenth of the glyph's width, and coordinates are tenths
+     * of a box unit - so a coordinate is a hundredth of the glyph's width.
+     * Rounding is symmetric about zero, because truncation towards zero bends
+     * a symmetric mark: the left half of the Wi-Fi arc would come in one
+     * pixel shorter than the right and the whole glyph would lean. */
+    const int32_t sz = size;
+    /* A coordinate of +-160 is the edge of the box, and the box is `size`
+     * across - so the full range of 320 maps onto `size` and the divisor is
+     * 320. It was 200 in the first draft, which drew every mark at 1.6x and
+     * put eight of them off the glass. The host test caught it; a flash
+     * cycle would have caught it too, several minutes later. */
+    *x0 = (int16_t)(cx + (int16_t)((s->x0 * sz + (s->x0 >= 0 ? 160 : -160)) / 320));
+    *y0 = (int16_t)(cy + (int16_t)((s->y0 * sz + (s->y0 >= 0 ? 160 : -160)) / 320));
+    *x1 = (int16_t)(cx + (int16_t)((s->x1 * sz + (s->x1 >= 0 ? 160 : -160)) / 320));
+    *y1 = (int16_t)(cy + (int16_t)((s->y1 * sz + (s->y1 >= 0 ? 160 : -160)) / 320));
+    return true;
+}
+
+/* ---- archetypes ------------------------------------------------------- */
+
+/* Is this headline a bare number? Decides COUNT from STATE.
+ *
+ * Deliberately strict: leading spaces and digits only, and at least one
+ * digit. "11" is a count. "11 of 16" is not - it is a selection, and the
+ * thing that makes it a selection is the half this function refuses to
+ * ignore. Ring drawn as a COUNT put `11` under a gauge that measured
+ * nothing, which is the bug this whole enum exists to make unrepresentable,
+ * so a near-miss has to fall to STATE rather than be rounded up to COUNT. */
+static bool headline_is_count(const char *big)
+{
+    if (!big) {
+        return false;
+    }
+    unsigned digits = 0;
+    const char *p = big;
+    while (*p == ' ') {
+        p++;
+    }
+    while (*p >= '0' && *p <= '9') {
+        digits++;
+        p++;
+    }
+    while (*p == ' ') {
+        p++;
+    }
+    return digits > 0 && *p == '\0';
+}
+
+ph_face_t ph_archetype_of(const struct pharos_lens_display *d)
+{
+    if (!d) {
+        return PH_FACE_STATE;
+    }
+    if (!d->has_score) {
+        return headline_is_count(d->big) ? PH_FACE_COUNT : PH_FACE_STATE;
+    }
+    /* has_alert is the lens saying "my score is not a threat scale". That is
+     * precisely the GRADED case, and reading it this way is what stops a face
+     * deriving alarm from a number that is not alarm - the bug that painted
+     * Locate red as you walked toward your own target and painted sys.audit
+     * red at a full battery. */
+    return d->has_alert ? PH_FACE_GRADED : PH_FACE_VERDICT;
+}
+
+bool ph_face_has_gauge(ph_face_t f)
+{
+    return f == PH_FACE_VERDICT || f == PH_FACE_GRADED;
+}
+
+uint32_t ph_face_colour(ph_face_t f, const struct pharos_lens_display *d,
+                        ph_domain_t dom)
+{
+    switch (f) {
+    case PH_FACE_VERDICT:
+        /* The score IS the threat. */
+        return ps_score_colour(d ? (int)d->score : 0);
+    case PH_FACE_GRADED:
+        /* There is a number and it is not alarm, so the ALERT is - and a
+         * lens in this archetype has by definition set one. */
+        return ps_alert_colour(d ? d->alert : 0);
+    case PH_FACE_COUNT:
+    case PH_FACE_STATE:
+    default:
+        /* No score and no alarm: the face takes the instrument's own colour.
+         * A count of devices in a room is not good news or bad news, and
+         * colouring it green taught operators that Roster had cleared the
+         * room, which it had not - it had only finished counting. */
+        if (d && d->has_alert && d->alert > 0) {
+            return ps_alert_colour(d->alert);
+        }
+        return ph_domain_colour(dom);
+    }
+}
+
+/* MEMOISED, BECAUSE THE HONEST VERSION IS FAR TOO SLOW FOR A REPAINT.
+ *
+ * ph_band_halfwidth walks outward one pixel at a time - up to 224 steps -
+ * and every step runs ph_box_clears_gauge, which takes a radius and a
+ * bearing for each of four corners. That is roughly nine hundred
+ * transcendental calls per answer, and the live face asks five times a frame
+ * through ph_fit_line. Measured on the device: `painted=546 missed=419`.
+ *
+ * The scan is the right algorithm - the predicate is genuinely not monotone
+ * and a binary search gets the wrong window - so it stays, and the answers
+ * are cached instead. There are only ever a handful of distinct (dy, h)
+ * pairs on this device: they are the layout bands, which are compile-time
+ * constants, so after the first frame every lookup is a hit.
+ *
+ * Sixteen entries, replaced round-robin. No eviction policy worth the name,
+ * because a working set larger than sixteen would mean the layout had
+ * stopped being a layout. */
+#define PH_BAND_CACHE 16
+
+int16_t ph_band_halfwidth(int16_t dy, int16_t h)
+{
+    static struct { int16_t dy, h, hw; bool used; } cache[PH_BAND_CACHE];
+    static unsigned next;
+
+    for (unsigned i = 0; i < PH_BAND_CACHE; i++) {
+        if (cache[i].used && cache[i].dy == dy && cache[i].h == h) {
+            return cache[i].hw;
+        }
+    }
+    const int16_t hw = ph_band_halfwidth_uncached(dy, h);
+    cache[next].dy = dy;
+    cache[next].h = h;
+    cache[next].hw = hw;
+    cache[next].used = true;
+    next = (next + 1u) % PH_BAND_CACHE;
+    return hw;
+}
+
+/* The real computation, exposed so the host suite can assert the cache
+ * cannot change an answer. */
+int16_t ph_band_halfwidth_uncached(int16_t dy, int16_t h)
+{
+    /* A LINEAR SCAN, AND A BINARY SEARCH HERE IS A BUG.
+     *
+     * It is tempting: the predicate looks monotone, a wider box ought to be
+     * harder to fit, and eight probes beat two hundred. It is not monotone.
+     * Measured, at dy=-160 with a 48 px box, ph_box_clears_gauge is true for
+     * half-widths 0..75 and true AGAIN for 108..127 - because a box wide
+     * enough to push its corners past the track's OUTER edge lands in the
+     * 11 px gap between the arc and the glass, where nothing is drawn, and
+     * clears by going around the outside.
+     *
+     * A binary search cannot tell those two windows apart and returned the
+     * outer one. That window is exactly the position this project has
+     * already shipped wrong twice - a reading pressed against its own arc,
+     * in a band too shallow for the smallest face it ships. The honest
+     * answer is the window that contains zero, so the scan walks out from
+     * zero and stops at the first width that does not clear.
+     *
+     * Two hundred and twenty-four iterations of a cheap predicate, on a
+     * function the layout calls a handful of times per page. */
+    for (int16_t hw = 0; hw <= PR_SAFE_R; hw++) {
+        if (!ph_box_clears_gauge(0, dy, (int16_t)(hw * 2), h)) {
+            return (int16_t)(hw > 0 ? hw - 1 : 0);
+        }
+    }
+    return PR_SAFE_R;
+}
+
+unsigned ph_band_capacity(ps_type_t t, int16_t dy)
+{
+    if (t >= PS_TYPE_N) {
+        return 0;
+    }
+    const int16_t px = PS_TYPE_PX[t];
+    const int16_t hw = ph_band_halfwidth(dy, px);
+    const int16_t em = (int16_t)PS_EM_W(px);
+    if (em <= 0) {
+        return 0;
+    }
+    return (unsigned)((hw * 2) / em);
+}
+
+/* ---- fitting a line ---------------------------------------------------- */
+
+ps_type_t ph_fit_line(const char *s, int16_t dy, int16_t r, ps_type_t max,
+                      ps_type_t min, char *out, unsigned cap, bool *fitted)
+{
+    if (fitted) {
+        *fitted = false;
+    }
+    if (!out || cap == 0) {
+        return min;
+    }
+    out[0] = '\0';
+    if (!s || !*s) {
+        if (fitted) {
+            *fitted = true;
+        }
+        return min;
+    }
+    if (max >= PS_TYPE_N) {
+        max = (ps_type_t)(PS_TYPE_N - 1);
+    }
+    if (min > max) {
+        min = max;
+    }
+
+    const unsigned len = (unsigned)strlen(s);
+    for (int t = (int)max; t >= (int)min; t--) {
+        /* r == 0 means "use the band rule" - the glass, the track and the
+         * notch together. A caller with its own boundary (a card, a column)
+         * passes that instead. */
+        const unsigned room = r ? ps_capacity((ps_type_t)t, dy, r)
+                                : ph_band_capacity((ps_type_t)t, dy);
+        if (room >= len && len < cap) {
+            memcpy(out, s, len);
+            out[len] = '\0';
+            if (fitted) {
+                *fitted = true;
+            }
+            return (ps_type_t)t;
+        }
+    }
+
+    /* Nothing held it whole. Cut at the smallest step, with an ellipsis, and
+     * say so - a caller that wants to move the line somewhere wider needs to
+     * know it was cut, and the old interface could not tell it.
+     *
+     * The ellipsis is three ASCII dots, not U+2026. The device's font is
+     * subset and a missing glyph draws as a box, which looks like corruption
+     * rather than truncation; an SSID with one in it was reported as a bug
+     * once already. */
+    unsigned room = r ? ps_capacity(min, dy, r) : ph_band_capacity(min, dy);
+    if (room >= cap) {
+        room = cap - 1;
+    }
+    if (room <= 3) {
+        /* No room even for the ellipsis: give back as much as there is. The
+         * alternative is an empty string, which reads as "nothing to say"
+         * when the truth is "no room to say it". */
+        const unsigned n = (room < len) ? room : len;
+        memcpy(out, s, n);
+        out[n] = '\0';
+        return min;
+    }
+    memcpy(out, s, room - 3);
+    memcpy(out + room - 3, "...", 4);
+    return min;
+}
+
+/* ---- the evidence bar -------------------------------------------------- */
+
+unsigned ph_ev_layout(const uint8_t *weight, unsigned n, uint8_t lit,
+                      const ph_conf_t *conf, int16_t avail_w,
+                      ph_ev_seg_t *out, unsigned cap, unsigned *dropped)
+{
+    if (dropped) {
+        *dropped = 0;
+    }
+    if (!out || !cap || n == 0 || avail_w <= 0) {
+        return 0;
+    }
+    if (n > PH_EV_MAX) {
+        n = PH_EV_MAX;
+    }
+
+    /* HOW MANY SEGMENTS THE BAR CAN ACTUALLY CARRY.
+     *
+     * Not "how many are there". A segment below PH_EV_MIN_W cannot hold its
+     * label and cannot be touched, so showing it is worse than dropping it:
+     * the operator sees a mark they cannot read and cannot interrogate. Work
+     * out the capacity first, then fill it, rather than dividing by n and
+     * discovering afterwards that nothing fits. */
+    unsigned fit = (unsigned)((avail_w + PH_EV_GAP) / (PH_EV_MIN_W + PH_EV_GAP));
+    if (fit == 0) {
+        return 0;
+    }
+    if (fit > n) {
+        fit = n;
+    }
+    if (fit > cap) {
+        fit = cap;
+    }
+
+    /* Which families get in. Lit ones first, strongest first; then unlit
+     * ones, because "shape never fired" is most of why a verdict stayed low
+     * and an evidence display that shows only what fired cannot say it.
+     *
+     * Selection sort over at most four items. A comparison-based sort here
+     * would be more code than the thing it sorts. */
+    unsigned order[PH_EV_MAX];
+    bool taken[PH_EV_MAX] = { false };
+    for (unsigned slot = 0; slot < n; slot++) {
+        int best = -1;
+        for (unsigned i = 0; i < n; i++) {
+            if (taken[i]) {
+                continue;
+            }
+            if (best < 0) {
+                best = (int)i;
+                continue;
+            }
+            const bool li = (lit >> i) & 1u, lb = (lit >> (unsigned)best) & 1u;
+            if (li != lb) {
+                if (li) {
+                    best = (int)i;
+                }
+                continue;
+            }
+            const uint8_t wi = weight ? weight[i] : 0;
+            const uint8_t wb = weight ? weight[best] : 0;
+            if (wi > wb) {
+                best = (int)i;
+            }
+        }
+        taken[best] = true;
+        order[slot] = (unsigned)best;
+    }
+    if (dropped) {
+        *dropped = n - fit;
+    }
+
+    /* Widths. Proportional to weight, floored at PH_EV_MIN_W, and the floor
+     * is paid for out of the surplus rather than by overflowing the bar -
+     * which is the failure mode of the naive version: every segment gets its
+     * share, the small ones get bumped up to the floor, and the total is now
+     * wider than the panel. */
+    int32_t total = 0;
+    for (unsigned i = 0; i < fit; i++) {
+        total += weight ? weight[order[i]] : 0;
+    }
+    const int32_t span = (int32_t)avail_w - (int32_t)PH_EV_GAP * (int32_t)(fit - 1);
+    if (span < (int32_t)PH_EV_MIN_W) {
+        return 0;
+    }
+
+    int16_t w[PH_EV_MAX];
+    int32_t used = 0;
+    for (unsigned i = 0; i < fit; i++) {
+        int32_t v;
+        if (total <= 0) {
+            /* Nothing fired at all. Equal shares is the honest picture: no
+             * family is carrying anything, and weighting by zero would put
+             * the whole bar on whichever one happened to be first. */
+            v = span / (int32_t)fit;
+        } else {
+            v = span * (int32_t)(weight ? weight[order[i]] : 0) / total;
+        }
+        if (v < PH_EV_MIN_W) {
+            v = PH_EV_MIN_W;
+        }
+        w[i] = (int16_t)v;
+        used += v;
+    }
+    /* Reclaim the overrun from the widest segments, one pixel at a time, and
+     * never below the floor. One pixel at a time looks slow and is not: the
+     * overrun is bounded by fit * PH_EV_MIN_W, which is at most 160. */
+    while (used > span) {
+        int widest = -1;
+        for (unsigned i = 0; i < fit; i++) {
+            if (w[i] <= PH_EV_MIN_W) {
+                continue;
+            }
+            if (widest < 0 || w[i] > w[widest]) {
+                widest = (int)i;
+            }
+        }
+        if (widest < 0) {
+            break; /* everything is at the floor; the caller gets the floor */
+        }
+        w[widest]--;
+        used--;
+    }
+    /* ...and give any slack back, so the bar always spans its full width. A
+     * bar that stops short of its own track reads as a progress meter, which
+     * it is not.
+     *
+     * ONE PIXEL AT A TIME, ROUND ROBIN, NOT ALL OF IT TO THE WIDEST. Integer
+     * division leaves up to fit-1 pixels over; handing the lot to one segment
+     * made four equal families draw as 81/79/79/79, which is a visible
+     * difference in width and therefore a claim that one of them contributed
+     * more. In the case this matters most - nothing fired, so every family is
+     * equal - that claim is exactly backwards. */
+    for (unsigned i = 0; used < span; i = (i + 1) % fit) {
+        w[i]++;
+        used++;
+    }
+
+    int16_t x = (int16_t)(PR_CX - avail_w / 2);
+    for (unsigned i = 0; i < fit; i++) {
+        out[i].x = x;
+        out[i].w = w[i];
+        out[i].family = (uint8_t)order[i];
+        out[i].lit = ((lit >> order[i]) & 1u) != 0;
+        out[i].conf = conf ? conf[order[i]] : PH_CONF_MED;
+        x = (int16_t)(x + w[i] + PH_EV_GAP);
+    }
+    return fit;
+}
+
+/* ---- the beam ---------------------------------------------------------- */
+
+/* The dots' own bearings. The home ring opens at the bottom like the gauge
+ * does, so dot 0 is at 12 o'clock and they run clockwise through 270
+ * degrees. Shared with the ring renderer rather than re-derived, because the
+ * beam pointing at a dot that is not there is the single way this component
+ * can be worse than no component. */
+static float dot_deg(unsigned i, unsigned n)
+{
+    /* THE DOTS FOLLOW THE GAUGE'S OWN 270 DEGREES, WHICH MEANS THEY START
+     * AT THE NOTCH'S EDGE AND NOT AT THE TOP.
+     *
+     * The first draft ran them 0..270 from 12 o'clock, which sweeps straight
+     * through the bottom of the circle - the one place on the rim that is
+     * deliberately kept clear, because the clock and the charge live there
+     * and there is nowhere else on this panel they fit. Rendered, a watch
+     * dot was drawn through the middle of "14:22".
+     *
+     * So dot 0 sits at the notch's trailing edge, they run clockwise over
+     * the top, and dot n-1 lands on the leading edge. The gauge and the ring
+     * of watches then describe the same arc, which is also simply what it
+     * should look like. */
+    if (n <= 1) {
+        return (float)PH_NOTCH_HI;
+    }
+    return (float)PH_NOTCH_HI +
+           (float)PS_GAUGE_SWEEP * (float)i / (float)(n - 1);
+}
+
+float ph_beam_deg(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
+{
+    if (n == 0) {
+        return 0.0f;
+    }
+    if (from >= n) {
+        from = 0;
+    }
+    if (to >= n) {
+        to = 0;
+    }
+    const float a = dot_deg(from, n), b = dot_deg(to, n);
+    if (from == to || t_ms >= PH_BEAM_SWEEP_MS) {
+        return b;
+    }
+    /* Ease in-out over the sweep, in fixed point - this runs every UI tick
+     * and the device has no FPU worth spending here. The curve is the
+     * standard smoothstep 3t^2 - 2t^3, which starts and ends at zero
+     * velocity: the beam leaves one watch and arrives at the next without a
+     * visible jerk at either end. */
+    const int32_t t = (int32_t)t_ms * 1000 / (int32_t)PH_BEAM_SWEEP_MS;
+    const int32_t e = (3 * t * t / 1000 - 2 * t * t / 1000 * t / 1000);
+    return a + (b - a) * (float)e / 1000.0f;
+}
+
+uint8_t ph_beam_opa(unsigned from, unsigned to, uint32_t t_ms)
+{
+    if (from == to || t_ms >= PH_BEAM_SWEEP_MS) {
+        return 255;
+    }
+    /* Dim to a third at the midpoint and back. The beam must not look like
+     * it is ILLUMINATING the watches it crosses on the way - the first
+     * version did, and it read as six detectors reporting at once, which is
+     * the exact claim the faded-dot scheme was built to avoid making. */
+    const int32_t half = PH_BEAM_SWEEP_MS / 2;
+    const int32_t d = (int32_t)t_ms <= half ? (int32_t)t_ms : (int32_t)PH_BEAM_SWEEP_MS - (int32_t)t_ms;
+    const int32_t lo = 85;
+    return (uint8_t)(lo + (255 - lo) * (half - d) / half);
+}
+
+/* ---- the pulse --------------------------------------------------------- */
+
+bool ph_pulse_bar(unsigned i, unsigned n, uint8_t value, int16_t cx,
+                  int16_t cy, int16_t *x, int16_t *y, int16_t *w, int16_t *h)
+{
+    if (!x || !y || !w || !h || n == 0 || i >= n) {
+        return false;
+    }
+    const int32_t pitch = PH_PULSE_BAR_W + PH_PULSE_GAP;
+    const int32_t span = pitch * (int32_t)n - PH_PULSE_GAP;
+    if (span > PH_PULSE_W) {
+        return false; /* see the header: stop, do not squeeze */
+    }
+    const int32_t left = cx - span / 2;
+    *x = (int16_t)(left + pitch * (int32_t)i);
+    *w = PH_PULSE_BAR_W;
+
+    /* A BAR IS NEVER ZERO HIGH.
+     *
+     * A quiet second draws the baseline stub, not nothing. Sixteen seconds of
+     * nothing drawn as nothing is a blank patch of glass, and a blank patch of
+     * glass is indistinguishable from a component that failed to render -
+     * which is the question ("is it frozen?") that this whole family of
+     * widgets exists to answer. */
+    int32_t hh = (int32_t)value * (PH_PULSE_H - PH_PULSE_MIN_H) / 255 + PH_PULSE_MIN_H;
+    *h = (int16_t)hh;
+    /* Bars grow upward from a common baseline at the bottom of the band. */
+    *y = (int16_t)(cy + PH_PULSE_H / 2 - hh);
+    return true;
+}
+
+/* ---- the notch, and what may cross the track --------------------------- */
+
+bool ph_in_notch(float deg)
+{
+    /* Normalise into 0..360 first. A bearing of -10 is 350 and is NOT in the
+     * notch, but a signed comparison against 135..225 says nothing at all
+     * about it - which is the kind of quiet wrong answer a collision test
+     * must not give. */
+    while (deg < 0.0f) {
+        deg += 360.0f;
+    }
+    while (deg >= 360.0f) {
+        deg -= 360.0f;
+    }
+    return deg >= (float)PH_NOTCH_LO && deg <= (float)PH_NOTCH_HI;
+}
+
+bool ph_box_clears_gauge(int16_t dx, int16_t dy, int16_t w, int16_t h)
+{
+    /* ALL FOUR CORNERS. Not the centre, not the edge midpoints.
+     *
+     * A horizontal box 30 degrees off the top of this panel clears on its
+     * near edge and fouls on its far CORNER, at radius 228 to 232 against a
+     * safe radius of 224. That is exactly how the charge readout came to be
+     * drawn through its own arc, twice, in two different design systems. A
+     * centre-point test would have passed both times. */
+    const int16_t hx = (int16_t)(w / 2), hy = (int16_t)(h / 2);
+    const int16_t cx[4] = { (int16_t)(dx - hx), (int16_t)(dx + hx),
+                            (int16_t)(dx - hx), (int16_t)(dx + hx) };
+    const int16_t cy[4] = { (int16_t)(dy - hy), (int16_t)(dy - hy),
+                            (int16_t)(dy + hy), (int16_t)(dy + hy) };
+
+    const int16_t t_in = (int16_t)(PH_RING_R - PH_RING_W / 2);
+    const int16_t t_out = (int16_t)(PH_RING_R + PH_RING_W / 2);
+
+    for (unsigned i = 0; i < 4; i++) {
+        const int16_t x = (int16_t)(PR_CX + cx[i]), y = (int16_t)(PR_CY + cy[i]);
+        const float r = pr_radius_of(x, y);
+        if (r > (float)PR_SAFE_R) {
+            return false;
+        }
+        /* The track is only in the way where the track is drawn. The gauge
+         * opens 90 degrees at the bottom and content may cross freely
+         * there - which is the whole reason the clock and the charge live
+         * down in the notch rather than fighting the arc for the rim. */
+        if (r >= (float)t_in && r <= (float)t_out &&
+            !ph_in_notch(pr_bearing_of(x, y))) {
+            return false;
+        }
+    }
+    return true;
+}

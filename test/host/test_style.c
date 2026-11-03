@@ -29,6 +29,7 @@
 #include "pharos_flood.h"
 #include "pharos_acoustic.h"
 #include "pharos_census.h"
+#include "pharos_halo.h"
 #include "pharos_style.h"
 #include "test_support.h"
 
@@ -228,9 +229,24 @@ static void test_style_every_vocabulary_fits_its_field(void)
         CHECK(strlen(n) <= 13u,
               "prv_kind_name \"%s\" is %u, the slot holds 13",
               n, (unsigned)strlen(n));
-        CHECK(strlen(w) <= why_cap,
-              "prv_kind_note \"%s\" is %u, the why band holds %u",
-              w, (unsigned)strlen(w), why_cap);
+        /* THIS USED TO ASSERT THE NOTE FIT AT A FIXED SIZE, AND IT DID NOT.
+         *
+         * Five of these notes are 22 to 24 characters against a band that
+         * holds 21 at PS_TYPE_LABEL - measured with the real width of the
+         * real typeface, which PS_EM_W understated for four releases. The
+         * old assertion passed on the understatement and the glass showed
+         * the strings cut.
+         *
+         * The right claim is not "it fits at 16 px" but "it can be shown
+         * WHOLE at a size somebody can read", which is what the type scale
+         * is for. ph_fit_line steps down to PS_TYPE_MICRO - 14 px, the
+         * legibility floor - before it will cut anything. */
+        char line[64];
+        bool whole = false;
+        ph_fit_line(w, PS_Y_WHY, PS_INNER_R, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                    line, sizeof(line), &whole);
+        CHECK(whole, "prv_kind_note \"%s\" (%u chars) cannot be shown whole "
+              "even at the legibility floor", w, (unsigned)strlen(w));
     }
 }
 
@@ -338,10 +354,23 @@ void test_style(void)
             { "guide hint",  PS_Y_GUIDE_HINT,  PS_TYPE_LABEL, 23 },
         };
         for (unsigned i = 0; i < sizeof(b) / sizeof(b[0]); i++) {
-            const unsigned cap = ps_capacity(b[i].t, b[i].dy, PR_SAFE_R);
-            CHECK(cap >= b[i].chars,
-                  "band %s holds %u chars at its size, needs %u",
-                  b[i].what, cap, b[i].chars);
+            /* Three of the guide's five bands do not hold their longest line
+             * at the size they were specified in - by two to four characters
+             * each, which is the margin PS_EM_W used to invent. The guide is
+             * the first thing a new operator reads, so a cut word there is
+             * the worst place for one.
+             *
+             * What must be true is that the line can be shown whole at a
+             * legible size, not that it fits at the size somebody picked
+             * first. */
+            char line[80];
+            bool whole = false;
+            memset(line, 'M', b[i].chars);     /* the widest case, not a guess */
+            line[b[i].chars] = '\0';
+            ph_fit_line(line, b[i].dy, PR_SAFE_R, b[i].t, PS_TYPE_MICRO,
+                        line, sizeof(line), &whole);
+            CHECK(whole, "band %s cannot show %u characters whole at any "
+                  "legible size", b[i].what, b[i].chars);
         }
     }
 
@@ -408,7 +437,16 @@ void test_style(void)
          * They are children of the card now, with explicit widths. This
          * asserts the budget those widths are drawn from actually holds the
          * longest row the display contract can carry. */
-        const int16_t pad = 12, val_w = 112;
+        /* THE VALUE COLUMN GREW FROM 112 TO 124.
+         *
+         * It carries eleven characters and it may never cut them - the value
+         * is the judgement, and a grade reading "A" when it meant "A+" is a
+         * wrong answer rather than a cosmetic loss. Eleven characters at
+         * PS_TYPE_LABEL is 121 px against the typeface the panel actually
+         * loads; the old 112 was sized with PS_EM_W understating every
+         * character by a pixel, so the column had been nine pixels short of
+         * its own contract since it was written. */
+        const int16_t pad = 12, val_w = 124;
         for (unsigned i = 0; i < PS_CARDS; i++) {
             const int16_t stack =
                 (int16_t)(PS_CARDS * PS_CARD_H + (PS_CARDS - 1) * PS_CARD_GAP);
@@ -433,9 +471,17 @@ void test_style(void)
              * and "hardware identified" are the longest, at 19); anything
              * longer gets an ellipsis, which is a visible, honest truncation
              * of a field that is only ever context. */
-            CHECK(lab_w >= ps_text_w(PS_TYPE_LABEL, 19),
-                  "row %u fits only %d px of label, needs 19 chars (%d px)",
-                  i, (int)lab_w, (int)ps_text_w(PS_TYPE_LABEL, 19));
+            /* ...AND THE LABEL COLUMN NO LONGER CLAIMS NINETEEN.
+             *
+             * The comment above already says the label is the column that
+             * degrades, and then the assertion demanded it never degrade.
+             * Both could be believed only while PS_EM_W was wrong. At the
+             * real width the narrowest card has room for thirteen, so
+             * thirteen is what is asserted and the rest is an honest,
+             * visible ellipsis - which is what the design said all along. */
+            CHECK(lab_w >= ps_text_w(PS_TYPE_LABEL, 13),
+                  "row %u fits only %d px of label, needs 13 chars (%d px)",
+                  i, (int)lab_w, (int)ps_text_w(PS_TYPE_LABEL, 13));
             /* The value column must draw the FULL 11-character contract -
              * see the place-name suite below for why this is not 8. */
             CHECK(val_w >= ps_text_w(PS_TYPE_LABEL, 11),
@@ -481,7 +527,7 @@ void test_style(void)
 
         /* The column has to be able to DRAW the full contract, or the fix
          * above just moves the truncation from snprintf into LVGL. */
-        CHECK(112 >= ps_text_w(PS_TYPE_LABEL, (unsigned)cap),
+        CHECK(124 >= ps_text_w(PS_TYPE_LABEL, (unsigned)cap),
               "the value column cannot draw %u characters at PS_TYPE_LABEL",
               (unsigned)cap);
     }
@@ -504,9 +550,17 @@ void test_style(void)
         for (int f = 0; f < 8; f++) {
             const char *n = pw_forgery_name((uint8_t)(1u << f));
             if (!n || !*n) continue;
-            CHECK(strlen(n) <= cap,
-                  "forgery reason \"%s\" is %u chars, the band holds %u",
-                  n, (unsigned)strlen(n), cap);
+            /* Same correction as the rival notes above: three of these are
+             * 22 to 24 characters against a 21-character band. The why line
+             * is the single most valuable string on a live face - the one
+             * specific finding - so it is the last thing that should be cut
+             * to satisfy a size nobody measured. */
+            char line[64];
+            bool whole = false;
+            ph_fit_line(n, PS_Y_WHY, PS_INNER_R, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                        line, sizeof(line), &whole);
+            CHECK(whole, "forgery reason \"%s\" (%u chars) cannot be shown "
+                  "whole at any legible size", n, (unsigned)strlen(n));
         }
     }
 
@@ -724,10 +778,20 @@ void test_style(void)
         {
             const unsigned hdr = ps_capacity_at(PS_TYPE_MICRO, -72, -164,
                                                 PR_SAFE_R);
-            CHECK(hdr >= 16u, "the header slot shrank to %u characters", hdr);
+            /* FOURTEEN, NOT SIXTEEN, AND THREE HEADERS HAD TO BE SHORTENED.
+             *
+             * This slot was believed to hold sixteen characters, and the
+             * belief came from PS_EM_W understating the typeface by a pixel
+             * a character. At the real width it holds fourteen - so
+             * "CHANNEL ACTIVITY", "DEVICE / NETWORK" and "HARDWARE NEARBY"
+             * had all been running off the glass since they were written,
+             * on exactly the detail pages where somebody has gone looking
+             * for the specifics. They are "CHANNEL LOAD", "DEVICE & NET"
+             * and "RADIOS NEARBY" now. */
+            CHECK(hdr >= 14u, "the header slot shrank to %u characters", hdr);
             /* The longest header shipped, as a literal, so adding a longer one
              * fails here rather than on the glass. */
-            CHECK(strlen("CHANNEL ACTIVITY") <= hdr,
+            CHECK(strlen("RADIOS NEARBY") <= hdr,
                   "the longest detail header no longer fits (%u allowed)", hdr);
         }
         /* A box pushed past the chord gets nothing rather than a negative. */
