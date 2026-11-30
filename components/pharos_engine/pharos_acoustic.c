@@ -132,26 +132,69 @@ void pac_observe(pac_engine_t *e, const int16_t *samples, unsigned n,
     }
     for (unsigned b = 0; b < PAC_BAND_COUNT; b++) {
         const uint32_t mag2 = goertzel_q(samples, n, k_hz[b], sample_rate);
-        const uint8_t lvl = to_dbfs(mag2);
-        e->level[b] = lvl;
+        const uint8_t raw = to_dbfs(mag2);
+        e->level[b] = raw;
+        /* Judged on a short running average, not on this window alone. */
+        if (!e->floor_valid) {
+            e->smooth[b] = raw;
+        } else {
+            e->smooth[b] = (uint8_t)(((unsigned)e->smooth[b] * 7u + raw) / 8u);
+        }
+        const uint8_t lvl = e->smooth[b];
 
         /* The noise floor is a slow MAXIMUM of the quiet level - remember,
          * smaller means louder - so a band that is usually silent has a floor
          * near 120 and a room with a constant hum settles wherever that hum
          * is. Rising fast and falling slowly means a beacon cannot raise its
          * own floor and hide inside it. */
+        /* THE FLOOR IS THE ROOM, NOT THE QUIETEST DIP EVER SEEN. The power
+         * in one 10 ms bin of ordinary noise is exponentially distributed:
+         * within seconds a window quantises to nothing (120), and a floor
+         * that only ever drifted quieter ratcheted to 120 and stayed - after
+         * which every ordinary window was "9 dB above the floor". A steady
+         * office read TONE PRESENT in 3.5 s and for as long as it ran.
+         * So: a window with no energy at all is quantisation and does not
+         * move the floor; and the floor may come back DOWN (louder), slowly,
+         * when this band is not standing out - a beacon that is present
+         * is not allowed to pull it down under itself. */
         if (!e->floor_valid) {
             e->floor[b] = lvl;
+        } else if (raw >= 120u) {
+            /* nothing resolved in this bin: not a reading of the room */
         } else if (lvl > e->floor[b]) {
             e->floor[b] = (uint8_t)(e->floor[b] + 1); /* quieter: drift up slowly */
-        } else if (lvl < e->floor[b]) {
-            /* louder than the floor: do not chase it, that is the signal */
         }
 
-        /* Present = meaningfully above this band's own floor. 9 dB is three
-         * doublings of power; a room does not do that to a single narrow
-         * band by accident. */
-        const bool present = (e->floor[b] >= 9u) && (lvl + 9u <= e->floor[b]);
+        /* Narrow in THIS window: louder than the quietest of the other
+         * ultrasonic bands by 6 dB. Broadband noise lifts them together. */
+        bool narrow = (b == PAC_BAND_AUDIBLE);
+        if (b != PAC_BAND_AUDIBLE) {
+            /* Louder than EVERY other ultrasonic band by 6 dB: the loudest
+             * of them is the one with the smallest level value. */
+            uint8_t loudest_other = 255u;
+            for (unsigned o = PAC_BAND_18K; o < PAC_BAND_COUNT; o++) {
+                if (o != b && e->smooth[o] < loudest_other) {
+                    loudest_other = e->smooth[o];
+                }
+            }
+            narrow = (loudest_other < 255u) && (lvl + 6u <= loudest_other);
+        }
+
+        /* Present = meaningfully above this band's own floor, AND a tone
+         * rather than the room getting louder. 9 dB is three doublings of
+         * power; a room does not do that to one narrow band by accident. */
+        const bool above = (e->floor[b] >= 9u) && (lvl + 9u <= e->floor[b]);
+        const bool present = above && narrow;
+        if (e->floor_valid && raw < 120u && lvl < e->floor[b] && !present) {
+            /* Louder than the floor but not a tone: the room, so the floor
+             * follows it down - one dB every sixteen windows. */
+            if (++e->floor_hold[b] >= 16u) {
+                e->floor_hold[b] = 0;
+                e->floor[b]--;
+            }
+        } else {
+            e->floor_hold[b] = 0;
+        }
         e->seen[b] = (e->seen[b] << 1) | (present ? 1u : 0u);
 
         /* Peak-hold with a slow decay, for the reason in the header: the

@@ -101,6 +101,43 @@ static void test_acoustic_beacon(void)
 /* THE NEGATIVE THAT JUSTIFIES THE NARROW FAMILY. Broadband noise lifts every
  * probe at once. That is a room, not a beacon, and calling it one would make
  * the whole lens worthless in any real building. */
+
+/* A STEADY OFFICE, FOR A MINUTE. The power in one 10 ms bin of ordinary
+ * noise dips to nothing now and then; a floor that only ever drifted
+ * quieter ratcheted to silence and every ordinary window was then "9 dB
+ * above the floor": TONE PRESENT in 3.5 s, for as long as it ran. */
+static void test_acoustic_a_steady_room_is_not_a_tone(void)
+{
+    banner("acoustic: sixty seconds of a steady room stays quiet");
+    pac_engine_t e;
+    pac_verdict_t v;
+    pac_reset(&e);
+    int16_t buf[WIN];
+    uint32_t rng = 99u;
+    pac_verdict_band_t worst = PAC_BAND_QUIET;
+    for (int i = 0; i < 6000; i++) { /* 60 s at 100 windows a second */
+        noise(buf, WIN, 300.0, &rng);
+        pac_observe(&e, buf, WIN, RATE);
+        if ((i % 50) == 0) {
+            pac_evaluate(&e, &v);
+            if (v.band > worst) worst = v.band;
+        }
+    }
+    CHECK(worst <= PAC_BAND_TRACE, "a steady room peaked at %s", pac_band_name(worst));
+    /* ...and a genuine tone over that same room is still a beacon. */
+    double ph = 0.0;
+    for (int i = 0; i < 600; i++) {
+        noise(buf, WIN, 300.0, &rng);
+        int16_t t[WIN];
+        tone(t, WIN, 19000.0, 2500.0, &ph);
+        for (unsigned k = 0; k < WIN; k++) buf[k] = (int16_t)(buf[k] + t[k]);
+        pac_observe(&e, buf, WIN, RATE);
+    }
+    pac_evaluate(&e, &v);
+    CHECK(v.band >= PAC_BAND_PERSISTENT, "a real 19 kHz tone over it reads %s (score %u)",
+          pac_band_name(v.band), v.score);
+}
+
 static void test_acoustic_broadband_is_not_a_beacon(void)
 {
     banner("acoustic: a loud room is not an inaudible beacon");
@@ -311,6 +348,7 @@ static void test_acoustic_verdict_is_held_still(void)
 
 void test_acoustic(void)
 {
+    test_acoustic_a_steady_room_is_not_a_tone();
     test_acoustic_quiet_room();
     test_acoustic_beacon();
     test_acoustic_broadband_is_not_a_beacon();
