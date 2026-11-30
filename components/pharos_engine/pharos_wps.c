@@ -75,12 +75,12 @@ bool pwps_parse_attrs(const uint8_t *attrs, uint16_t len, pwps_info_t *out)
     }
     out->present = true;
 
-    uint16_t i = 0;
-    while ((uint16_t)(i + 4u) <= len) {
+    uint32_t i = 0; /* wider than len: i + 4 cannot wrap */
+    while (i + 4u <= len) {
         const uint16_t id = (uint16_t)(((uint16_t)attrs[i] << 8) | attrs[i + 1]);
         const uint16_t alen =
             (uint16_t)(((uint16_t)attrs[i + 2] << 8) | attrs[i + 3]);
-        const uint16_t body = (uint16_t)(i + 4u);
+        const uint32_t body = i + 4u;
 
         /* THE BOUNDS CHECK THAT MATTERS. A declared length longer than what is
          * left is either a truncated capture or somebody being interesting;
@@ -138,7 +138,7 @@ bool pwps_parse_attrs(const uint8_t *attrs, uint16_t len, pwps_info_t *out)
 
         /* A zero-length attribute is legal; a zero-length STEP is not, and
          * would spin here forever on malformed input. */
-        i = (uint16_t)(body + alen);
+        i = body + alen;
     }
     return true;
 }
@@ -158,11 +158,11 @@ bool pwps_parse(const uint8_t *ies, uint16_t len, pwps_info_t *out)
      * of cipher suite identifiers. */
     static const uint8_t k_wps_oui[4] = { 0x00, 0x50, 0xF2, 0x04 };
 
-    uint16_t i = 0;
-    while ((uint16_t)(i + 2u) <= len) {
+    uint32_t i = 0; /* wider than len: i + 2 cannot wrap */
+    while (i + 2u <= len) {
         const uint8_t id = ies[i];
         const uint8_t elen = ies[i + 1];
-        const uint16_t body = (uint16_t)(i + 2u);
+        const uint32_t body = i + 2u;
         if ((uint32_t)body + elen > (uint32_t)len) {
             break; /* truncated; stop rather than read past the end */
         }
@@ -170,7 +170,7 @@ bool pwps_parse(const uint8_t *ies, uint16_t len, pwps_info_t *out)
             memcmp(&ies[body], k_wps_oui, sizeof(k_wps_oui)) == 0) {
             return pwps_parse_attrs(&ies[body + 4u], (uint16_t)(elen - 4u), out);
         }
-        i = (uint16_t)(body + elen);
+        i = body + elen;
     }
     return false;
 }

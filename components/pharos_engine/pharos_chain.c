@@ -139,3 +139,8 @@ const char *phc_kind_name(phc_kind_t kind)
     default:                     return "?";
     }
 }
+
+bool phc_closed(const phc_record_t *records, unsigned n)
+{
+    return records && n > 0 && records[n - 1].kind == PHC_KIND_SESSION_CLOSE;
+}

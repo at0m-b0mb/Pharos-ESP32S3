@@ -143,6 +143,7 @@ typedef struct {
     uint32_t dwell_ms;    /* the base slice, per watch           */
     uint32_t rotations;   /* completed passes round the ring     */
     uint32_t held;        /* consecutive slices the turn was held */
+    bool advance;         /* the current watch left: move on now  */
 } ptw_state_st;
 
 /* The one-line answer the middle of the dial shows. */

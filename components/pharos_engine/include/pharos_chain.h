@@ -100,6 +100,12 @@ bool phc_close(phc_chain_t *c, uint64_t t_us, phc_record_t *out);
 bool phc_verify(const uint8_t root[PHAROS_SHA256_SIZE], const phc_record_t *records,
                 unsigned n, unsigned *bad_index);
 
+/* phc_verify proves every record present is genuine and in order. It cannot
+ * see records that are MISSING FROM THE END: a chain cut after any record
+ * still verifies. This says whether the session was closed, which is the
+ * only way to know the tail is all there. */
+bool phc_closed(const phc_record_t *records, unsigned n);
+
 /* Recompute the head a record should produce, given the previous head. The
  * building block of phc_verify, exposed so an external tool can reimplement
  * verification in any language from this one definition. */
