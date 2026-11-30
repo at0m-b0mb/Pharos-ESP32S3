@@ -156,7 +156,7 @@ static void sentinel_event(const pharos_event_t *ev)
     ap->beacons++;
     ap->rssi = f->rssi;
     ap->channel = f->ap_channel ? f->ap_channel : f->channel; /* the AP's own */
-    ap->privacy = (f->flags & PHAROS_DOT11_F_PROTECTED) != 0;
+    ap->privacy = (f->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0; /* the capability bit */
 
     /* Name and posture, now that the hot path carries them. Before v1.13.0
      * this record was left empty and the grading engines - which correctly

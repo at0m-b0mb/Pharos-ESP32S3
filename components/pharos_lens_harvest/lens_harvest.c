@@ -112,7 +112,12 @@ static void harvest_event(const pharos_event_t *ev)
     }
 
     pharos_pulse_note(&s_pulse, ev->t_us);
-    ph_observe(&s_engine, &ev->u.dot11, ev->t_us);
+    /* ph_settle compacts the pair table on the UI core; inserting here
+     * without the lock was two writers on one table. */
+    if (s_lock && xSemaphoreTake(s_lock, 0) == pdTRUE) {
+        ph_observe(&s_engine, &ev->u.dot11, ev->t_us);
+        xSemaphoreGive(s_lock);
+    }
 }
 
 static void harvest_tick(uint32_t dt_ms)
@@ -234,11 +239,6 @@ static bool k_harvest_display(struct pharos_lens_display *o)
      * both mean "more than one victim" and share the last chip; the
      * association family gets one of its own, because it is now the evidence
      * most likely to be the reason the score moved. */
-    uint8_t fam = 0;
-    if (v.families & PH_FAM_FORCED)   fam |= 1u << 0;
-    if (v.families & PH_FAM_PMKID)    fam |= 1u << 1;
-    if (v.families & PH_FAM_TOUCH_GO) fam |= 1u << 2;
-    if (v.families & (PH_FAM_REPEAT | PH_FAM_BREADTH)) fam |= 1u << 3;
     /* Four chips for six families, so the map is explicit rather than a raw
      * bit copy: FORCED, PMKID, REACH and the approach that went nowhere are
      * the four an operator acts on. REPEAT and BREADTH stay in the rows. */
@@ -248,8 +248,10 @@ static bool k_harvest_display(struct pharos_lens_display *o)
                             ((v.families & PH_FAM_TOUCH_GO) ? (1u << 3) : 0u));
     o->fam_label[0] = "FORCED";
     o->fam_label[1] = "PMKID";
-    o->fam_label[2] = "JOINED";
-    o->fam_label[3] = "SPREAD";
+    /* Bit 2 is REACH (one radio across many networks) and bit 3 is the
+     * approach that went nowhere; the labels were the other way round. */
+    o->fam_label[2] = "SPREAD";
+    o->fam_label[3] = "JOINED";
     o->has_history = pharos_pulse_fill(&s_pulse, (uint64_t)esp_timer_get_time(), o->history);
     return true;
 }

@@ -116,8 +116,9 @@ static void roster_event(const pharos_event_t *ev)
             /* The security posture comes straight out of the frame. The
              * engine turns it into exposure flags; the lens does not judge. */
             const rd_secpost_t sec = {
-                .privacy = (d->rsn_flags & PHAROS_RSN_F_PRESENT) != 0 ||
-                           (d->rsn_flags != 0),
+                /* The capability bit itself. Deriving it from "any RSN flag"
+                 * made an open network with WPS read as WEP. */
+                .privacy = (d->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0,
                 .wpa1 = false,
                 .tkip = false,
                 .rsn_flags = d->rsn_flags,

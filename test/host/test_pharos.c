@@ -313,6 +313,20 @@ static void test_dot11_header(void)
 /* WPS IS NOT ALWAYS THE FIRST VENDOR ELEMENT. A beacon with WMM ahead of
  * WPS read as "no WPS", and the same router's probe response, ordered the
  * other way, read as "WPS" - a posture that blinked frame to frame. */
+
+/* THE PRIVACY BIT IS IN THE CAPABILITY FIELD, NOT THE FRAME CONTROL. */
+static void test_dot11_privacy_bit(void)
+{
+    banner("dot11: a WEP network needs a key, an open one does not");
+    uint8_t b[16];
+    memset(b, 0, sizeof(b));
+    CHECK(!pharos_dot11_privacy(b, 12), "capability 0x0000: open");
+    b[10] = 0x11; /* ESS + Privacy */
+    CHECK(pharos_dot11_privacy(b, 12), "capability bit 4: needs a key");
+    CHECK(!pharos_dot11_privacy(b, 11), "a runt body says nothing");
+    CHECK(!pharos_dot11_privacy(NULL, 12), "no body says nothing");
+}
+
 static void test_dot11_wps_behind_another_vendor_element(void)
 {
     banner("dot11: WPS found behind WMM, and not invented");
@@ -500,6 +514,7 @@ int main(void)
     test_dot11_header();
     test_dot11_ies();
     test_dot11_wps_behind_another_vendor_element();
+    test_dot11_privacy_bit();
     test_watch();
     test_rival();
     test_acoustic();
