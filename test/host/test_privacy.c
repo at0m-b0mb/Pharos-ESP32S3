@@ -466,7 +466,7 @@ void test_power(void)
     CHECK(p.minutes < nameplate, "estimate stays under the datasheet figure");
 
     /* No battery, or a nonsense pack, must not divide by zero. */
-    pwr_battery_t none = { 0, 0, 0, false, false, false };
+    pwr_battery_t none = { 0, 0, 0, false, false, false, false };
     pwr_plan(&none, 130, PWR_SCREEN_ACTIVE, &p);
     CHECK(p.insufficient, "absent battery reported");
     CHECK_EQ(p.minutes, 0);

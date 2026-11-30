@@ -387,7 +387,8 @@ typedef enum {
 } pharos_batt_mode_t;
 
 void pharos_hud_battery_mode(pharos_batt_mode_t m);
-void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx);
+void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx,
+                        bool external);
 
 /* The whole of the advice, on a page of its own.
  *

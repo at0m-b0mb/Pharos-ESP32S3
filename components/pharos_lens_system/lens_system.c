@@ -251,6 +251,7 @@ static void system_select(void)
  * touch zones is the difference between a settings page and a status page. */
 enum {
     ROW_THEME = 0,
+    ROW_KEEPER,
     ROW_BRIGHT,
     ROW_ALARM,
     ROW_VOLUME,
@@ -296,6 +297,11 @@ static bool k_system_row(unsigned index, struct pharos_lens_row *out)
     case ROW_THEME:
         snprintf(out->left, sizeof(out->left), "theme");
         snprintf(out->right, sizeof(out->right), "%s", pharos_theme()->name);
+        out->tone = PHAROS_TONE_NEUTRAL;
+        return true;
+    case ROW_KEEPER:
+        snprintf(out->left, sizeof(out->left), "keeper");
+        snprintf(out->right, sizeof(out->right), "%s", pharos_theme_keeper_name());
         out->tone = PHAROS_TONE_NEUTRAL;
         return true;
     case ROW_BRIGHT:
@@ -513,6 +519,11 @@ static bool k_system_row_edit(unsigned row)
     case ROW_THEME:
         pharos_theme_next();
         ESP_LOGI(TAG, "theme now %s", pharos_theme()->name);
+        return true;
+
+    case ROW_KEEPER:
+        pharos_theme_keeper_next();
+        ESP_LOGI(TAG, "keeper now %s", pharos_theme_keeper_name());
         return true;
 
     case ROW_BRIGHT: {

@@ -150,7 +150,7 @@ static lv_obj_t *s_l_why, *s_l_action, *s_l_action2;
  * from PH_Y_EVIDENCE down have been empty since the evidence bar moved to the
  * detail page; the advice is wrapped into them now, under one line naming
  * what this face is FOR. */
-#define LIVE_SAY_N 4
+#define LIVE_SAY_N 3
 /* THE KEEPER ON EVERY SENSOR FACE. On a gauge or a state face it takes the
  * number's place - the arc already draws the score, and the score moves into
  * the caption - and wears the face's own verdict, animated like home. A count
@@ -992,8 +992,17 @@ static void batt_place(hud_page_t page)
     /* The notch holds the clock and the charge, one either side of the
      * centre line. At PS_Y_BATT_HOME it landed on the plain-English line
      * the Survey now writes there. */
-    lv_obj_align(s_batt_txt, LV_ALIGN_CENTER, 46, 200);
-    show(s_batt_txt, s_batt_want && page == PAGE_HOME);
+    /* THE PAIR IS CENTRED, AND SO IS THE CLOCK ALONE. The comment on the
+     * battery said "the group stays centred either way" and only the battery
+     * moved: with no reading the clock sat 46 px left of centre, on its own,
+     * looking misplaced (reported from the glass, 2026-11-30). */
+    const bool pair = s_batt_want && page == PAGE_HOME;
+    /* 194, not 200: at 200 the pair sat on top of the page dots. */
+    lv_obj_align(s_batt_txt, LV_ALIGN_CENTER, 46, 194);
+    show(s_batt_txt, pair);
+    if (s_h_clock) {
+        lv_obj_align(s_h_clock, LV_ALIGN_CENTER, pair ? -46 : 0, 194);
+    }
 }
 
 /* ---- the keeper's float ------------------------------------------------ */
@@ -2859,7 +2868,7 @@ void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
         const char *pt = s_l_purpose_txt ? s_l_purpose_txt : "";
         /* Only when it fits: "about trackers following you - ..." cut the
          * number off and kept the dots. */
-        if (keeper && d->has_score && face != PH_FACE_STATE && strlen(pt) <= 26u) {
+        if (keeper && d->has_score && face != PH_FACE_STATE && strlen(pt) <= 22u) {
             snprintf(cap, sizeof cap, "%s - score %u", pt, (unsigned)d->score);
         } else {
             snprintf(cap, sizeof cap, "%s", s_l_purpose_txt ? s_l_purpose_txt : "");
@@ -3122,7 +3131,8 @@ void pharos_hud_battery_mode(pharos_batt_mode_t m)
     }
 }
 
-void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx)
+void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx,
+                        bool external)
 {
     if (!s_built) return;
 
@@ -3141,11 +3151,18 @@ void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx)
     /* Charging is a state, not a level, so it gets its own key rather than
      * sharing the level's. Packed into the dirty check so a steady battery
      * costs nothing per frame. */
-    const bool worth = charging || pct <= PHAROS_BATT_LOW_PCT;
-    const bool show_txt = (s_batt_mode == PHAROS_BATT_ALWAYS) ||
-                          (s_batt_mode == PHAROS_BATT_AUTO && worth);
+    /* PLUGGED IN IS WORTH SAYING TOO. AUTO used to speak only while charging,
+     * and a full pack on USB stops charging - so the reading vanished the
+     * moment the battery was full and the operator read it as broken. */
+    /* AUTO NOW MEANS "ON THE FRONT PAGE".
+     *
+     * It used to speak only when charging, plugged in or low, which left a
+     * handheld with no answer to "how much battery is left?" most of the
+     * time - the user asked for the percentage to simply be there. OFF still
+     * hides it; AUTO and ALWAYS both show it on home. */
+    const bool show_txt = (s_batt_mode != PHAROS_BATT_OFF);
     const int key = (int)pct + (charging ? 1000 : 0) + (approx ? 2000 : 0)
-                  + (show_txt ? 4000 : 0);
+                  + (show_txt ? 4000 : 0) + (external ? 8000 : 0);
     if (key == s_batt_last) return;
     s_batt_last = key;
 
@@ -3156,7 +3173,7 @@ void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx)
     /* Green while it fills, then the ordinary chrome colour, and the warning
      * hues only when they are earned - the same contract every other reading
      * on this device follows. */
-    const uint32_t rgb = charging ? PS_GOOD
+    const uint32_t rgb = (charging || external) ? PS_GOOD
                        : (pct <= 10u) ? PS_BAD
                        : (pct <= 25u) ? PS_WARN
                        : C_DIM;
@@ -3183,8 +3200,17 @@ void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx)
          * glyph the font does not have renders as an empty box and "is it
          * charging" is exactly the question that must not be answered by a
          * box - which is why this used to spell out "CHG". */
-        snprintf(b, sizeof b, charging ? LV_SYMBOL_CHARGE " %s%u%%" : "%s%u%%",
-                 approx ? "~" : "", (unsigned)(pct > 100u ? 100u : pct));
+        if (charging) {
+            snprintf(b, sizeof b, LV_SYMBOL_CHARGE " %s%u%%", approx ? "~" : "",
+                     (unsigned)pct);
+        } else if (external) {
+            /* On USB, charger idle: usually because it is full. The number
+             * stays - "full" alone did not answer "how much". */
+            snprintf(b, sizeof b, LV_SYMBOL_USB " %s%u%%", approx ? "~" : "",
+                     (unsigned)pct);
+        } else {
+            snprintf(b, sizeof b, "%s%u%%", approx ? "~" : "", (unsigned)pct);
+        }
         set_text(s_batt_txt, b);
         set_fg(s_batt_txt, rgb);
     }
@@ -3451,8 +3477,8 @@ void pharos_hud_splash(const char *version, bool fence_clean)
     (void)version; (void)fence_clean;
 }
 void pharos_hud_colourbars(void) {}
-void pharos_hud_battery(uint8_t p, bool c, bool q, bool a)
-{ (void)p; (void)c; (void)q; (void)a; }
+void pharos_hud_battery(uint8_t p, bool c, bool q, bool a, bool e)
+{ (void)p; (void)c; (void)q; (void)a; (void)e; }
 /* The no-panel build needs one of these for every entry point the real build
  * has, which is what check_sources.sh stage 6 exists to prove. This one was
  * missing from the moment the battery gained a mode, and CI has been red on it

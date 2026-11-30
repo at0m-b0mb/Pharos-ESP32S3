@@ -40,3 +40,4 @@ __pycache__/
 # `git add -A` swept twelve of these into a commit once; they are embedded git
 # repositories, so they land as bare gitlinks that clone to nothing.
 /.claude/
+*.blend1

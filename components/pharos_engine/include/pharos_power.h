@@ -35,6 +35,10 @@ typedef struct {
     bool charging;
     bool present;
     bool soc_approx;       /* the pack voltage contradicts soc_pct */
+    /* USB power is present. NOT the same as charging: a full pack on USB
+     * stops charging, and "is it plugged in" is still the question somebody
+     * is asking when they look at the corner of the screen. */
+    bool external;
 } pwr_battery_t;
 
 /* THE PACK CURVE, AND WHY A SECOND OPINION IS KEPT AT ALL.

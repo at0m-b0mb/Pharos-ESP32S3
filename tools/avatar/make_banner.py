@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
-RENDER = os.path.join(ROOT, "assets", "avatar", "render")
+RENDER = os.path.join(ROOT, "assets", "avatar", "render_v2")  # the lighthouse
 OUT = os.path.join(ROOT, "assets", "branding")
 
 W, H, SAFE = 1280, 640, 80
