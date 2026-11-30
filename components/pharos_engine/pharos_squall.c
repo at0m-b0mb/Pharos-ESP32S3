@@ -183,6 +183,42 @@ void pq_evaluate(const pq_state_table_t *t, const pq_context_t *ctx, pq_verdict_
     bool any_floor = false;
 
     for (unsigned i = 1; i <= PQ_MAX_CHANNELS; i++) {
+        if (local[i].in_use) {
+            classify(&local[i]);
+        }
+    }
+
+    /* OVERLAP IS NOT A JAM. 2.4 GHz channels are 22 MHz wide on 5 MHz
+     * centres: a channel 10-15 MHz off two busy neighbours hears their
+     * preambles and resolves almost none of them, which is exactly the
+     * "heard, would not decode" shape DENIAL looks for. On an ordinary
+     * 1/6/11 street every in-between channel read as jammed, with advice to
+     * walk to the jammer. A barren channel whose near neighbour is decoding
+     * plenty is being overheard, not denied. */
+    for (unsigned i = 1; i <= PQ_MAX_CHANNELS; i++) {
+        pq_channel_t *c = &local[i];
+        if (!c->in_use || c->state != PQ_STATE_DENIAL) {
+            continue;
+        }
+        const uint32_t my_secs = c->dwell_ms_total ? c->dwell_ms_total : 1;
+        const uint32_t my_fps = (uint32_t)(((uint64_t)c->frames_total * 1000ull) / my_secs);
+        for (unsigned j = (i > 4u) ? i - 4u : 1u; j <= i + 4u && j <= PQ_MAX_CHANNELS; j++) {
+            const pq_channel_t *n = &local[j];
+            if (j == i || !n->in_use || n->state == PQ_STATE_UNKNOWN) {
+                continue;
+            }
+            const uint32_t secs = n->dwell_ms_total ? n->dwell_ms_total : 1;
+            const uint32_t fps = (uint32_t)(((uint64_t)n->frames_total * 1000ull) / secs);
+            if (fps >= 20u && fps >= 8u * (my_fps ? my_fps : 1u)) {
+                c->state = PQ_STATE_DEGRADED;
+                c->severity = (uint8_t)(c->severity > 30u ? 30u : c->severity);
+                out->notes |= PQ_NOTE_OVERLAP;
+                break;
+            }
+        }
+    }
+
+    for (unsigned i = 1; i <= PQ_MAX_CHANNELS; i++) {
         pq_channel_t *c = &local[i];
         if (!c->in_use) {
             continue;
@@ -190,7 +226,6 @@ void pq_evaluate(const pq_state_table_t *t, const pq_context_t *ctx, pq_verdict_
         if (c->floor_n) {
             any_floor = true;
         }
-        classify(c);
         if (c->state == PQ_STATE_UNKNOWN) {
             continue;
         }

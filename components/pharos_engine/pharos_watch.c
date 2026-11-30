@@ -777,7 +777,17 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
          * estimate: if the network REQUIRES protected management frames, an
          * unprotected disconnect claiming that BSSID cannot have come from
          * it. Hearing it during a short visit makes it no less impossible. */
-        if (claimed->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) {
+        /* Reason 6 and 7 ("class 2/3 frame from a station that is not
+         * authenticated / associated") go to a station the AP has no key
+         * for, so a UNICAST one is unprotected on every network, 802.11w or
+         * not: a WPA3 router answering a phone's stale association read as
+         * hard proof of forgery. It is housekeeping, and only a hint. A
+         * broadcast disconnect has no such excuse - the group key protects
+         * it - so any broadcast in the sample keeps the contradiction. */
+        const bool outside_sa = out->broadcast_permil == 0u &&
+                                out->dominant_reason_pct >= 80u &&
+                                (out->dominant_reason == 6u || out->dominant_reason == 7u);
+        if ((claimed->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) && !outside_sa) {
             out->notes |= PW_NOTE_MFP_TARGET;
             if (dom_unprotected >= 2) {
                 out->forgery |= PW_FORGE_MFP_PROOF;

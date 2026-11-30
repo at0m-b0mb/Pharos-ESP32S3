@@ -330,6 +330,19 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
         /* The alarm still requires that the radio would not say the name
          * unless asked - but IMPOSTOR is the stronger form of exactly that
          * claim, so it satisfies the requirement in ABSENCE's place. */
+        /* A radio whose beacons were never decoded cannot be said to
+         * announce nothing: a mesh satellite at the fringe is heard
+         * answering (probe responses arrive) and never announcing (its
+         * beacons do not resolve), and read KARMA LIKELY for two home
+         * names. Only answering for names NOBODY here announces, several
+         * of them, is the attack's own signature; the home's own names
+         * are what a satellite answers for too. */
+        if (r->beacons == 0u && (unannounced - impostor) < 3u) {
+            out->notes |= PK_NOTE_UNHEARD;
+            if (score > 44) {
+                score = 44;
+            }
+        }
         if (!(families & (PK_FAM_ABSENCE | PK_FAM_IMPOSTOR)) && score > 44) {
             score = 44;
         }
