@@ -1,5 +1,32 @@
 # Changelog
 
+## v4.1.0 - easier to live with
+
+Everything in v4.0.0, made easier to carry around and use.
+
+**Quick settings.** Swipe down from any screen for brightness, alert sound
+(on, or quiet for an hour), the screen saver and the keeper. Tap a card to
+change it, swipe up to close. Home shows a mute mark while it is quiet.
+
+**A screen saver.** The screen dims after a minute untouched and goes dark
+after five, while the device keeps listening. A touch, the button or an alert
+wakes it - and the touch that wakes it does nothing else. After a sleep with
+something new to report, a **While you were away** card comes first; in a
+quiet room the keeper says hello.
+
+**Every detector, as a list.** The drawer shows four detectors to a page:
+name, family in its colour, and what each looks for in plain words.
+
+**One meaning for the centre.** The centre of a sensor face always opens
+what it found. Actions that used to hide behind it - camp here, guard the
+nearest network, pick a target, remember this place, change the alarm, next
+drill - are labelled buttons now. The first time you leave home, the device
+tells you how to come back.
+
+**Am I being followed?** Follow's CHECK ME button runs a guided three-minute
+walk and answers from Vigil's own judgement: nothing moved with you on this
+walk, some trackers did, or you did not walk enough to tell.
+
 ## v4.0.0 - a face, five places, and claims it can back
 
 Pharos gets a face, a front row instead of a menu tree, and a hard look -
