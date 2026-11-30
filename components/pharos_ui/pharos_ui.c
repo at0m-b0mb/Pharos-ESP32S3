@@ -659,7 +659,7 @@ static void batt_apply(void)
     pharos_hud_pager(pager_at());
     if (s_batt_ok) {
         pharos_hud_battery(s_batt.soc_pct, s_batt.charging, s_batt.present,
-                           s_batt.soc_approx);
+                           s_batt.soc_approx, s_batt.external);
     }
 }
 
@@ -2899,8 +2899,10 @@ static void paint_detail(const pharos_lens_t *active)
  * lens moves a number, and the one place that owns the face notices. */
 static void theme_sync(void)
 {
+    /* The keeper is part of the look too: switching it rebuilds the face
+     * the same way a theme does, so every cached image goes. */
     static unsigned seen = (unsigned)-1;
-    const unsigned now = pharos_theme_index();
+    const unsigned now = pharos_theme_index() | (pharos_theme_keeper() << 8);
     if (seen == now) {
         return;
     }

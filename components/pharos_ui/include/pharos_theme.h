@@ -71,6 +71,14 @@ uint8_t pharos_theme_brightness(void);
 bool pharos_theme_set_brightness(uint8_t pct);
 
 /* NVS on the device, no-ops on the host. */
+/* WHICH KEEPER. Both ship; the operator picks in Settings.
+ * 0 = the lighthouse (the default), 1 = the lantern - the original keeper. */
+#define PHAROS_KEEPER_LIGHTHOUSE 0u
+#define PHAROS_KEEPER_LANTERN    1u
+unsigned pharos_theme_keeper(void);
+const char *pharos_theme_keeper_name(void);
+void pharos_theme_keeper_next(void);
+
 void pharos_theme_load(void);
 void pharos_theme_save(void);
 
