@@ -247,6 +247,17 @@ unsigned pharos_lens_sentinel_adopt(void)
     return n;
 }
 
+/* THE TAP IS THE BUTTON THE HEADER PROMISED.
+ *
+ * "A button on the dial, or `sentinel adopt` on the console" - only the
+ * console half was ever built, so on the device Sentinel said "no baseline
+ * yet - console: sentinel adopt" to somebody with no console. A tap adopts
+ * now, and a tap later re-adopts: "this is how the place is, remember it". */
+static void sentinel_select(void)
+{
+    (void)pharos_lens_sentinel_adopt();
+}
+
 /* Writes a session report into caller-provided storage. Redaction is applied
  * here, at write time - see docs/POLICY.md for why never at export. */
 bool pharos_lens_sentinel_report(char *buf, size_t cap, prt_redact_t redact, uint32_t salt)
@@ -315,7 +326,8 @@ static bool k_sentinel_display(struct pharos_lens_display *o)
     snprintf(o->detail, sizeof(o->detail), "new %u  down %u  miss %u",
              v.n_new, v.n_downgrade, v.n_missing);
     snprintf(o->advice, sizeof(o->advice), "%s",
-             s_baseline.adopted ? v.headline : "no baseline yet - console: sentinel adopt");
+             s_baseline.adopted ? v.headline
+                                : "Tap the middle to remember this place as it is now.");
     o->score = v.score; o->ceiling = v.ceiling; o->has_score = true;
 
     /* THE ESTATE CHANGING IS NOT THE ESTATE BEING ATTACKED.
@@ -387,6 +399,7 @@ static const pharos_lens_t k_sentinel = {
     .on_stop = sentinel_stop,
     .on_tick = sentinel_tick,
     .on_event = sentinel_event,
+    .on_select = sentinel_select,
     .ingest = sentinel_ingest,
     .stage_report = k_sentinel_stage,
     .display = k_sentinel_display,

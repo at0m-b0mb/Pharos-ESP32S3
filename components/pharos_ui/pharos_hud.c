@@ -68,6 +68,7 @@
  * the day somebody adds one. */
 #include "sdkconfig.h"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lvgl.h"
@@ -150,6 +151,12 @@ static lv_obj_t *s_l_why, *s_l_action, *s_l_action2;
  * detail page; the advice is wrapped into them now, under one line naming
  * what this face is FOR. */
 #define LIVE_SAY_N 4
+/* THE KEEPER ON EVERY SENSOR FACE. On a gauge or a state face it takes the
+ * number's place - the arc already draws the score, and the score moves into
+ * the caption - and wears the face's own verdict, animated like home. A count
+ * face keeps its number: there the number IS the answer. */
+static lv_obj_t *s_l_keeper;
+static ph_mood_t s_l_mood = PH_MOOD_N;
 static lv_obj_t *s_l_say[LIVE_SAY_N];
 static lv_obj_t *s_l_purpose;
 static const char *s_l_purpose_txt;
@@ -1025,6 +1032,62 @@ static void float_start(lv_obj_t *o)
     lv_anim_start(&a);
 }
 
+/* POP-IN. The keeper springs onto a page rather than being there already:
+ * 70% to full size with a little overshoot, a quarter of a second. Scaling
+ * an image is a transform per frame, so it runs only on arrival. */
+static void scale_cb(void *obj, int32_t v)
+{
+    lv_image_set_scale((lv_obj_t *)obj, (uint32_t)v);
+}
+
+static void keeper_pop(lv_obj_t *o, int32_t full)
+{
+    if (!o) return;
+    lv_anim_delete(o, scale_cb);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, scale_cb);
+    lv_anim_set_values(&a, full * 7 / 10, full);
+    lv_anim_set_duration(&a, 260);
+    lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
+    lv_anim_start(&a);
+}
+
+/* THE SHIVER. An alarmed keeper trembles - two pixels either way, fast - and
+ * stops the moment it is not alarmed. Started and stopped on the change, not
+ * every frame, so a calm screen runs no animation for it at all. */
+static void shake_cb(void *obj, int32_t v)
+{
+    lv_obj_set_style_translate_x((lv_obj_t *)obj, v, 0);
+}
+
+static void keeper_shiver(lv_obj_t *o, bool on)
+{
+    if (!o) return;
+    const bool running = lv_anim_get(o, shake_cb) != NULL;
+    if (on == running) return;
+    if (!on) {
+        lv_anim_delete(o, shake_cb);
+        lv_obj_set_style_translate_x(o, 0, 0);
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, shake_cb);
+    lv_anim_set_values(&a, -2, 2);
+    lv_anim_set_duration(&a, 70);
+    lv_anim_set_reverse_duration(&a, 70);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_start(&a);
+}
+
+static bool mood_is_alarm(ph_mood_t m)
+{
+    return m == PH_MOOD_ALARM || m == PH_MOOD_ALARM_FLASH;
+}
+
 /* ---- pages ------------------------------------------------------------ */
 
 static void zones_mode(bool detail);
@@ -1051,6 +1114,7 @@ static void page_show(hud_page_t want)
     case PAGE_HOME: {
         lv_obj_t *const o[] = { s_h_word, s_h_sub };
         fade_in(o, 2);
+        keeper_pop(s_h_keeper, 256);
         break;
     }
     case PAGE_BROWSE: {
@@ -1061,6 +1125,7 @@ static void page_show(hud_page_t want)
     case PAGE_LIVE: {
         lv_obj_t *const o[] = { s_l_word, s_l_score };
         fade_in(o, 2);
+        keeper_pop(s_l_keeper, PH_LIVE_KEEPER_SCALE);
         break;
     }
     case PAGE_DETAIL: {
@@ -1076,11 +1141,13 @@ static void page_show(hud_page_t want)
     case PAGE_STORY: {
         lv_obj_t *const o[] = { s_st_title, s_st_sum };
         fade_in(o, 2);
+        keeper_pop(s_st_keeper, 256);
         break;
     }
     case PAGE_CARD: {
         lv_obj_t *const o[] = { s_c_kicker, s_c_title, s_c_line[0] };
         fade_in(o, 3);
+        keeper_pop(s_c_keeper, 256);
         break;
     }
     default:
@@ -1140,6 +1207,15 @@ static void long_event(lv_event_t *e)
     if (s_nav_cb) s_nav_cb(PHAROS_NAV_HOME);
 }
 
+/* THE RING'S TOP DOTS WERE UNTOUCHABLE.
+ *
+ * The zones cover the sides to 150 px from the centre, the middle and the
+ * bottom strip - and the dots at the top of the ring sit at r=178, above all
+ * of them, so a finger on a red dot up there pressed the screen itself, which
+ * nobody was listening to. The screen now listens too, for the dot test
+ * only. */
+#define HUD_NAV_DOTS_ONLY 0xFFu
+
 static void nav_event(lv_event_t *e)
 {
     if (s_long_fired) { s_long_fired = false; return; }
@@ -1163,8 +1239,12 @@ static void nav_event(lv_event_t *e)
             }
         }
     }
+    /* A tap that landed on bare glass outside every zone: only the dot test
+     * above applies, nothing else means anything there. */
+    if (which == HUD_NAV_DOTS_ONLY) return;
     s_nav_cb((pharos_nav_t)which);
 }
+
 
 static void gesture_event(lv_event_t *e)
 {
@@ -1263,11 +1343,41 @@ static void long_press_time_apply(void)
     }
 }
 
+/* COLD PAGES LIVE IN PSRAM.
+ *
+ * The face cost 68 KB of internal RAM - every page built up front, each
+ * widget and style a small malloc, and on this chip every malloc under
+ * CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL lands in the internal heap the Wi-Fi
+ * driver restarts from on every lens switch. It left 19 KB in 9 KB crumbs and
+ * the radio stopped starting within thirty seconds of boot, while the glass
+ * looked perfect (2026-11-30).
+ *
+ * Every page is built with the external-memory threshold dropped to almost
+ * nothing, so its objects and styles go to PSRAM. Only the chrome built
+ * before the pages (aura, page containers, tell, pager, battery) and the
+ * touch zones after them stay internal. Measured on the glass: the face went
+ * from 68 KB of internal RAM to 20 KB, internal free from 2 KB to 56 KB, and
+ * frames missed on home and live stayed at 1% or under. */
+static void cold_begin(void)
+{
+    heap_caps_malloc_extmem_enable(16);
+}
+
+static void cold_end(void)
+{
+    heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
+}
+
 bool pharos_hud_create(void)
 {
     if (s_built) return true;
     lv_obj_t *scr = lv_screen_active();
     if (!scr) return false;
+    /* What the face costs in the RAM the radio needs. Logged, because the
+     * one way this device has ever been broken by its own screen is the
+     * widget tree eating the Wi-Fi driver's receive buffers - silently. */
+    const size_t s_int_before =
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
 
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE); /* lesson 1 */
     lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
@@ -1329,6 +1439,9 @@ bool pharos_hud_create(void)
      * the one gesture every phone owner already knows. Delivered to the
      * screen because every zone bubbles gestures up to it. */
     lv_obj_add_event_cb(scr, gesture_event, LV_EVENT_GESTURE, NULL);
+    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(scr, nav_event, LV_EVENT_CLICKED,
+                        (void *)(uintptr_t)HUD_NAV_DOTS_ONLY);
 
     /* THE ONE THING ON THE GLASS THAT NEVER STOPS MOVING.
      *
@@ -1352,6 +1465,7 @@ bool pharos_hud_create(void)
         lv_anim_start(&a);
     }
 
+    cold_begin();
     /* ---- SPLASH ---- */
     {
         lv_obj_t *p = s_page[PAGE_SPLASH];
@@ -1373,6 +1487,12 @@ bool pharos_hud_create(void)
         s_s_fence = mk_label(p, PS_TYPE_LABEL, PS_GOOD, 0, 160, "");
     }
 
+    /* HOME AND LIVE ARE COLD TOO. Measured: home 12 KB and live 12 KB of
+     * internal RAM, and the radio needed the room. Both are drawn every frame,
+     * so this was measured on the glass before it was kept: home 12 missed of
+     * 983 painted, live 5 of 901 - no worse than internal - with internal
+     * free going from 2 KB to 56 KB (2026-11-30). The note above about
+     * PSRAM dropping half the frames was the WHOLE tree including chrome. */
     /* ---- HOME ----
      *
      * THE LABELS ARE GONE, AND THAT IS THE FIX.
@@ -1518,6 +1638,7 @@ bool pharos_hud_create(void)
         s_h_count = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_HOME_COUNT_Y, "");
     }
 
+    cold_begin();
     /* ---- BROWSE ----
      *
      * The answer to "I don't know what this device does". You read what a
@@ -1644,6 +1765,15 @@ bool pharos_hud_create(void)
 
         s_l_why    = mk_label(p, PS_TYPE_LABEL, C_TEXT,   0, PH_Y_WHY, "");
         s_l_action = mk_label(p, PS_TYPE_LABEL, C_ACCENT, 0, PH_Y_ACTION, "");
+        s_l_keeper = lv_image_create(p);
+        lv_obj_remove_flag(s_l_keeper, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_l_keeper, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_l_keeper, pharos_keeper_image(PH_MOOD_CALM));
+        s_l_mood = PH_MOOD_CALM;
+        lv_image_set_scale(s_l_keeper, PH_LIVE_KEEPER_SCALE);
+        lv_obj_align(s_l_keeper, LV_ALIGN_CENTER, 0, PH_LIVE_KEEPER_Y);
+        float_start(s_l_keeper);
+        show(s_l_keeper, false);
         s_l_purpose = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_LIVE_PURPOSE_Y, "");
         for (unsigned i = 0; i < LIVE_SAY_N; i++) {
             s_l_say[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0,
@@ -1675,6 +1805,7 @@ bool pharos_hud_create(void)
         s_l_stop[2] = NULL;
     }
 
+    cold_begin();
     /* ---- ADVICE ----
      *
      * Seven lines down the middle of the circle, where the chord is widest.
@@ -2003,6 +2134,7 @@ bool pharos_hud_create(void)
         }
     }
 
+    cold_end();
     /* ---- toast ---- */
     s_toast = mk_label(scr, PS_TYPE_LABEL, PS_VOID, 0, 150, "");
     lv_obj_set_style_bg_color(s_toast, lv_color_hex(C_ACCENT), 0);
@@ -2055,7 +2187,12 @@ bool pharos_hud_create(void)
     s_built = true;
     s_current = PAGE_N; /* force the first page_show through */
     page_show(PAGE_SPLASH);
-    ESP_LOGI(TAG, "LUMEN face built");
+    ESP_LOGI(TAG, "face built: %u KB of internal RAM (%u -> %u KB free)",
+             (unsigned)((s_int_before - heap_caps_get_free_size(
+                 MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)) / 1024),
+             (unsigned)(s_int_before / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL |
+                                                MALLOC_CAP_DMA) / 1024));
     return true;
 }
 
@@ -2077,6 +2214,7 @@ void pharos_hud_rebuild(void)
     s_c_mood = PH_MOOD_N;
     s_g_mood = PH_MOOD_N;
     s_st_mood = PH_MOOD_N;
+    s_l_mood = PH_MOOD_N;
     s_b_dom = -1;
     s_l_glyph_dom = -1;
     s_l_glyph_len = -1;
@@ -2393,6 +2531,7 @@ void pharos_hud_home(const struct pharos_hud_home *h)
     if (s_h_keeper && h->mood < PH_MOOD_N && h->mood != s_h_keeper_mood) {
         s_h_keeper_mood = h->mood;
         lv_image_set_src(s_h_keeper, pharos_keeper_image(h->mood));
+        keeper_shiver(s_h_keeper, mood_is_alarm(h->mood));
     }
 
     set_line_fit(s_h_word, PH_HOME_WORD_Y, PS_TYPE_HERO, PS_TYPE_BODY, h->headline);
@@ -2629,7 +2768,26 @@ void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
      * measuring only one of them. The ceiling is on the arc now, where it is
      * a range rather than a denominator, so the number is just the number.
      * A STATE has none at all. */
-    if (face == PH_FACE_STATE) {
+    /* The keeper, or the number. */
+    const bool keeper = (face != PH_FACE_COUNT);
+    show(s_l_keeper, keeper);
+    if (keeper) {
+        uint8_t lv;
+        if (d->has_alert) {
+            lv = d->alert > 3u ? 3u : d->alert;
+        } else {
+            lv = (rgb == PS_BAD) ? 3u : (rgb == PS_HIGH) ? 2u
+               : (rgb == PS_WARN) ? 1u : 0u;
+        }
+        /* up_ms past the hello, so a face never says hello. */
+        const ph_mood_t m = ph_mood_frame(ph_mood_of(true, true, lv, UINT32_MAX),
+                                          lv_tick_get());
+        if (m != s_l_mood) {
+            s_l_mood = m;
+            lv_image_set_src(s_l_keeper, pharos_keeper_image(m));
+        }
+    }
+    if (face == PH_FACE_STATE || keeper) {
         set_text(s_l_score, "");
     } else {
         char num[24];
@@ -2695,8 +2853,19 @@ void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
      * are kept empty so nothing else on the face moves. */
     set_text(s_l_why, "");
     set_text(s_l_action, "");
-    set_line_fit(s_l_purpose, PH_LIVE_PURPOSE_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
-                 s_l_purpose_txt ? s_l_purpose_txt : "");
+    {
+        /* A gauge face's score moved here when the keeper took its place. */
+        char cap[64];
+        const char *pt = s_l_purpose_txt ? s_l_purpose_txt : "";
+        /* Only when it fits: "about trackers following you - ..." cut the
+         * number off and kept the dots. */
+        if (keeper && d->has_score && face != PH_FACE_STATE && strlen(pt) <= 26u) {
+            snprintf(cap, sizeof cap, "%s - score %u", pt, (unsigned)d->score);
+        } else {
+            snprintf(cap, sizeof cap, "%s", s_l_purpose_txt ? s_l_purpose_txt : "");
+        }
+        set_line_fit(s_l_purpose, PH_LIVE_PURPOSE_Y, PS_TYPE_MICRO, PS_TYPE_MICRO, cap);
+    }
     {
         unsigned row = 0;
         if (d->why[0]) {
@@ -2840,6 +3009,7 @@ void pharos_hud_card(const struct pharos_hud_card *c)
     if (m != s_c_mood) {
         s_c_mood = m;
         lv_image_set_src(s_c_keeper, pharos_keeper_image(m));
+        keeper_shiver(s_c_keeper, mood_is_alarm(m));
     }
     set_line_fit(s_c_kicker, PH_CARD_KICKER_Y, PS_TYPE_LABEL, PS_TYPE_MICRO,
                  c->kicker ? c->kicker : "");

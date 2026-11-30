@@ -1108,6 +1108,19 @@ static void test_the_keeper_says_something_useful(void)
         CHECK(ph_cat_level(c) >= 1u && ph_cat_level(c) <= 3u, "cat %d level", c);
         CHECK(ph_cat_kicker(c)[0], "cat %d kicker", c);
     }
+    /* A possible attack is orange, says so, and hedges - and still fits. */
+    CHECK(ph_item_level(PCAT_ATTACK, PH_CONF_HIGH) == 3u, "sure attack is red");
+    CHECK(ph_item_level(PCAT_ATTACK, PH_CONF_MED) == 2u, "possible attack is orange");
+    CHECK(strcmp(ph_item_kicker(PCAT_ATTACK, PH_CONF_MED), "POSSIBLE ATTACK") == 0,
+          "possible attack kicker");
+    CHECK(ph_item_level(PCAT_TOOL, PH_CONF_MED) == ph_cat_level(PCAT_TOOL),
+          "only attacks are hedged");
+    {
+        char ln[5][32];
+        const char *ex = ph_item_explain(PCAT_ATTACK, PH_CONF_LOW);
+        const unsigned n = ps_wrap(ex, 26, &ln[0][0], 5, sizeof ln[0]);
+        CHECK(n <= 4u, "the hedged advice fits the card (%u lines)", n);
+    }
     /* An attack is the loudest thing there is; a tracker next. */
     CHECK(ph_cat_level(PCAT_ATTACK) == 3u, "attack level");
     CHECK(ph_cat_level(PCAT_TRACKER) == 2u, "tracker level");

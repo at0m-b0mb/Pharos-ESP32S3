@@ -81,6 +81,10 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
     }
     e->total_beacons++;
     e->last_us = t_us;
+    if (e->turns) {
+        if (!e->turn_first_us) e->turn_first_us = t_us;
+        e->turn_last_us = t_us;
+    }
 
     pf_ssid_t *s = ssid_find(e, ssid, len);
     if (s) {
@@ -92,6 +96,7 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
     /* A new name. Its arrival rate is the whole VOLUME family, so novelty is
      * counted even when the table is full - we just cannot keep the detail. */
     e->distinct_created++;
+    e->turn_created++;
 
     pf_oui_t *o = oui_admit(e, bssid);
     if (o) {
@@ -122,6 +127,15 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
     s->first_us = t_us;
     s->last_us = t_us;
     s->in_use = true;
+}
+
+void pf_turn_begin(pf_engine_t *e)
+{
+    if (!e) return;
+    if (e->turns < 0xFFFFu) e->turns++;
+    e->turn_created = 0;
+    e->turn_first_us = 0;
+    e->turn_last_us = 0;
 }
 
 uint8_t pf_ceiling(const pf_context_t *ctx)
@@ -242,9 +256,25 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
         out->notes |= PF_NOTE_SHORT;
     }
 
+    /* Marked turns: count only names new in THIS turn, over THIS turn. */
+    uint32_t created = e->distinct_created;
+    if (e->turns) {
+        created = e->turn_created;
+        elapsed_ms = PF_MIN_WINDOW_MS;
+        if (e->turn_last_us > e->turn_first_us) {
+            const uint64_t span = (e->turn_last_us - e->turn_first_us) / 1000ull;
+            if (span > PF_MIN_WINDOW_MS) {
+                elapsed_ms = (span > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)span;
+            }
+        }
+        if (e->turns < 2u) {
+            out->notes |= PF_NOTE_LEARNING;
+        }
+    }
+
     /* new names per minute, x10, duty-corrected */
     {
-        const uint64_t num = (uint64_t)e->distinct_created * 600ull * 1000ull * 1000ull;
+        const uint64_t num = (uint64_t)created * 600ull * 1000ull * 1000ull;
         const uint64_t den = (uint64_t)elapsed_ms * (uint64_t)duty * (uint64_t)yield / 1000ull;
         uint32_t rate = den ? (uint32_t)(num / den) : 0u;
 
@@ -252,9 +282,9 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
          * thirteen is arithmetic, not evidence; until enough distinct names
          * have actually been created the reading is held to what a
          * hop-corrected reading of THIS sample can support. */
-        if (e->distinct_created < PF_MIN_NAMES_TO_EXTRAPOLATE) {
+        if (created < PF_MIN_NAMES_TO_EXTRAPOLATE) {
             const uint32_t plain =
-                (uint32_t)(((uint64_t)e->distinct_created * 600ull * 1000ull) /
+                (uint32_t)(((uint64_t)created * 600ull * 1000ull) /
                            (uint64_t)elapsed_ms);
             const uint32_t bound = plain * PF_THIN_SAMPLE_FACTOR;
             if (rate > bound) {
@@ -353,6 +383,11 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
     if ((out->notes & PF_NOTE_SHORT) && score > 49) {
         score = 49; /* a burst in half a second is not a rate */
     }
+    /* The first turn has heard every network for the first time, by
+     * definition. That is learning the room, not a flood of it. */
+    if ((out->notes & PF_NOTE_LEARNING) && score > 44) {
+        score = 44;
+    }
     if (score > out->ceiling) {
         score = out->ceiling;
     }
@@ -365,7 +400,7 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
         out->headline = "Fabricated network names appearing faster than any real place";
         break;
     case PF_BAND_SUSPICIOUS:
-        out->headline = "Network names are churning - camp to confirm they never return";
+        out->headline = "Network names are churning - stay on this screen to confirm";
         break;
     case PF_BAND_BUSY:
         out->headline = (out->notes & PF_NOTE_URBAN)
@@ -400,8 +435,9 @@ const char *pf_band_advice(pf_band_t band)
         return "A lot of networks, but they persist and come from real vendors. "
                "Density is not an attack.";
     case PF_BAND_SUSPICIOUS:
-        return "Names are appearing and vanishing. Camp on this channel to be "
-               "sure they never beacon again - that is what a flood does.";
+        return "Names are appearing and vanishing. Stay on this screen a "
+               "minute to be sure they never beacon again - that is what a "
+               "flood does.";
     case PF_BAND_FLOOD_LIKELY:
         return "One radio is inventing network names faster than any place "
                "gains them, and they do not persist. A beacon flood. Locate it.";
