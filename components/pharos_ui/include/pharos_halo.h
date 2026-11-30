@@ -567,6 +567,179 @@ uint8_t ph_beam_opa(unsigned from, unsigned to, uint32_t t_ms);
 bool ph_pulse_bar(unsigned i, unsigned n, uint8_t value, int16_t cx,
                   int16_t cy, int16_t *x, int16_t *y, int16_t *w, int16_t *h);
 
+/* ---- the keeper ------------------------------------------------------
+ *
+ * A small lighthouse that lives at the top of THE ROOM and wears the room's
+ * verdict on its face. It is built in Blender from tools/avatar/ and linked
+ * in as flash images (pharos_keeper_img.c, generated).
+ *
+ * IT MAY NEVER SAY SOMETHING THE HEADLINE DOES NOT. A friendly face is a
+ * persuasive one: a smiling keeper over ACT ON THIS would undo the word under
+ * it. So the mood is not chosen anywhere near the drawing code, and it is not
+ * chosen from what was SEEN either - the first draft keyed it off the
+ * sightings book, and the tower can raise the verdict with the book empty,
+ * which would have put a smile beside WORTH A LOOK. It is derived from the
+ * verdict itself, the 0..3 that colours the headline, the aura and the beam.
+ *
+ * The rule test_halo.c holds it to: the keeper is never CALMER than the
+ * verdict, and it is more worried than the verdict in exactly one case - a
+ * transmit fence the device cannot vouch for, which the sub-line names.
+ *
+ * The lamp on its head is lit in the state colour (PS_GOOD..PS_BAD), never in
+ * the house gold: gold is what the keeper is made of, not what it is saying.
+ */
+typedef enum {
+    PH_MOOD_CALM = 0,  /* all quiet: eyes open, a small smile, green lamp     */
+    PH_MOOD_BLINK,     /* calm, between two frames of calm                    */
+    PH_MOOD_HAPPY,     /* the hello, for the first seconds of a quiet room    */
+    PH_MOOD_CURIOUS,   /* verdict 1, WORTH A LOOK                             */
+    PH_MOOD_WARY,      /* verdict 2, or a fence the device cannot vouch for   */
+    PH_MOOD_ALARM,     /* verdict 3, ACT ON THIS                              */
+    PH_MOOD_SLEEPY,    /* NOT WATCHING: lamp out, eyes shut                   */
+    /* Animation frames, never returned by ph_mood_of(): ph_mood_frame()
+     * cuts to them for a beat so the keeper looks alive. */
+    PH_MOOD_LOOK_L,    /* calm, glancing left                                 */
+    PH_MOOD_LOOK_R,    /* calm, glancing right                                */
+    PH_MOOD_ALARM_FLASH, /* alarm, the lamp flaring                           */
+    /* Idle scenes, calm only: the keeper doing small things on its own. */
+    PH_MOOD_LISTEN_A,  /* headphones on, eyes shut, listening to the air      */
+    PH_MOOD_LISTEN_B,  /* headphones on, eyes open                            */
+    PH_MOOD_BEAM_L,    /* the lamp throwing its beam left                     */
+    PH_MOOD_BEAM_R,    /* ...and right                                        */
+    PH_MOOD_SPARKLE,   /* the hello, with sparkles                            */
+    PH_MOOD_TEA_A,     /* calm scene: a sip of tea                            */
+    PH_MOOD_TEA_B,
+    PH_MOOD_READ_A,    /* calm scene: reading                                 */
+    PH_MOOD_READ_B,
+    PH_MOOD_RADAR_A,   /* calm scene: a radar pulse from the base             */
+    PH_MOOD_RADAR_B,
+    PH_MOOD_CHEER_A,   /* RELIEF: the room just went quiet after a real
+                        * finding. A base mood of its own, level 0, set by
+                        * the caller for a few seconds after the all-clear.  */
+    PH_MOOD_CHEER_B,
+    PH_MOOD_SLEEPY_Z1, /* asleep, with a z                                    */
+    PH_MOOD_SLEEPY_Z2, /* ...and a Z                                          */
+    PH_MOOD_WARY_B,    /* wary, eyes darting                                  */
+    PH_MOOD_CURIOUS_B, /* curious, with a question mark                       */
+    PH_MOOD_N,
+} ph_mood_t;
+
+/* How long the keeper celebrates after the room goes quiet again. */
+#define PH_MOOD_RELIEF_MS 5000u
+
+/* How long the hello lasts after boot, while the room is quiet. */
+#define PH_MOOD_HELLO_MS 6000u
+
+/* The verdict a mood carries, on the 0..3 scale the dots and the aura use,
+ * so the two can be compared. SLEEPY returns 2: NOT WATCHING is amber. */
+uint8_t ph_mood_level(ph_mood_t m);
+
+/* The keeper's mood. `verdict` is the home face's worst_state (0..3) after
+ * every override the headline applies; `up_ms` is time since boot, for the
+ * hello. Precedence is the headline's: a device that is not listening beats
+ * everything, an alarm beats a doubt about the fence, the fence beats the
+ * rest. */
+ph_mood_t ph_mood_of(bool watching, bool fence_ok, uint8_t verdict,
+                     uint32_t up_ms);
+
+/* The frame to draw at time t. A calm keeper blinks about every four
+ * seconds (now and then twice) and every so often glances left and right,
+ * as if checking the room - which is its job. An alarmed keeper's lamp
+ * flares twice a second. Every other mood is returned unchanged: a keeper
+ * that blinks through an alarm looks bored by it.
+ *
+ * Every frame returned carries the same ph_mood_level() as the mood it came
+ * from, so animation can never change what the face is saying. */
+ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms);
+
+/* "calm", "alarm"... for the console and the screen sweep. */
+const char *ph_mood_name(ph_mood_t m);
+
+/* The sprite, and where it sits on THE ROOM: centred horizontally, its
+ * centre PH_KEEPER_Y above the middle of the glass. These numbers are read
+ * by tools/avatar/to_lvgl.py, so the sprite cannot drift from the layout.
+ *
+ * Fixed by geometry, not taste. The top has to clear the watch dot at twelve
+ * o'clock (PD_RING_DOT_R, an active dot 22 px wide) and the beam band inside
+ * it; the bottom has to clear the verdict word at PH_HOME_WORD_Y. Asserted
+ * in test_halo.c, corners and all. */
+#define PH_KEEPER_W    116
+#define PH_KEEPER_H    152
+#define PH_KEEPER_Y    (-62)
+
+/* How far the keeper floats, up and down, over one breath. Whole pixels on
+ * purpose: LVGL only repaints when the position actually changes, so a 3 px
+ * float over 2.8 s costs about four small repaints a second, not twenty. */
+#define PH_KEEPER_FLOAT   3
+#define PH_KEEPER_BREATH_MS 2800u
+
+/* The boot splash: the hello, big. */
+#define PH_KEEPER_BIG_W 168
+#define PH_KEEPER_BIG_H 220
+#define PH_SPLASH_KEEPER_Y (-66)
+
+/* THE ROOM, laid out round the keeper: the verdict word under it, then two
+ * lines the keeper "says" - what is happening, and what to do about it - then
+ * one quiet line of counts. Named so the clearance test reads the same
+ * numbers the HUD draws. */
+#define PH_HOME_WORD_Y   42
+#define PH_HOME_SAY1_Y   82
+#define PH_HOME_SAY2_Y  106
+#define PH_HOME_COUNT_Y 140
+/* The widest a said line may be. Below the side dots the glass is wide, but
+ * the beam sweeps the rim there; see test_the_keeper_fits_the_room. */
+#define PH_HOME_SAY_W   250
+
+/* THE DRAWER CARD: a 5/8-size picture high, then name, two lines of what
+ * it does, its family and place in the list, and START at dy 130. */
+#define PH_DRAWER_PIC_Y  (-118)
+#define PH_DRAWER_NAME_Y  (-36)
+#define PH_DRAWER_L1_Y      2
+#define PH_DRAWER_L2_Y     24
+#define PH_DRAWER_POS_Y    62
+
+/* THE LIVE FACE's lower half: what the face is for, small, under the
+ * reading; then up to three rows of what it found and what to do. */
+#define PH_LIVE_PURPOSE_Y   82
+#define PH_LIVE_SAY_Y      108
+#define PH_LIVE_SAY_STEP    26
+
+/* The guide's narrator, between the title and the two lines. */
+#define PH_GUIDE_KEEPER_Y  (-20)
+
+/* THE CARD: the keeper high, then kind, name, when, and up to four lines
+ * of what to do (wrapped at 26 characters, 24 px apart), then a hint. */
+#define PH_CARD_KEEPER_Y (-112)
+#define PH_CARD_KICKER_Y  (-18)
+#define PH_CARD_TITLE_Y     12
+#define PH_CARD_WHEN_Y      42
+#define PH_CARD_TEXT_Y      72
+#define PH_CARD_HINT_Y     178
+
+/* WHAT TO DO, ONE LINE, PER KIND OF THING FOUND.
+ *
+ * The front page said WHAT was found and never what to do about it, which
+ * leaves somebody holding a device that has just told them "an evil twin"
+ * with no idea whether to run. `cat` is a pcat_cat_t; anything unknown gets
+ * the honest generic answer. Every string fits PH_HOME_SAY_W at
+ * PS_TYPE_LABEL - test_halo.c measures them. */
+const char *ph_todo_for(int cat);
+/* The same, said at length for the alert card and the detail page: two or
+ * three short sentences a person can act on. */
+const char *ph_explain_for(int cat);
+
+/* How loud a kind of finding is, on the 0..3 verdict scale: an attack is 3,
+ * a tracker - about the person, not the place - is 2, the rest are 1. The
+ * card and the list colour by it, and the keeper's face follows it through
+ * ph_mood_of(), so the face on a card agrees with its colour. */
+uint8_t ph_cat_level(int cat);
+
+/* "ATTACK", "TRACKER", "HACKING TOOL"... for the card's kicker. */
+const char *ph_cat_kicker(int cat);
+
+/* "1 attack", "3 cameras" - a count in words, into buf. */
+void ph_cat_count(int cat, unsigned n, char *buf, unsigned cap);
+
 #ifdef __cplusplus
 }
 #endif

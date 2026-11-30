@@ -71,6 +71,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lvgl.h"
+#include "pharos_keeper.h"
 
 static const char *TAG = "hud";
 
@@ -96,6 +97,7 @@ typedef enum {
     PAGE_GUIDE,
     PAGE_ADVICE,
     PAGE_BARS,
+    PAGE_CARD,   /* one thing, explained: the alert and the found-item page */
     PAGE_N,
 } hud_page_t;
 
@@ -139,6 +141,17 @@ static uint32_t s_aura_rgb = 0xFFFFFFFFu;
 /* LIVE */
 static lv_obj_t *s_l_ctx, *s_l_sim, *s_l_word, *s_l_score, *s_l_detail;
 static lv_obj_t *s_l_why, *s_l_action, *s_l_action2;
+/* THE FULL SENTENCE, NOT THE FIRST TWENTY CHARACTERS OF IT.
+ *
+ * The face ended in one line in the narrow bottom notch, so the one thing a
+ * person needs - what to do - arrived as "Trackers nearby - ord...". The rows
+ * from PH_Y_EVIDENCE down have been empty since the evidence bar moved to the
+ * detail page; the advice is wrapped into them now, under one line naming
+ * what this face is FOR. */
+#define LIVE_SAY_N 3
+static lv_obj_t *s_l_say[LIVE_SAY_N];
+static lv_obj_t *s_l_purpose;
+static const char *s_l_purpose_txt;
 
 /* THE ADVICE PAGE.
  *
@@ -179,6 +192,11 @@ static lv_obj_t *s_l_stop[3];
 /* HOME */
 static lv_obj_t *s_h_dot[PHAROS_HUD_HOME_MAX];
 static lv_obj_t *s_h_name[PHAROS_HUD_HOME_MAX];
+/* The keeper, and the mood it is currently showing (PH_MOOD_N = none yet).
+ * Compared before every set_src: an image source change invalidates the
+ * whole sprite, and at 20 Hz that is lesson 3 of this file all over again. */
+static lv_obj_t *s_h_keeper;
+static ph_mood_t s_h_keeper_mood = PH_MOOD_N;
 static lv_obj_t *s_h_clock, *s_h_word, *s_h_sub, *s_h_active, *s_h_ring, *s_h_track;
 static unsigned s_h_n;
 
@@ -273,10 +291,37 @@ static int s_h_beam_at = -1;
  * short and alone on its line, not because it is styled. */
 static lv_obj_t *s_h_tally_n[6];
 static lv_obj_t *s_h_plain;
+/* One quiet line of counts, replacing the six-cell tally: six zeros on the
+ * front page were the most-read thing on it and said the least. */
+static lv_obj_t *s_h_count;
+
+/* THE CARD: one finding, said properly. The keeper, what kind of thing it
+ * is, its name, when, and what to do - the page the alert opens on and the
+ * page a row of WHAT I FOUND opens. */
+#define CARD_LINES 4
+#define CARD_CAP   26
+#define CARD_STEP  24
+static lv_obj_t *s_c_keeper, *s_c_kicker, *s_c_title, *s_c_when;
+static lv_obj_t *s_c_line[CARD_LINES], *s_c_hint;
+static ph_mood_t s_c_mood = PH_MOOD_N;
+
+/* THE PAGER: where you are among the swipeable places. Five dots on the
+ * bottom rim, and the live one IS the receive-only tell - it moves to the
+ * dot for the page you are on, so the one permanent mark on the glass also
+ * answers "where am I". */
+#define PAGER_N   5
+#define PAGER_DX  16
+static lv_obj_t *s_pg[PAGER_N];
+static int s_pg_at = -2;
 
 /* BROWSE */
 static lv_obj_t *s_b_kind, *s_b_kind_txt, *s_b_name, *s_b_l1, *s_b_l2;
 static lv_obj_t *s_b_pos, *s_b_go, *s_b_go_txt, *s_b_rim;
+/* The drawer card's picture: the keeper with the kit of the detector's
+ * family. Drawn at 5/8 size - lv_image scales from flash at paint time, and
+ * the browse card only repaints when the cursor moves. */
+static lv_obj_t *s_b_pic;
+static int s_b_dom = -1;
 
 /* DETAIL */
 static lv_obj_t *s_d_title, *s_d_hl, *s_d_hr, *s_d_page, *s_d_empty;
@@ -288,6 +333,9 @@ static lv_obj_t *s_d_chev[PHAROS_HUD_ROWS], *s_d_stripe[PHAROS_HUD_ROWS];
 static lv_obj_t *s_g_ghost;                 /* outline of the zone taught  */
 static lv_obj_t *s_g_finger;                /* the pulsing fingertip       */
 static lv_obj_t *s_g_title, *s_g_l1, *s_g_l2, *s_g_hint;
+/* The keeper narrates the steps that have no demonstration of their own. */
+static lv_obj_t *s_g_keeper;
+static ph_mood_t s_g_mood = PH_MOOD_N;
 static lv_obj_t *s_g_pip[10];               /* progress                    */
 static lv_obj_t *s_g_swatch[4], *s_g_sw_txt[4];
 static lv_obj_t *s_g_dot[8];                /* the mini home ring          */
@@ -296,6 +344,8 @@ static int s_g_step = -1;                   /* what is on screen now       */
 
 /* SPLASH */
 static lv_obj_t *s_s_name, *s_s_ver, *s_s_fence, *s_s_ring;
+static lv_obj_t *s_s_keeper;
+static unsigned s_s_step = 99;
 
 /* BARS */
 static lv_obj_t *s_bar_patch[6], *s_bar_name[6];
@@ -915,6 +965,42 @@ static void batt_place(hud_page_t page)
     show(s_batt_txt, s_batt_want && page == PAGE_HOME);
 }
 
+/* ---- the keeper's float ------------------------------------------------ */
+
+/* The splash intro: 0 asleep, 1 lit and smiling, 2 sparkling, 3 smiling.
+ * Dirty-checked - the anim calls this every frame and a set_src invalidates
+ * a 168x220 image each time. */
+static void splash_step_cb(void *obj, int32_t v)
+{
+    const unsigned step = (v <= 0) ? 0u : (v == 1) ? 1u : (v == 2) ? 2u : 1u;
+    if (step == s_s_step) return;
+    s_s_step = step;
+    lv_image_set_src((lv_obj_t *)obj, pharos_keeper_splash(step));
+}
+
+static void float_cb(void *obj, int32_t v)
+{
+    lv_obj_set_style_translate_y((lv_obj_t *)obj, v, 0);
+}
+
+/* A slow float, up and down, forever. LVGL owns the animation; it only
+ * repaints when the whole-pixel offset changes, and not at all while the
+ * page is hidden, so this costs a few small repaints a second on the page
+ * that shows it and nothing anywhere else. */
+static void float_start(lv_obj_t *o)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, float_cb);
+    lv_anim_set_values(&a, -PH_KEEPER_FLOAT, PH_KEEPER_FLOAT);
+    lv_anim_set_duration(&a, PH_KEEPER_BREATH_MS / 2);
+    lv_anim_set_reverse_duration(&a, PH_KEEPER_BREATH_MS / 2);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
 /* ---- pages ------------------------------------------------------------ */
 
 static void zones_mode(bool detail);
@@ -927,7 +1013,8 @@ static void page_show(hud_page_t want)
     }
     /* The aura belongs to HOME and LIVE. On BROWSE and DETAIL it would be
      * colour with nothing to say. */
-    const bool aura_on = (want == PAGE_HOME || want == PAGE_LIVE);
+    const bool aura_on = (want == PAGE_HOME || want == PAGE_LIVE ||
+                          want == PAGE_CARD);
     for (unsigned i = 0; i < AURA_N; i++) show(s_aura[i], aura_on);
     show(s_tell, want != PAGE_SPLASH && want != PAGE_BARS);
     batt_place(want);
@@ -959,6 +1046,11 @@ static void page_show(hud_page_t want)
     }
     case PAGE_GUIDE: {
         lv_obj_t *const o[] = { s_g_title, s_g_l1, s_g_l2 };
+        fade_in(o, 3);
+        break;
+    }
+    case PAGE_CARD: {
+        lv_obj_t *const o[] = { s_c_kicker, s_c_title, s_c_line[0] };
         fade_in(o, 3);
         break;
     }
@@ -1043,6 +1135,27 @@ static void nav_event(lv_event_t *e)
         }
     }
     s_nav_cb((pharos_nav_t)which);
+}
+
+static void gesture_event(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev || !s_nav_cb) return;
+    const lv_dir_t d = lv_indev_get_gesture_dir(indev);
+    /* The finger travels LEFT to bring the NEXT page in from the right. */
+    if (d == LV_DIR_LEFT) {
+        log_touch("swipe", (unsigned)PHAROS_NAV_SWIPE_NEXT);
+        s_nav_cb(PHAROS_NAV_SWIPE_NEXT);
+    } else if (d == LV_DIR_RIGHT) {
+        log_touch("swipe", (unsigned)PHAROS_NAV_SWIPE_PREV);
+        s_nav_cb(PHAROS_NAV_SWIPE_PREV);
+    } else {
+        return;
+    }
+    /* Without this the release after a swipe ALSO lands as a tap on
+     * whichever zone the finger lifted from: one gesture, two actions. */
+    lv_indev_wait_release(indev);
 }
 
 static void row_event(lv_event_t *e)
@@ -1173,9 +1286,20 @@ bool pharos_hud_create(void)
     lv_obj_set_style_text_align(s_batt_txt, LV_TEXT_ALIGN_CENTER, 0);
     show(s_batt_txt, false);
 
+    for (unsigned i = 0; i < PAGER_N; i++) {
+        const int dx = ((int)i - (PAGER_N / 2)) * PAGER_DX;
+        s_pg[i] = mk_surface(scr, 6, 6, dx, PS_Y_TELL, C_DIMMER, LV_OPA_COVER,
+                             LV_RADIUS_CIRCLE);
+        show(s_pg[i], false);
+    }
     s_tell = mk_surface(scr, 10, 10, 0, PS_Y_TELL, PS_GOOD, LV_OPA_COVER,
                         LV_RADIUS_CIRCLE);
     show(s_tell, false);
+
+    /* SWIPES. A sideways swipe anywhere is the same as tapping that side -
+     * the one gesture every phone owner already knows. Delivered to the
+     * screen because every zone bubbles gestures up to it. */
+    lv_obj_add_event_cb(scr, gesture_event, LV_EVENT_GESTURE, NULL);
 
     /* THE ONE THING ON THE GLASS THAT NEVER STOPS MOVING.
      *
@@ -1207,9 +1331,17 @@ bool pharos_hud_create(void)
          * lighthouse turning: it is the identity, and it also tells somebody
          * watching that the device is running rather than stuck. */
         s_s_ring  = mk_arc(p, PS_RING_R * 2, 4, C_ACCENT, 0, 270, 360);
-        s_s_name  = mk_label(p, PS_TYPE_METRIC, C_TEXT, 0, -34, "PHAROS");
-        s_s_ver   = mk_label(p, PS_TYPE_BODY, C_DIM, 0, 24, "");
-        s_s_fence = mk_label(p, PS_TYPE_LABEL, PS_GOOD, 0, 78, "");
+        /* The keeper says hello, big, above the name. */
+        lv_obj_t *k = lv_image_create(p);
+        lv_obj_remove_flag(k, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(k, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(k, pharos_keeper_splash(0));
+        lv_obj_align(k, LV_ALIGN_CENTER, 0, PH_SPLASH_KEEPER_Y);
+        float_start(k);
+        s_s_keeper = k;
+        s_s_name  = mk_label(p, PS_TYPE_METRIC, C_TEXT, 0, 82, "PHAROS");
+        s_s_ver   = mk_label(p, PS_TYPE_BODY, C_DIM, 0, 126, "");
+        s_s_fence = mk_label(p, PS_TYPE_LABEL, PS_GOOD, 0, 160, "");
     }
 
     /* ---- HOME ----
@@ -1302,9 +1434,22 @@ bool pharos_hud_create(void)
             s_h_name[i] = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, 0, "");
             show(s_h_name[i], false);
         }
+        /* THE KEEPER, in the space above the verdict that the ring leaves
+         * empty. Built before the words so they draw over it if they ever
+         * meet - they are not supposed to, see PH_KEEPER_* and its test. An
+         * lv_image from a const descriptor reads its pixels straight out of
+         * flash, so this widget costs the radio nothing but the object. */
+        s_h_keeper = lv_image_create(p);
+        lv_obj_remove_flag(s_h_keeper, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_h_keeper, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_h_keeper, pharos_keeper_image(PH_MOOD_CALM));
+        s_h_keeper_mood = PH_MOOD_CALM;
+        lv_obj_align(s_h_keeper, LV_ALIGN_CENTER, 0, PH_KEEPER_Y);
+        float_start(s_h_keeper);
+
         s_h_clock  = mk_label(p, PS_TYPE_LABEL, C_DIMMER, -46, 200, "");
-        s_h_word   = mk_label(p, PS_TYPE_HERO,  C_TEXT,   0, -40, "");
-        s_h_sub    = mk_label(p, PS_TYPE_BODY,  C_DIM,    0,   2, "");
+        s_h_word   = mk_label(p, PS_TYPE_HERO,  C_TEXT,   0, PH_HOME_WORD_Y, "");
+        s_h_sub    = mk_label(p, PS_TYPE_LABEL, C_DIM,    0, PH_HOME_SAY2_Y, "");
         /* NO LENS NAME ON THIS SCREEN.
          *
          * It sat beside the clock and overlapped it. More to the point it
@@ -1340,7 +1485,8 @@ bool pharos_hud_create(void)
             lv_obj_set_style_text_line_space(s_h_tally_n[i], 6, 0);
             show(s_h_tally_n[i], false);
         }
-        s_h_plain = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, 172, "");
+        s_h_plain = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0, PH_HOME_SAY1_Y, "");
+        s_h_count = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_HOME_COUNT_Y, "");
     }
 
     /* ---- BROWSE ----
@@ -1356,14 +1502,28 @@ bool pharos_hud_create(void)
          * black around a little text; this gives each of the twenty-one an
          * identity you register before reading the name, and costs one arc. */
         s_b_rim      = mk_arc(p, PS_RING_R * 2 + 12, 3, C_ACCENT, 100, 135, 270);
+        /* A PICTURE, A NAME, WHAT IT DOES, START.
+         *
+         * The card was a coloured pill reading "watch", a name nobody knew,
+         * and two lines. It leads with a picture now - the keeper holding
+         * the kit of this detector's family - so the drawer reads at a
+         * glance: the antenna ones listen to Wi-Fi, the headphones to
+         * Bluetooth, the ear trumpet to sound. Two fixed lines rather than a
+         * wrapping block: lesson 3. */
+        s_b_pic = lv_image_create(p);
+        lv_obj_remove_flag(s_b_pic, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_b_pic, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_b_pic, pharos_keeper_family(PH_DOM_SYSTEM));
+        lv_image_set_scale(s_b_pic, 160); /* 256 = 1:1 */
+        lv_obj_align(s_b_pic, LV_ALIGN_CENTER, 0, PH_DRAWER_PIC_Y);
         s_b_kind     = mk_surface(p, 132, 32, 0, -150, C_TRACK, LV_OPA_COVER, 16);
-        s_b_kind_txt = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, -150, "");
-        s_b_name     = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, -88, "");
-        /* Two fixed lines rather than a wrapping block: lesson 3. The caller
-         * splits; the height never changes; nothing re-lays-out. */
-        s_b_l1 = mk_label(p, PS_TYPE_BODY, C_DIM, 0, -22, "");
-        s_b_l2 = mk_label(p, PS_TYPE_BODY, C_DIM, 0,  10, "");
-        s_b_pos      = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, 64, "");
+        show(s_b_kind, false);
+        s_b_kind_txt = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_DRAWER_POS_Y, "");
+        show(s_b_kind_txt, false);
+        s_b_name     = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_DRAWER_NAME_Y, "");
+        s_b_l1 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_DRAWER_L1_Y, "");
+        s_b_l2 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_DRAWER_L2_Y, "");
+        s_b_pos      = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_DRAWER_POS_Y, "");
         s_b_go       = mk_surface(p, 190, 56, 0, 130, C_ACCENT, LV_OPA_COVER, 28);
         s_b_go_txt   = mk_label(p, PS_TYPE_BODY, PS_VOID, 0, 130, "START");
     }
@@ -1455,6 +1615,11 @@ bool pharos_hud_create(void)
 
         s_l_why    = mk_label(p, PS_TYPE_LABEL, C_TEXT,   0, PH_Y_WHY, "");
         s_l_action = mk_label(p, PS_TYPE_LABEL, C_ACCENT, 0, PH_Y_ACTION, "");
+        s_l_purpose = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_LIVE_PURPOSE_Y, "");
+        for (unsigned i = 0; i < LIVE_SAY_N; i++) {
+            s_l_say[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0,
+                                  PH_LIVE_SAY_Y + (int)i * PH_LIVE_SAY_STEP, "");
+        }
         /* HALO gives the action ONE line and a size that steps down, rather
          * than two fixed rows at two different widths. The two-row split
          * budgeted both rows at the first row's capacity, so a second line of
@@ -1491,10 +1656,32 @@ bool pharos_hud_create(void)
         s_a_hint = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, 150, "");
     }
 
+    /* ---- CARD ---- */
+    {
+        lv_obj_t *p = s_page[PAGE_CARD];
+        s_c_keeper = lv_image_create(p);
+        lv_obj_remove_flag(s_c_keeper, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_c_keeper, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_c_keeper, pharos_keeper_image(PH_MOOD_ALARM));
+        s_c_mood = PH_MOOD_ALARM;
+        lv_obj_align(s_c_keeper, LV_ALIGN_CENTER, 0, PH_CARD_KEEPER_Y);
+        float_start(s_c_keeper);
+        s_c_kicker = mk_label(p, PS_TYPE_LABEL, PS_BAD, 0, PH_CARD_KICKER_Y, "");
+        s_c_title  = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_CARD_TITLE_Y, "");
+        s_c_when   = mk_label(p, PS_TYPE_MICRO, C_DIM,  0, PH_CARD_WHEN_Y, "");
+        for (unsigned i = 0; i < CARD_LINES; i++) {
+            s_c_line[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0,
+                                   PH_CARD_TEXT_Y + (int)i * CARD_STEP, "");
+        }
+        s_c_hint = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_CARD_HINT_Y, "");
+    }
+
     /* ---- DETAIL ---- */
     {
         lv_obj_t *p = s_page[PAGE_DETAIL];
-        s_d_title = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, -196, "");
+        /* The page's name, in the house gold: it is the one thing that says
+         * where you are, and dim grey on the rim read as a footnote. */
+        s_d_title = mk_label(p, PS_TYPE_LABEL, C_ACCENT, 0, -196, "");
         /* Pulled in from +/-110. At dy=-166 the chord is narrow and two
          * headers have to share it; the outer corner of each was landing
          * outside the safe radius, which the render bounds check caught. */
@@ -1631,6 +1818,14 @@ bool pharos_hud_create(void)
             show(s_g_pip[i], false);
         }
 
+        s_g_keeper = lv_image_create(p);
+        lv_obj_remove_flag(s_g_keeper, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_g_keeper, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_g_keeper, pharos_keeper_image(PH_MOOD_HAPPY));
+        s_g_mood = PH_MOOD_HAPPY;
+        lv_obj_align(s_g_keeper, LV_ALIGN_CENTER, 0, PH_GUIDE_KEEPER_Y);
+        float_start(s_g_keeper);
+        show(s_g_keeper, false);
         s_g_title = mk_label(p, PS_TYPE_TITLE, C_TEXT,   0, PS_Y_GUIDE_TITLE, "");
         s_g_l1    = mk_label(p, PS_TYPE_BODY,  C_DIM,    0, PS_Y_GUIDE_L1, "");
         s_g_l2    = mk_label(p, PS_TYPE_BODY,  C_DIM,    0, PS_Y_GUIDE_L2, "");
@@ -1762,6 +1957,11 @@ void pharos_hud_rebuild(void)
     s_built = false;
     s_aura_rgb = 0xFFFFFFFFu;
     s_zones_detail = -1;
+    s_pg_at = -2;
+    s_c_mood = PH_MOOD_N;
+    s_g_mood = PH_MOOD_N;
+    s_b_dom = -1;
+    s_s_step = 99;
     /* EVERY DIRTY-CHECK CACHE, NOT SOME OF THEM.
      *
      * A rebuild destroys the widgets and makes new ones, so any cache that
@@ -1827,6 +2027,38 @@ void pharos_hud_splash(const char *version, bool fence_clean)
         lv_anim_start(&a);
     }
     set_arc_rgb(s_s_ring, fence_clean ? PS_GOOD : PS_BAD);
+
+    /* THE INTRO. The keeper is asleep with its lamp out; it wakes, the lamp
+     * lights, it smiles, it sparkles - while the ring sweeps closed and the
+     * name, then the version and the fence, fade in under it. A second and a
+     * half, run once, which is how long the splash is up anyway. */
+    s_s_step = 99;
+    lv_anim_delete(s_s_keeper, splash_step_cb);
+    {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_s_keeper);
+        lv_anim_set_exec_cb(&a, splash_step_cb);
+        lv_anim_set_values(&a, 0, 3);
+        lv_anim_set_duration(&a, 1300);
+        lv_anim_start(&a);
+    }
+    {
+        lv_obj_t *const o[] = { s_s_name, s_s_ver, s_s_fence };
+        for (unsigned i = 0; i < 3; i++) {
+            lv_anim_delete(o[i], opa_anim_cb);
+            lv_obj_set_style_opa(o[i], LV_OPA_TRANSP, 0);
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, o[i]);
+            lv_anim_set_exec_cb(&a, opa_anim_cb);
+            lv_anim_set_values(&a, 0, 255);
+            lv_anim_set_delay(&a, 450 + i * 250);
+            lv_anim_set_duration(&a, 400);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_anim_start(&a);
+        }
+    }
     set_text(s_s_ver, version ? version : "");
     set_text(s_s_fence, fence_clean ? "RECEIVE ONLY - FENCE CLEAN"
                                     : "FENCE NOT PROVEN");
@@ -2039,30 +2271,24 @@ void pharos_hud_home(const struct pharos_hud_home *h)
     }
 
     set_text(s_h_clock, h->clock);
-    set_line_fit(s_h_word, -40, PS_TYPE_HERO, PS_TYPE_BODY, h->headline);
-    set_fg(s_h_word, (h->worst_state == 0) ? C_TEXT : rgb);
-    set_line_fit(s_h_sub, 2, PS_TYPE_BODY, PS_TYPE_MICRO, h->sub);
-
-    /* THE TALLY: what is around you, without asking for it. */
-    for (unsigned i = 0; i < 6; i++) {
-        const bool have = (i < h->n_tally) && h->tally[i].label;
-        show(s_h_tally_n[i], have);
-        if (!have) {
-            continue;
-        }
-        char b[24];
-        snprintf(b, sizeof(b), "%u\n%s", (unsigned)h->tally[i].count,
-                 h->tally[i].label);
-        set_text(s_h_tally_n[i], b);
-        /* A zero is not bad news and must not be drawn as an absence - it is
-         * the device saying it looked. Dimmed, not hidden. */
-        set_fg(s_h_tally_n[i], h->tally[i].count ? C_TEXT : C_DIMMER);
+    if (s_h_keeper && h->mood < PH_MOOD_N && h->mood != s_h_keeper_mood) {
+        s_h_keeper_mood = h->mood;
+        lv_image_set_src(s_h_keeper, pharos_keeper_image(h->mood));
     }
 
-    /* The sentence psv_line() has been writing all along, finally on the
-     * front page instead of four presses inside the Survey lens. */
-    set_line_fit(s_h_plain, 172, PS_TYPE_LABEL, PS_TYPE_MICRO,
+    set_line_fit(s_h_word, PH_HOME_WORD_Y, PS_TYPE_HERO, PS_TYPE_BODY, h->headline);
+    set_fg(s_h_word, (h->worst_state == 0) ? C_TEXT : rgb);
+    /* WHAT THE KEEPER SAYS: what is going on, then what to do about it. */
+    set_line_fit(s_h_plain, PH_HOME_SAY1_Y, PS_TYPE_LABEL, PS_TYPE_MICRO,
                  h->plain ? h->plain : "");
+    set_line_fit(s_h_sub, PH_HOME_SAY2_Y, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                 h->sub ? h->sub : "");
+    set_fg(s_h_sub, (h->worst_state == 0) ? C_DIM : rgb);
+    for (unsigned i = 0; i < 6; i++) {
+        show(s_h_tally_n[i], false);
+    }
+    set_line_fit(s_h_count, PH_HOME_COUNT_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                 h->counts ? h->counts : "");
 
 }
 
@@ -2087,6 +2313,13 @@ int pharos_hud_home_hit(int16_t x, int16_t y)
 }
 
 /* ---- BROWSE ----------------------------------------------------------- */
+
+void pharos_hud_browse_family(int dom)
+{
+    if (!s_built || dom == s_b_dom) return;
+    s_b_dom = dom;
+    lv_image_set_src(s_b_pic, pharos_keeper_family((ph_domain_t)dom));
+}
 
 /* Split a summary onto two fixed lines at a word boundary. Fixed lines rather
  * than wrapping is lesson 3; splitting on a space rather than mid-word is
@@ -2160,22 +2393,19 @@ void pharos_hud_browse(const char *name, const char *summary, const char *team,
     page_show(PAGE_BROWSE);
     toast_tick();
 
-    set_text_fit_r(s_b_name, PS_TYPE_TITLE, -88, PS_INNER_R, name);
+    set_text_fit_r(s_b_name, PS_TYPE_TITLE, PH_DRAWER_NAME_Y, PS_INNER_R, name);
     set_fg(s_b_name, C_TEXT);
 
-    set_text(s_b_kind_txt, team ? team : "");
-    set_bg(s_b_kind, ps_tint(rgb ? rgb : C_ACCENT, 34));
-    set_fg(s_b_kind_txt, rgb ? rgb : C_ACCENT);
-
     char l1[40], l2[40];
-    unsigned cap = ps_capacity(PS_TYPE_BODY, -22, PS_INNER_R);
+    unsigned cap = ps_capacity(PS_TYPE_LABEL, PH_DRAWER_L2_Y + 8, PS_INNER_R);
     if (cap > 39u) cap = 39u;
     split_two(summary, cap, cap, l1, sizeof l1, l2, sizeof l2);
     set_text(s_b_l1, l1);
     set_text(s_b_l2, l2);
 
-    char pos[24];
-    snprintf(pos, sizeof pos, "%u of %u", index + 1u, total);
+    char pos[40];
+    snprintf(pos, sizeof pos, "%s - %u of %u", team ? team : "",
+             index + 1u, total);
     set_text(s_b_pos, pos);
 
     set_bg(s_b_go, rgb ? rgb : C_ACCENT);
@@ -2184,6 +2414,11 @@ void pharos_hud_browse(const char *name, const char *summary, const char *team,
 }
 
 /* ---- LIVE ------------------------------------------------------------- */
+
+void pharos_hud_live_purpose(const char *purpose)
+{
+    s_l_purpose_txt = purpose;
+}
 
 void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
                      uint32_t rgb_override)
@@ -2335,10 +2570,43 @@ void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
     }
 
     /* ACTION: the one specific finding, then what to do about it. */
-    set_line_fit(s_l_why, PH_Y_WHY, PS_TYPE_LABEL, PS_TYPE_MICRO, d->why);
-    set_line_fit(s_l_action, PH_Y_ACTION, PS_TYPE_LABEL, PS_TYPE_MICRO,
-                 d->advice);
-    set_fg(s_l_action, ps_tint(rgb, 78));
+    /* WHAT IT FOUND, THEN WHAT TO DO, IN FULL. The specific finding (if
+     * any) on the first row, the advice wrapped into the rest, each row cut
+     * to what the circle holds at its own depth. The old two single lines
+     * are kept empty so nothing else on the face moves. */
+    set_text(s_l_why, "");
+    set_text(s_l_action, "");
+    set_line_fit(s_l_purpose, PH_LIVE_PURPOSE_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                 s_l_purpose_txt ? s_l_purpose_txt : "");
+    {
+        unsigned row = 0;
+        if (d->why[0]) {
+            set_line_fit(s_l_say[0], PH_LIVE_SAY_Y, PS_TYPE_LABEL,
+                         PS_TYPE_MICRO, d->why);
+            set_fg(s_l_say[0], C_TEXT);
+            row = 1;
+        }
+        unsigned cap = 99;
+        for (unsigned i = row; i < LIVE_SAY_N; i++) {
+            const int16_t dy = (int16_t)(PH_LIVE_SAY_Y + (int)i * PH_LIVE_SAY_STEP);
+            const int16_t hw = ph_band_halfwidth(dy, PS_TYPE_PX[PS_TYPE_LABEL]);
+            const unsigned c = (unsigned)(2 * hw) / PS_EM_W(PS_TYPE_PX[PS_TYPE_LABEL]);
+            if (c < cap) cap = c;
+        }
+        if (cap > 30u) cap = 30u;
+        if (cap < 8u) cap = 8u;
+        char lines[LIVE_SAY_N][34];
+        const unsigned want = LIVE_SAY_N - row;
+        const unsigned n = ps_wrap(d->advice, cap, &lines[0][0], want,
+                                   (unsigned)sizeof lines[0]);
+        for (unsigned i = row; i < LIVE_SAY_N; i++) {
+            const unsigned k = i - row;
+            const int16_t dy = (int16_t)(PH_LIVE_SAY_Y + (int)i * PH_LIVE_SAY_STEP);
+            set_line_fit(s_l_say[i], dy, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                         (k < n) ? lines[k] : "");
+            set_fg(s_l_say[i], ps_tint(rgb, 85));
+        }
+    }
 
 
 }
@@ -2380,6 +2648,51 @@ void pharos_hud_advice_page(const char *lens, const char *advice)
     }
     set_text(s_a_hint, n ? "tap the strip for the numbers"
                          : "nothing to add yet");
+}
+
+/* ---- CARD ------------------------------------------------------------- */
+
+void pharos_hud_card(const struct pharos_hud_card *c)
+{
+    if (!s_built || !c) return;
+    page_show(PAGE_CARD);
+    toast_tick();
+    aura_set(c->rgb);
+
+    const ph_mood_t m = (c->mood < PH_MOOD_N) ? (ph_mood_t)c->mood : PH_MOOD_CALM;
+    if (m != s_c_mood) {
+        s_c_mood = m;
+        lv_image_set_src(s_c_keeper, pharos_keeper_image(m));
+    }
+    set_line_fit(s_c_kicker, PH_CARD_KICKER_Y, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                 c->kicker ? c->kicker : "");
+    set_fg(s_c_kicker, c->rgb);
+    set_line_fit(s_c_title, PH_CARD_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
+                 c->title ? c->title : "");
+    set_line_fit(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                 c->when ? c->when : "");
+
+    char lines[CARD_LINES][CARD_CAP + 4];
+    const unsigned n = ps_wrap(c->explain ? c->explain : "", CARD_CAP,
+                               &lines[0][0], CARD_LINES,
+                               (unsigned)sizeof lines[0]);
+    for (unsigned i = 0; i < CARD_LINES; i++) {
+        set_text(s_c_line[i], (i < n) ? lines[i] : "");
+    }
+    set_line_fit(s_c_hint, PH_CARD_HINT_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                 c->hint ? c->hint : "");
+}
+
+void pharos_hud_pager(int at)
+{
+    if (!s_built || at == s_pg_at) return;
+    s_pg_at = at;
+    const bool on = (at >= 0 && at < PAGER_N);
+    for (unsigned i = 0; i < PAGER_N; i++) {
+        show(s_pg[i], on && (int)i != at);
+    }
+    const int dx = on ? (at - (PAGER_N / 2)) * PAGER_DX : 0;
+    lv_obj_align(s_tell, LV_ALIGN_CENTER, dx, PS_Y_TELL);
 }
 
 /* ---- DETAIL ----------------------------------------------------------- */
@@ -2612,6 +2925,16 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
     toast_tick();
 
     set_text_fit(s_g_title, PS_TYPE_TITLE, PS_Y_GUIDE_TITLE, g->title);
+    /* The keeper narrates the steps with no demonstration of their own. */
+    {
+        const bool k = (g->anim == PHAROS_GUIDE_ANIM_NONE);
+        show(s_g_keeper, k);
+        const ph_mood_t m = (g->mood < PH_MOOD_N) ? (ph_mood_t)g->mood : PH_MOOD_CALM;
+        if (k && m != s_g_mood) {
+            s_g_mood = m;
+            lv_image_set_src(s_g_keeper, pharos_keeper_image(m));
+        }
+    }
     set_text_fit(s_g_l1, PS_TYPE_BODY, PS_Y_GUIDE_L1, g->line1);
     set_text_fit(s_g_l2, PS_TYPE_BODY, PS_Y_GUIDE_L2, g->line2);
     set_text_fit(s_g_hint, PS_TYPE_LABEL, PS_Y_GUIDE_HINT, g->hint);
@@ -2772,5 +3095,9 @@ void pharos_hud_battery(uint8_t p, bool c, bool q, bool a)
 void pharos_hud_battery_mode(pharos_batt_mode_t m) { (void)m; }
 void pharos_hud_advice_page(const char *l, const char *a) { (void)l; (void)a; }
 void pharos_hud_guide(const struct pharos_hud_guide *g) { (void)g; }
+void pharos_hud_card(const struct pharos_hud_card *c) { (void)c; }
+void pharos_hud_pager(int at) { (void)at; }
+void pharos_hud_browse_family(int dom) { (void)dom; }
+void pharos_hud_live_purpose(const char *p) { (void)p; }
 
 #endif /* ESP_PLATFORM */

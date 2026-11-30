@@ -4,6 +4,7 @@ idf_component_register(
         "pharos_hud.c"
         "pharos_round.c"
         "pharos_halo.c"
+        "pharos_keeper_img.c"
         "pharos_style.c"
         "pharos_theme.c"
         "pharos_ui.c"

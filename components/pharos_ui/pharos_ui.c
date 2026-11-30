@@ -158,7 +158,11 @@ void pharos_ui_aegis_ack(void)
  * So the callback records an intent and returns. The UI task, which owns the
  * lens lifecycle already, performs it on the next tick. */
 typedef enum { VIEW_HOME = 0, VIEW_BROWSE, VIEW_LIVE, VIEW_ADVICE, VIEW_DETAIL,
-               VIEW_OPENED, VIEW_GUIDE } view_t;
+               VIEW_OPENED, VIEW_GUIDE,
+               VIEW_STORY,  /* WHAT I FOUND: every sighting, newest first   */
+               VIEW_ITEM,   /* one of them, explained on the card          */
+               VIEW_ALERT,  /* a new attack or tracker, pushed to the front */
+} view_t;
 
 static const pharos_lens_t *s_order[PHAROS_MAX_LENSES];
 static unsigned s_order_n;
@@ -202,6 +206,42 @@ static bool s_tower_on;
 static const char *s_tower_pending; /* lens the rotation wants next */
 static unsigned s_home_sel;         /* which dot the side zones point at */
 static int s_home_tap = -1;         /* a dot touched on the glass, or -1 */
+
+/* ---- THE FIVE PLACES, IN A ROW ---------------------------------------
+ *
+ * The device used to be a tree: home, a menu of five with a START button
+ * (two of them, on one card), a lens face, a strip, an advice page, a page of
+ * numbers - and the way back was a press-and-hold nothing on the glass
+ * mentioned. Somebody holding it had to remember where they were.
+ *
+ * It is a row now, like the home screens of a phone. THE ROOM, WATCH,
+ * FOLLOW, FIND and the drawer of every detector sit side by side; a swipe or
+ * a tap on either edge moves one place along and the lens for that place
+ * starts on arrival. The dots at the bottom say which place this is. Holding
+ * anywhere still comes home. Nothing was removed - the same five choices
+ * k_modes[] has always listed, without the menu in front of them.
+ *
+ * s_stop is where in that row the glass is, or -1 when it is somewhere else
+ * (a detector opened from a ring dot, a page of rows, WHAT I FOUND). */
+static int s_stop;
+
+/* WHAT I FOUND, and the card. */
+static unsigned s_story_page;
+static int s_item = -1;               /* index into s_sight.it, or -1     */
+static view_t s_card_back = VIEW_HOME; /* where leaving the card returns  */
+
+/* THE ALERT.
+ *
+ * A detector that can name an evil twin and then waits for somebody to walk
+ * over to it is half a detector. When the sightings book gains an ATTACK or
+ * a TRACKER newer than the last one announced, the glass switches to the
+ * card - keeper alarmed, the thing named, what to do - and the speaker
+ * sounds. Only those two kinds: they are the ones that are about something
+ * being DONE, to the air or to the person holding this. A camera on a wall
+ * is worth a line on the front page, not an interruption. */
+static uint64_t s_alert_mark_us;      /* announced everything up to here  */
+static uint64_t s_alert_at_us;        /* when the card went up            */
+#define PHAROS_ALERT_SHOW_US (45ull * 1000000ull)
 /* Display position -> tower index. The ring carries only ARMED watches, so the
  * two are not the same once anything has been switched off. */
 static uint8_t s_home_map[PHAROS_HUD_HOME_MAX];
@@ -586,8 +626,22 @@ void pharos_ui_batt_mode_next(void)
     ESP_LOGI(TAG, "battery on screen: %u", (unsigned)s_batt_mode);
 }
 
+/* Which dot of the row the glass is on, or -1 when it is not on the row. */
+static int pager_at(void)
+{
+    switch (s_view) {
+    case VIEW_HOME:   return 0;
+    case VIEW_LIVE:   return (s_stop > 0) ? s_stop : -1;
+    case VIEW_BROWSE: return s_browse_tools ? (int)UI_MODE_TOOLS : -1;
+    default:          return -1;
+    }
+}
+
 static void batt_apply(void)
 {
+    /* Every paint passes through here under the lock, so the row's dots are
+     * kept true here too, whatever page is being drawn. */
+    pharos_hud_pager(pager_at());
     if (s_batt_ok) {
         pharos_hud_battery(s_batt.soc_pct, s_batt.charging, s_batt.present,
                            s_batt.soc_approx);
@@ -1016,6 +1070,30 @@ static void paint_home(void)
         }
     }
 
+    /* THE KEEPER'S FACE, DERIVED FROM THE VERDICT JUST SETTLED ABOVE.
+     *
+     * Last, after every override, so it reads the same worst_state the
+     * headline, aura and beam are drawn from - not an earlier draft of it. The
+     * face cannot be calmer than the word under it; see ph_mood_of(). */
+    {
+        const bool watching = !(!s_tower_on && s_tower.n);
+        const uint32_t up_ms = (uint32_t)(now / 1000ull);
+        /* RELIEF. When the verdict drops from a real finding back to quiet,
+         * the keeper celebrates for a few seconds - the device noticing the
+         * all-clear is worth a face of its own. */
+        static uint8_t s_last_verdict;
+        static uint32_t s_relief_until;
+        if (h.worst_state == 0u && s_last_verdict >= 2u) {
+            s_relief_until = up_ms + PH_MOOD_RELIEF_MS;
+        }
+        s_last_verdict = h.worst_state;
+        ph_mood_t base = ph_mood_of(watching, s_fence_ok, h.worst_state, up_ms);
+        if (base == PH_MOOD_CALM && up_ms < s_relief_until) {
+            base = PH_MOOD_CHEER_A;
+        }
+        h.mood = (uint8_t)ph_mood_frame(base, up_ms);
+    }
+
     static char plain[64];
     if (!psg_headline(&s_sight, filter, now, plain, sizeof(plain))) {
         psv_report_t sv;
@@ -1025,6 +1103,53 @@ static void paint_home(void)
         }
     }
     h.plain = plain;
+
+    /* THE KEEPER'S SECOND LINE: WHAT TO DO.
+     *
+     * The front page named the thing and stopped, which leaves somebody
+     * holding a device that has just said "an evil twin" with no idea
+     * whether to run. The device's own state still comes first - a fence it
+     * cannot vouch for, or a ring that is paused - then the room. */
+    {
+        const psg_item_t *worst = psg_worst(&s_sight, filter);
+        static char say2[40];
+        if (!s_fence_ok) {
+            snprintf(say2, sizeof(say2), "receive-only not proven");
+        } else if (!s_tower_on && s_tower.n) {
+            snprintf(say2, sizeof(say2), "tap me to start watching");
+        } else if (worst) {
+            snprintf(say2, sizeof(say2), "%s", ph_todo_for(worst->cat));
+        } else if (sum.latched_index >= 0) {
+            snprintf(say2, sizeof(say2), "%s", sub);
+        } else if (s_sight.n) {
+            snprintf(say2, sizeof(say2), "tap me for what I found");
+        } else {
+            snprintf(say2, sizeof(say2), "nothing to worry about");
+        }
+        h.sub = say2;
+
+        /* One quiet line of what was found - only what was found. */
+        static char counts[64];
+        counts[0] = '\0';
+        static const pcat_cat_t k_order[6] = {
+            PCAT_ATTACK, PCAT_TRACKER, PCAT_CAMERA,
+            PCAT_DRONE, PCAT_TOOL, PCAT_LEAK,
+        };
+        unsigned shown = 0;
+        for (unsigned i = 0; i < 6 && shown < 3u; i++) {
+            const unsigned c = psg_count(&s_sight, k_order[i], filter);
+            if (!c) {
+                continue;
+            }
+            char one[20];
+            ph_cat_count(k_order[i], c, one, sizeof(one));
+            const size_t at = strlen(counts);
+            snprintf(counts + at, sizeof(counts) - at, "%s%s",
+                     shown ? ", " : "", one);
+            shown++;
+        }
+        h.counts = counts;
+    }
 
     pharos_hud_home(&h);
     pharos_bsp_display_unlock();
@@ -1037,6 +1162,7 @@ static void paint_browse(void)
         return;
     }
     pharos_hud_create();
+    pharos_hud_pager(pager_at());
     if (!s_browse_tools) {
         /* The five choices. Drawn through the same card the lens list uses,
          * so there is one browse page to maintain and one to learn. */
@@ -1051,6 +1177,7 @@ static void paint_browse(void)
         return;
     }
     const pharos_lens_t *l = s_order[s_cursor % s_order_n];
+    pharos_hud_browse_family((int)ph_domain_of(l ? l->id : NULL));
     pharos_hud_browse(l ? l->name : "", l ? l->summary : "", lens_team(l),
                       s_cursor % s_order_n, s_order_n, lens_rgb(l));
     pharos_bsp_display_unlock();
@@ -1139,23 +1266,35 @@ static void home_apply(void)
      * this session - which is exactly what somebody reaching for the centre of
      * a summary screen is asking for. */
     if ((unsigned)want == PHAROS_HUD_HOME_CORE) {
-        if (lens_switch("sys.survey")) {
-            s_view = VIEW_LIVE;
-            ESP_LOGI(TAG, "watchtower: opened the survey");
-        }
+        /* The keeper is in the middle now, and touching it is asking it
+         * what it found. Same as the centre press in nav_apply. */
+        on_nav(PHAROS_NAV_SELECT);
         return;
     }
     if ((unsigned)want >= s_home_map_n) {
         return;
     }
     s_home_sel = (unsigned)want;
+    s_stop = -1;
     home_open(s_home_map[want]);
 }
+
+static unsigned story_order(uint8_t *idx, unsigned cap);
+static void open_card(int item, view_t back);
 
 static void row_apply(void)
 {
     const int want = s_row_pending;
     s_row_pending = -1;
+    if (want >= 0 && s_view == VIEW_STORY) {
+        uint8_t idx[PSG_MAX];
+        const unsigned n = story_order(idx, PSG_MAX);
+        const unsigned at = s_story_page * PHAROS_HUD_ROWS + (unsigned)want;
+        if (at < n) {
+            open_card(idx[at], VIEW_STORY);
+        }
+        return;
+    }
     if (want < 0 || (s_view != VIEW_DETAIL && s_view != VIEW_OPENED)) {
         return;
     }
@@ -1215,50 +1354,43 @@ static const struct pharos_hud_guide k_guide[] = {
      * narrow: the hint band holds about 27 characters and the second body
      * line about 27, so these are not arbitrary phrasings. tools/render
      * bounds-checks them, and caught ten escapes on the first draft. */
-    { 0, 9, "Pharos",
-      "It listens to the air",
-      "and never transmits.",
-      "tap the right side", PHAROS_GUIDE_ANIM_NONE },
+    /* Each line is at most 21 characters and each title at most 12: the
+     * band at PS_Y_GUIDE_L2 holds about 22 at BODY, and the first draft of
+     * this copy was cut off on the glass in four places. */
+    { 0, 7, "Hello",
+      "I'm your keeper.",
+      "I only ever listen.",
+      "tap the right side", PHAROS_GUIDE_ANIM_NONE, PH_MOOD_HAPPY },
 
-    { 1, 9, "Change tool",
-      "Tap the left or right edge",
-      "to move through the tools.",
-      "try it, this page waits", PHAROS_GUIDE_ANIM_SIDES },
+    { 1, 7, "Look around",
+      "Swipe or tap an edge",
+      "to change places.",
+      "try it, this page waits", PHAROS_GUIDE_ANIM_SIDES, PH_MOOD_CALM },
 
-    { 2, 9, "Start it",
-      "Tap the middle to run",
-      "the tool you are on.",
-      "right side to go on", PHAROS_GUIDE_ANIM_CENTRE },
+    { 2, 7, "Ask me",
+      "Tap me in the middle",
+      "to see what I found.",
+      "right side to go on", PHAROS_GUIDE_ANIM_CENTRE, PH_MOOD_CALM },
 
-    { 3, 9, "See the evidence",
-      "Tap the bottom strip for",
-      "the numbers behind it.",
-      "right side to go on", PHAROS_GUIDE_ANIM_BOTTOM },
+    { 3, 7, "Come home",
+      "Press and hold",
+      "to come back to me.",
+      "right side to go on", PHAROS_GUIDE_ANIM_HOLD, PH_MOOD_CALM },
 
-    { 4, 9, "Go back",
-      "Press and hold to stop",
-      "and step back out.",
-      "right side to go on", PHAROS_GUIDE_ANIM_HOLD },
+    { 4, 7, "Colours",
+      "My lamp and words",
+      "use these four.",
+      "right side to go on", PHAROS_GUIDE_ANIM_VERDICT, PH_MOOD_CALM },
 
-    { 5, 9, "The colour key",
-      "Every screen uses these four.",
-      "You may stop at the colour.",
-      "right side to go on", PHAROS_GUIDE_ANIM_VERDICT },
+    { 5, 7, "Attacks",
+      "If I see an attack,",
+      "I'll tell you at once.",
+      "right side to go on", PHAROS_GUIDE_ANIM_NONE, PH_MOOD_ALARM },
 
-    { 6, 9, "The home ring",
-      "One dot for each watch.",
-      "Count the ones not green.",
-      "right side to go on", PHAROS_GUIDE_ANIM_RING },
-
-    { 7, 9, "Why it thinks so",
-      "Lit chips name the evidence",
-      "a verdict was built from.",
-      "right side to go on", PHAROS_GUIDE_ANIM_CHIPS },
-
-    { 8, 9, "Ready",
-      "Nothing here transmits.",
-      "Tap the middle to begin.",
-      "tap the middle", PHAROS_GUIDE_ANIM_NONE },
+    { 6, 7, "Ready",
+      "Nothing here sends.",
+      "Tap me to begin.",
+      "tap the middle", PHAROS_GUIDE_ANIM_NONE, PH_MOOD_CALM },
 };
 #define GUIDE_STEPS ((unsigned)(sizeof(k_guide) / sizeof(k_guide[0])))
 
@@ -1274,7 +1406,14 @@ static void paint_guide(void)
     pharos_hud_create();
     theme_sync();
     batt_apply();
-    pharos_hud_guide(&k_guide[s_guide_step < GUIDE_STEPS ? s_guide_step : 0]);
+    {
+        /* A copy, so the narrating keeper can be animated without the table
+         * ceasing to be const. */
+        struct pharos_hud_guide g = k_guide[s_guide_step < GUIDE_STEPS ? s_guide_step : 0];
+        g.mood = (uint8_t)ph_mood_frame((ph_mood_t)g.mood,
+                                        (uint32_t)(esp_timer_get_time() / 1000));
+        pharos_hud_guide(&g);
+    }
     pharos_bsp_display_unlock();
 }
 
@@ -1343,6 +1482,136 @@ static bool guide_nav(pharos_nav_t what)
     }
 }
 
+/* Arrive at place `to` of the row, moving in direction `dir` (+1/-1). A
+ * place whose lens cannot start right now is stepped over rather than
+ * stranding the operator on a toast. */
+static void go_stop(int to, int dir)
+{
+    for (unsigned tries = 0; tries < UI_MODE_N; tries++) {
+        to = (int)(((unsigned)(to + (int)UI_MODE_N)) % UI_MODE_N);
+        if (to == 0) {
+            lens_halt();
+            s_tower_on = true;
+            s_browse_tools = false;
+            s_view = VIEW_HOME;
+            s_stop = 0;
+            return;
+        }
+        if ((unsigned)to == UI_MODE_TOOLS) {
+            s_browse_tools = true;
+            s_view = VIEW_BROWSE;
+            s_stop = to;
+            paint_browse();
+            return;
+        }
+        const pharos_lens_t *m = pharos_lens_find(k_modes[to].lens);
+        if (m && lens_launchable(m) && lens_switch(m->id)) {
+            s_tower_on = false;
+            s_tower_pending = NULL;
+            s_view = VIEW_LIVE;
+            s_stop = to;
+            s_mode_cursor = (unsigned)to;
+            ESP_LOGI(TAG, "place %s -> %s", k_modes[to].title, m->id);
+            return;
+        }
+        ESP_LOGW(TAG, "place %s unavailable, stepping over", k_modes[to].title);
+        to += dir;
+    }
+}
+
+/* Sightings, newest first: WHAT I FOUND's order. Returns how many. */
+static unsigned story_order(uint8_t *idx, unsigned cap)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < s_sight.n && n < cap; i++) {
+        if (!ph_alert_passes((ph_conf_t)s_sight.it[i].conf, PH_FILTER_DEFAULT)) {
+            continue;
+        }
+        idx[n++] = (uint8_t)i;
+    }
+    for (unsigned i = 1; i < n; i++) {
+        const uint8_t v = idx[i];
+        unsigned j = i;
+        while (j && s_sight.it[idx[j - 1]].last_us < s_sight.it[v].last_us) {
+            idx[j] = idx[j - 1];
+            j--;
+        }
+        idx[j] = v;
+    }
+    return n;
+}
+
+static void open_card(int item, view_t back)
+{
+    if (item < 0 || (unsigned)item >= s_sight.n) {
+        return;
+    }
+    s_item = item;
+    s_card_back = back;
+    s_view = VIEW_ITEM;
+}
+
+/* Leaving an alert or a card: back where the operator was. */
+static void close_card(void)
+{
+    const view_t back = s_card_back;
+    s_item = -1;
+    if (back == VIEW_STORY) {
+        s_view = VIEW_STORY;
+        return;
+    }
+    if (back == VIEW_LIVE && pharos_lens_active()) {
+        s_view = VIEW_LIVE;
+        return;
+    }
+    if (back == VIEW_BROWSE) {
+        s_view = VIEW_BROWSE;
+        paint_browse();
+        return;
+    }
+    s_view = VIEW_HOME;
+}
+
+static void alert_check(uint64_t now)
+{
+    if (s_view == VIEW_GUIDE) {
+        return;
+    }
+    int best = -1;
+    for (unsigned i = 0; i < s_sight.n; i++) {
+        const psg_item_t *it = &s_sight.it[i];
+        if (it->cat != PCAT_ATTACK && it->cat != PCAT_TRACKER) {
+            continue;
+        }
+        if (it->first_us <= s_alert_mark_us ||
+            !ph_alert_passes((ph_conf_t)it->conf, PH_FILTER_DEFAULT)) {
+            continue;
+        }
+        if (best < 0 || ph_cat_level(it->cat) > ph_cat_level(s_sight.it[best].cat) ||
+            it->first_us > s_sight.it[best].first_us) {
+            best = (int)i;
+        }
+    }
+    if (best >= 0) {
+        s_alert_mark_us = now;
+        s_alert_at_us = now;
+        if (s_view != VIEW_ALERT && s_view != VIEW_ITEM) {
+            s_card_back = s_view;
+        }
+        s_item = best;
+        s_view = VIEW_ALERT;
+        pharos_audio_alert(s_sight.it[best].cat == PCAT_ATTACK
+                               ? PHAROS_ALERT_ALARM : PHAROS_ALERT_SUSPECT);
+        ESP_LOGW(TAG, "alert: %s", s_sight.it[best].name);
+        return;
+    }
+    /* An alert nobody answered steps aside after a while - it is still on
+     * the front page and in WHAT I FOUND, so nothing is lost. */
+    if (s_view == VIEW_ALERT && now - s_alert_at_us > PHAROS_ALERT_SHOW_US) {
+        close_card();
+    }
+}
+
 static void nav_apply(void)
 {
     const int want = s_nav_pending;
@@ -1350,28 +1619,77 @@ static void nav_apply(void)
         return;
     }
     s_nav_pending = -1;
-    if (guide_nav((pharos_nav_t)want)) {
+    /* A swipe is a tap on that edge - except in the places that use the
+     * edges for themselves, where only the swipe moves along the row. */
+    bool swipe = false;
+    pharos_nav_t nav = (pharos_nav_t)want;
+    if (nav == PHAROS_NAV_SWIPE_NEXT) { nav = PHAROS_NAV_NEXT; swipe = true; }
+    if (nav == PHAROS_NAV_SWIPE_PREV) { nav = PHAROS_NAV_PREV; swipe = true; }
+    if (guide_nav(nav)) {
         return;
     }
     if (!s_order_n) {
         return;
     }
 
+    /* THE ALERT AND THE CARD. A press opens the whole story; a hold, or a
+     * swipe, puts the operator back where they were. */
+    if (s_view == VIEW_ALERT || s_view == VIEW_ITEM) {
+        if (nav == PHAROS_NAV_DETAIL || nav == PHAROS_NAV_SELECT) {
+            s_story_page = 0;
+            s_view = VIEW_STORY;
+            return;
+        }
+        close_card();
+        return;
+    }
+    /* WHAT I FOUND: the edges turn pages, a row opens its card, a hold goes
+     * home. */
+    if (s_view == VIEW_STORY) {
+        uint8_t idx[PSG_MAX];
+        const unsigned n = story_order(idx, PSG_MAX);
+        const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
+        switch (nav) {
+        case PHAROS_NAV_NEXT:
+            if (s_story_page + 1u < pages) s_story_page++;
+            return;
+        case PHAROS_NAV_PREV:
+            if (s_story_page) s_story_page--;
+            return;
+        case PHAROS_NAV_HOME:
+            go_stop(0, 1);
+            return;
+        case PHAROS_NAV_SELECT: {
+            /* The middle opens the top row of the page: a press that does
+             * nothing is the one thing this device has learned not to do. */
+            const unsigned at = s_story_page * PHAROS_HUD_ROWS;
+            if (at < n) {
+                open_card(idx[at], VIEW_STORY);
+            }
+            return;
+        }
+        default:
+            return;
+        }
+    }
+
     /* THE RING IS NOT A LIST. Left and right step the ring's own selection,
      * the centre opens whatever is selected, and the bottom strip is what
      * takes somebody out to the old one-lens-at-a-time browser. */
+    /* ALONG THE ROW. From home, from a place's live face, and - by swipe
+     * only - from the drawer, whose edges step its own list. */
+    if ((nav == PHAROS_NAV_NEXT || nav == PHAROS_NAV_PREV) &&
+        (s_view == VIEW_HOME ||
+         (s_view == VIEW_LIVE && s_stop != -2) ||
+         (s_view == VIEW_BROWSE && s_browse_tools && swipe))) {
+        const int dir = (nav == PHAROS_NAV_NEXT) ? 1 : -1;
+        /* A watch opened from a ring dot sits beside home in the row. */
+        go_stop((s_stop < 0 ? 0 : s_stop) + dir, dir);
+        return;
+    }
+
     if (s_view == VIEW_HOME) {
-        switch ((pharos_nav_t)want) {
-        case PHAROS_NAV_NEXT:
-            if (s_home_map_n) {
-                s_home_sel = (s_home_sel + 1u) % s_home_map_n;
-            }
-            return;
-        case PHAROS_NAV_PREV:
-            if (s_home_map_n) {
-                s_home_sel = (s_home_sel + s_home_map_n - 1u) % s_home_map_n;
-            }
-            return;
+        switch (nav) {
         case PHAROS_NAV_SELECT: {
             /* A press in the middle of the ring, with something remembered,
              * means "I have seen it". Only a person can clear a latched
@@ -1387,18 +1705,20 @@ static void nav_apply(void)
                 }
                 return;
             }
-            if (s_home_sel < s_home_map_n) {
-                home_open(s_home_map[s_home_sel]);
+            /* A paused ring: the middle starts it again, which is what the
+             * keeper's own line says to do. */
+            if (!s_tower_on) {
+                s_tower_on = true;
+                return;
             }
+            /* Otherwise the middle - the keeper - is "tell me everything". */
+            s_story_page = 0;
+            s_view = VIEW_STORY;
             return;
         }
         case PHAROS_NAV_DETAIL:
-            /* Always arrive at the five choices, never where the drawer was
-             * left open from last time. A menu that remembers a sub-level is
-             * a menu that sometimes opens somewhere you did not choose. */
-            s_browse_tools = false;
-            s_view = VIEW_BROWSE;
-            paint_browse();
+            s_story_page = 0;
+            s_view = VIEW_STORY;
             return;
         case PHAROS_NAV_HOME:
         default:
@@ -1426,7 +1746,7 @@ static void nav_apply(void)
         }
     }
 
-    switch ((pharos_nav_t)want) {
+    switch (nav) {
     case PHAROS_NAV_DETAIL: {
         /* Only meaningful while something is running and has rows to show. */
         const pharos_lens_t *live = pharos_lens_active();
@@ -1609,6 +1929,7 @@ static void nav_apply(void)
         }
         if (lens_switch(l->id)) {
             s_view = VIEW_LIVE;
+            s_stop = -2; /* from the drawer: its edges step the drawer */
             ESP_LOGI(TAG, "started %s", l->id);
         } else {
             ESP_LOGW(TAG, "could not start %s", l->id);
@@ -1636,17 +1957,16 @@ static void nav_apply(void)
          * thing meant to come back to the five choices, not to be thrown out
          * to the ring - and being thrown out is how a list you went into
          * deliberately starts feeling like somewhere you got lost. */
-        if (s_view == VIEW_BROWSE && s_browse_tools) {
-            s_browse_tools = false;
-            paint_browse();
-            return;
-        }
+        /* The drawer is one of the five places now, so a hold out of it
+         * goes home like a hold out of any other. */
+        s_browse_tools = false;
         /* Out of a lens goes back to the RING, not to the one-at-a-time
          * browser: the ring is where somebody can see everything, so it is
          * where "back" should land. The rotation picks up again by itself. */
         lens_halt();
         s_tower_on = true;
         s_view = VIEW_HOME;
+        s_stop = 0;
         ESP_LOGI(TAG, "stopped; back to the watchtower");
         return;
     }
@@ -2467,8 +2787,144 @@ static void tower_rotate(void)
     s_tower_pending = s_tower.w[who].id;
 }
 
+/* "now", "12s ago", "5m ago", "2h ago" */
+static void age_str(uint64_t now, uint64_t then, char *b, size_t cap)
+{
+    const uint64_t s_ago = (now > then) ? (now - then) / 1000000ull : 0;
+    if (s_ago < 5u) {
+        snprintf(b, cap, "now");
+    } else if (s_ago < 60u) {
+        snprintf(b, cap, "%us ago", (unsigned)s_ago);
+    } else if (s_ago < 3600u) {
+        snprintf(b, cap, "%um ago", (unsigned)(s_ago / 60u));
+    } else {
+        snprintf(b, cap, "%uh ago", (unsigned)(s_ago / 3600u));
+    }
+}
+
+static void paint_story(void)
+{
+    if (!pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        s_paint_misses++;
+        return;
+    }
+    s_paints++;
+    pharos_hud_create();
+    theme_sync();
+    batt_apply();
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    uint8_t idx[PSG_MAX];
+    const unsigned n = story_order(idx, PSG_MAX);
+    const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
+    if (s_story_page >= pages) {
+        s_story_page = pages - 1u;
+    }
+    struct pharos_lens_row rows[PHAROS_HUD_ROWS];
+    unsigned k = 0;
+    for (; k < PHAROS_HUD_ROWS; k++) {
+        const unsigned at = s_story_page * PHAROS_HUD_ROWS + k;
+        if (at >= n) {
+            break;
+        }
+        const psg_item_t *it = &s_sight.it[idx[at]];
+        memset(&rows[k], 0, sizeof(rows[k]));
+        snprintf(rows[k].left, sizeof(rows[k].left), "%s", it->name);
+        age_str(now, it->last_us, rows[k].right, sizeof(rows[k].right));
+        const uint8_t lv = ph_cat_level(it->cat);
+        rows[k].tone = (lv >= 3u) ? PHAROS_TONE_BAD
+                     : (lv >= 1u) ? PHAROS_TONE_WARN : PHAROS_TONE_NEUTRAL;
+        rows[k].tappable = true;
+    }
+    pharos_hud_detail("WHAT I FOUND", n ? "WHAT" : "nothing yet",
+                      n ? "LAST SEEN" : "", rows, k, s_story_page, pages, -1,
+                      true);
+    pharos_hud_pager(-1);
+    pharos_bsp_display_unlock();
+}
+
+static void paint_card(void)
+{
+    if (s_item < 0 || (unsigned)s_item >= s_sight.n) {
+        close_card();
+        return;
+    }
+    if (!pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        s_paint_misses++;
+        return;
+    }
+    s_paints++;
+    pharos_hud_create();
+    theme_sync();
+    batt_apply();
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    const psg_item_t *it = &s_sight.it[s_item];
+    const uint8_t lv = ph_cat_level(it->cat);
+    static const uint32_t k_rgb[4] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
+
+    static char kicker[32], when[64], a1[16], a2[16];
+    snprintf(kicker, sizeof(kicker), "%s%s",
+             (s_view == VIEW_ALERT) ? "NEW " : "", ph_cat_kicker(it->cat));
+    age_str(now, it->first_us, a1, sizeof(a1));
+    age_str(now, it->last_us, a2, sizeof(a2));
+    /* When it started, when it was last heard, and how sure - the three
+     * facts somebody deciding whether to act actually needs. */
+    if (it->last_us - it->first_us < 5000000ull) {
+        snprintf(when, sizeof(when), "seen %s - %s certainty", a1,
+                 ph_conf_name((ph_conf_t)it->conf));
+    } else {
+        snprintf(when, sizeof(when), "first %s, last %s - %s",
+                 a1, a2, ph_conf_name((ph_conf_t)it->conf));
+    }
+
+    struct pharos_hud_card c = {
+        .kicker = kicker,
+        .rgb = k_rgb[lv & 3u],
+        .title = it->name,
+        .when = when,
+        .explain = ph_explain_for(it->cat),
+        .hint = (s_view == VIEW_ALERT) ? "tap: everything I found"
+                                       : "hold to go back",
+        .mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, lv, UINT32_MAX),
+                                       (uint32_t)(now / 1000ull)),
+    };
+    pharos_hud_card(&c);
+    pharos_hud_pager(-1);
+    pharos_bsp_display_unlock();
+}
+
+/* ON THE ROW, A PLACE IS CALLED BY ITS PLACE NAME.
+ *
+ * Swiping to FOLLOW and arriving at a face titled VIGIL made the row feel
+ * like a door into the old maze. The face keeps the lens's domain - the id's
+ * prefix, which picks the glyph - and takes the place's name. */
+static const char *place_id(const pharos_lens_t *active)
+{
+    static char id[32];
+    if (!active || s_stop <= 0 || (unsigned)s_stop >= UI_MODE_TOOLS) {
+        return active ? active->id : "";
+    }
+    const char *dot = strchr(active->id, '.');
+    const int pre = dot ? (int)(dot - active->id) : 0;
+    char t[16];
+    unsigned k = 0;
+    for (const char *c = k_modes[s_stop].title; *c && k + 1 < sizeof(t); c++) {
+        t[k++] = (char)((*c >= 'A' && *c <= 'Z') ? *c + 32 : *c);
+    }
+    t[k] = '\0';
+    snprintf(id, sizeof(id), "%.*s.%s", pre, active->id, t);
+    return id;
+}
+
 static void paint(const pharos_lens_t *active)
 {
+    if (s_view == VIEW_STORY) {
+        paint_story();
+        return;
+    }
+    if (s_view == VIEW_ITEM || s_view == VIEW_ALERT) {
+        paint_card();
+        return;
+    }
     if (s_view == VIEW_GUIDE) {
         paint_guide();
         return;
@@ -2574,7 +3030,9 @@ static void paint(const pharos_lens_t *active)
 
     if (active->display && active->display(&d)) {
         alarm_pump(active, &d);
-        pharos_hud_live(active->id, &d, 0);
+        pharos_hud_live_purpose((s_stop > 0 && (unsigned)s_stop < UI_MODE_TOOLS)
+                                    ? k_modes[s_stop].says : active->purpose);
+        pharos_hud_live(place_id(active), &d, 0);
     } else {
         /* No verdict yet. Say so plainly and show what IS true - how much has
          * been heard - rather than dressing a counter up as a measurement. */
@@ -2710,6 +3168,7 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
 
         motion_pump();
         boot_button_poll(dt_ms);
+        alert_check(now);
         nav_apply();
         row_apply();
         home_apply();
