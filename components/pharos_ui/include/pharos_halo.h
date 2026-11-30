@@ -706,6 +706,8 @@ const char *ph_mood_name(ph_mood_t m);
 /* The keeper on a sensor face: half scale (58 x 76), where the number was.
  * At 0.4 it read as an afterthought squeezed between the word and the text. */
 #define PH_LIVE_KEEPER_Y    53
+/* The action button, in the third advice row's place. */
+#define PH_LIVE_ACT_Y      172
 #define PH_LIVE_KEEPER_SCALE 128
 
 /* The guide's narrator, between the title and the two lines. */

@@ -339,6 +339,11 @@ static void watch_tick(uint32_t dt_ms)
  * First tap camps here and stays camped; second tap goes back to surveying and
  * hands the lock-on back to the lens. An operator who has decided where to
  * stand should not have the device wander off after twenty seconds. */
+static const char *watch_action(void)
+{
+    return (s_manual && pharos_radio_is_camped()) ? "STOP CAMPING" : "CAMP HERE";
+}
+
 static void watch_select(void)
 {
     if (!s_manual || !pharos_radio_is_camped()) {
@@ -751,6 +756,7 @@ static const pharos_lens_t k_watch = {
     .stage_report = k_watch_stage,
     .display = k_watch_display,
     .on_select = watch_select,
+    .action = watch_action,
     .row = k_watch_row,
     .row_head_left = "EVIDENCE",
     .row_head_right = "VALUE",

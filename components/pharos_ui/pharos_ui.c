@@ -163,6 +163,8 @@ typedef enum { VIEW_HOME = 0, VIEW_BROWSE, VIEW_LIVE, VIEW_ADVICE, VIEW_DETAIL,
                VIEW_ITEM,   /* one of them, explained on the card          */
                VIEW_ALERT,  /* a new attack or tracker, pushed to the front */
                VIEW_TECH,   /* one find's technical details, as rows      */
+               VIEW_QUICK,  /* the pull-down: brightness, sound, saver, keeper */
+               VIEW_AWAY,   /* woke from dark: what happened meanwhile      */
 } view_t;
 
 static const pharos_lens_t *s_order[PHAROS_MAX_LENSES];
@@ -231,6 +233,75 @@ static unsigned s_story_page;
 static int s_item = -1;               /* index into s_sight.it, or -1     */
 static view_t s_card_back = VIEW_HOME; /* where leaving the card returns  */
 static unsigned s_tech_page;
+
+/* ---- THE SCREEN SAVER AND QUIET MODE ---------------------------------
+ *
+ * A handheld's battery is its screen. Untouched for a minute the panel dims;
+ * for five, it goes dark - and the device keeps listening the whole time. A
+ * touch, the button, or an alert wakes it, and the touch that wakes it does
+ * nothing else: nobody should open a detector by reaching for a dark screen.
+ *
+ * Quiet mode silences the chime for an hour - a meeting, a night - while
+ * every finding is still recorded and shown; home says it is muted. */
+#define SAVER_DIM_US   (60ull * 1000000ull)
+#define SAVER_OFF_US   (300ull * 1000000ull)
+#define QUIET_US       (3600ull * 1000000ull)
+static view_t s_view;   /* tentative: defined, with its initial value, below */
+static uint64_t s_last_input_us;
+static uint8_t s_screen;          /* 0 on, 1 dim, 2 dark */
+static uint64_t s_dark_since_us;  /* when it went dark, for "while you were away" */
+static uint64_t s_quiet_until_us;
+static view_t s_quick_back = VIEW_HOME;
+
+static bool quiet_now(void)
+{
+    return s_quiet_until_us && (uint64_t)esp_timer_get_time() < s_quiet_until_us;
+}
+
+/* Every chime goes through here, so quiet mode cannot be missed by one. */
+static void chime(pharos_alert_t a)
+{
+    if (!quiet_now()) {
+        pharos_audio_alert(a);
+    }
+}
+
+static void screen_set(uint8_t level)
+{
+    if (level != s_screen) {
+        ESP_LOGI("ui", "screen: %s", level == 0 ? "on" : level == 1 ? "dim" : "dark");
+    }
+    s_screen = level;
+    const unsigned pct = pharos_theme_brightness();
+    const unsigned full = (pct * 255u) / 100u;
+    pharos_bsp_brightness((uint8_t)(level == 0 ? full : level == 1 ? full / 5u : 0u));
+}
+
+/* WHILE YOU WERE AWAY. Waking from dark with something new in the book
+ * opens a card that says what, before anything else. */
+static uint64_t s_away_from_us;
+/* THE HELLO. Waking the screen gets a greeting - the keeper's happy,
+ * sparkling face for a moment - only in a quiet room (the mood rule still
+ * decides, and HAPPY is level 0). */
+static uint64_t s_hello_until_us;
+static view_t s_away_back = VIEW_HOME;
+static unsigned away_count(uint64_t since);
+
+static void screen_wake(void)
+{
+    s_last_input_us = (uint64_t)esp_timer_get_time();
+    if (s_screen != 0) {
+        const bool was_dark = (s_screen == 2);
+        screen_set(0);
+        s_hello_until_us = s_last_input_us + 2500000ull;
+        if (was_dark && s_dark_since_us && away_count(s_dark_since_us) &&
+            s_view != VIEW_ALERT && s_view != VIEW_GUIDE) {
+            s_away_from_us = s_dark_since_us;
+            s_away_back = s_view;
+            s_view = VIEW_AWAY;
+        }
+    }
+}
 
 /* WHO SAW IT. The sightings book records what and when; the technical page
  * also needs which detector, and every psg_note() below runs while one
@@ -389,7 +460,7 @@ static uint32_t lens_rgb(const pharos_lens_t *l)
     }
 }
 
-static const char *lens_team(const pharos_lens_t *l)
+__attribute__((unused)) static const char *lens_team(const pharos_lens_t *l)
 {
     if (!l) return "";
     switch (l->kind) {
@@ -931,8 +1002,8 @@ static void paint_home(void)
      * on the screen. */
     static char clk[12];
     const uint32_t up_s = (uint32_t)(now / 1000000ull);
-    snprintf(clk, sizeof(clk), "%02u:%02u", (unsigned)((up_s / 60u) % 100u),
-             (unsigned)(up_s % 60u));
+    snprintf(clk, sizeof(clk), "%s%02u:%02u", quiet_now() ? "\xEF\x80\xA6 " /* LV_SYMBOL_MUTE */ : "",
+             (unsigned)((up_s / 60u) % 100u), (unsigned)(up_s % 60u));
     h.clock = clk;
 
     /* ---- WHAT IS ACTUALLY AROUND YOU, ON THE FRONT PAGE ----
@@ -1135,6 +1206,8 @@ static void paint_home(void)
         ph_mood_t base = ph_mood_of(watching, s_fence_ok, h.worst_state, up_ms);
         if (base == PH_MOOD_CALM && up_ms < s_relief_until) {
             base = PH_MOOD_CHEER_A;
+        } else if (base == PH_MOOD_CALM && now < s_hello_until_us) {
+            base = PH_MOOD_HAPPY;
         }
         h.mood = (uint8_t)ph_mood_frame(base, up_ms);
     }
@@ -1221,11 +1294,65 @@ static void paint_browse(void)
         pharos_bsp_display_unlock();
         return;
     }
-    const pharos_lens_t *l = s_order[s_cursor % s_order_n];
-    pharos_hud_browse_family((int)ph_domain_of(l ? l->id : NULL));
-    pharos_hud_browse(l ? l->name : "", l ? l->summary : "", lens_team(l),
-                      s_cursor % s_order_n, s_order_n, lens_rgb(l));
+    /* EVERY DETECTOR, AS A LIST.
+     *
+     * The drawer was one detector per screen with a START button - twenty-
+     * one screens to find the one you wanted, each named something you had
+     * to already know. Four to a page now, each saying what it looks for in
+     * plain words, its family in that family's colour, and its name. Tap one
+     * to start it; the edges turn pages; a swipe goes back along the row. */
+    const unsigned per = PHAROS_HUD_ROWS;
+    const unsigned pages = (s_order_n + per - 1u) / per;
+    const unsigned page = (s_cursor % s_order_n) / per;
+    struct pharos_hud_story_row rows[PHAROS_HUD_ROWS];
+    static char kick[PHAROS_HUD_ROWS][28];
+    unsigned k = 0;
+    for (; k < per; k++) {
+        const unsigned at = page * per + k;
+        if (at >= s_order_n || !s_order[at]) break;
+        const pharos_lens_t *l = s_order[at];
+        const ph_domain_t dom = ph_domain_of(l->id);
+        char nm[16];
+        unsigned j = 0;
+        for (; l->name[j] && j + 1 < sizeof nm; j++) {
+            nm[j] = (char)((l->name[j] >= 'a' && l->name[j] <= 'z') ? l->name[j] - 32
+                                                                   : l->name[j]);
+        }
+        nm[j] = '\0';
+        snprintf(kick[k], sizeof kick[k], "%s - %s", nm, ph_domain_name(dom));
+        rows[k].kicker = kick[k];
+        rows[k].name = l->purpose ? l->purpose : l->summary;
+        rows[k].age = lens_launchable(l) ? "start" : "locked";
+        rows[k].rgb = ph_domain_colour(dom);
+    }
+    static char sum[64];
+    snprintf(sum, sizeof sum, "%u detectors", (unsigned)s_order_n);
+    pharos_hud_story("Every detector", sum, rows, k, page, pages,
+                     PH_MOOD_CALM, "tap one to start it");
     pharos_bsp_display_unlock();
+}
+
+/* Start detector `at` of the drawer. */
+static void drawer_open(unsigned at)
+{
+    if (at >= s_order_n || !s_order[at]) return;
+    const pharos_lens_t *l = s_order[at];
+    s_cursor = at;
+    if (!lens_launchable(l)) {
+        if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+            pharos_hud_toast("radio locked");
+            pharos_bsp_display_unlock();
+        }
+        return;
+    }
+    if (lens_switch(l->id)) {
+        s_view = VIEW_LIVE;
+        s_stop = -2; /* from the drawer */
+        ESP_LOGI(TAG, "started %s", l->id);
+    } else if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        pharos_hud_toast("would not start");
+        pharos_bsp_display_unlock();
+    }
 }
 
 /* Run the pending intent. Called from the UI task only. */
@@ -1331,6 +1458,34 @@ static void row_apply(void)
 {
     const int want = s_row_pending;
     s_row_pending = -1;
+    if (want >= 0 && s_view == VIEW_BROWSE && s_browse_tools && s_order_n) {
+        drawer_open(((s_cursor % s_order_n) / PHAROS_HUD_ROWS) * PHAROS_HUD_ROWS +
+                    (unsigned)want);
+        return;
+    }
+    if (want >= 0 && s_view == VIEW_QUICK) {
+        switch (want) {
+        case 0: {   /* brightness: 25, 50, 75, 100 */
+            const uint8_t cur = pharos_theme_brightness();
+            const uint8_t next = cur < 25u ? 25u : cur < 50u ? 50u
+                               : cur < 75u ? 75u : cur < 100u ? 100u : 25u;
+            pharos_theme_set_brightness(next);
+            break;
+        }
+        case 1:     /* sound: on <-> quiet for an hour */
+            s_quiet_until_us = quiet_now() ? 0 : (uint64_t)esp_timer_get_time() + QUIET_US;
+            break;
+        case 2:
+            pharos_theme_saver_toggle();
+            break;
+        case 3:
+            pharos_theme_keeper_next();
+            break;
+        default:
+            break;
+        }
+        return;
+    }
     if (want >= 0 && s_view == VIEW_STORY) {
         int16_t idx[STORY_MAX];
         const unsigned n = story_order(idx, STORY_MAX);
@@ -1746,8 +1901,9 @@ static void alert_check(uint64_t now)
         }
         s_item = best;
         s_view = VIEW_ALERT;
-        pharos_audio_alert(s_sight.it[best].cat == PCAT_ATTACK
-                               ? PHAROS_ALERT_ALARM : PHAROS_ALERT_SUSPECT);
+        chime(s_sight.it[best].cat == PCAT_ATTACK
+                  ? PHAROS_ALERT_ALARM : PHAROS_ALERT_SUSPECT);
+        screen_wake();
         ESP_LOGW(TAG, "alert: %s", s_sight.it[best].name);
         return;
     }
@@ -1775,6 +1931,37 @@ static void nav_apply(void)
         return;
     }
     if (!s_order_n) {
+        return;
+    }
+
+    if (s_view == VIEW_AWAY) {
+        if (nav == PHAROS_NAV_SELECT || nav == PHAROS_NAV_DETAIL) {
+            s_story_page = 0;
+            s_view = VIEW_STORY;
+        } else {
+            s_view = s_away_back;
+            if (s_view == VIEW_BROWSE) paint_browse();
+        }
+        return;
+    }
+
+    /* QUICK SETTINGS: a pull down from anywhere; up, a hold or a sideways
+     * swipe puts them away and returns to where you were. */
+    if (nav == PHAROS_NAV_PULL_DOWN) {
+        if (s_view != VIEW_QUICK) {
+            s_quick_back = s_view;
+            s_view = VIEW_QUICK;
+        }
+        return;
+    }
+    if (s_view == VIEW_QUICK) {
+        if (nav == PHAROS_NAV_PUSH_UP || nav == PHAROS_NAV_HOME || swipe) {
+            s_view = s_quick_back;
+            if (s_view == VIEW_BROWSE) paint_browse();
+        }
+        return;
+    }
+    if (nav == PHAROS_NAV_PUSH_UP) {
         return;
     }
 
@@ -1915,6 +2102,13 @@ static void nav_apply(void)
     }
 
     switch (nav) {
+    case PHAROS_NAV_ACTION: {
+        const pharos_lens_t *live = pharos_lens_active();
+        if (s_view == VIEW_LIVE && live && live->on_select) {
+            live->on_select();
+        }
+        return;
+    }
     case PHAROS_NAV_DETAIL: {
         /* Only meaningful while something is running and has rows to show. */
         const pharos_lens_t *live = pharos_lens_active();
@@ -1964,7 +2158,15 @@ static void nav_apply(void)
             paint_browse();
             return;
         }
-        s_cursor = (s_cursor + 1u) % s_order_n;
+        /* The drawer is a list now: an edge turns a whole page. Out of a
+         * detector opened from it, an edge comes back to its page. */
+        if (s_view == VIEW_BROWSE && s_browse_tools) {
+            const unsigned per = PHAROS_HUD_ROWS;
+            const unsigned pages = (s_order_n + per - 1u) / per;
+            s_cursor = (((s_cursor % s_order_n) / per + 1u) % pages) * per;
+        } else if (s_view != VIEW_LIVE) {
+            s_cursor = (s_cursor + 1u) % s_order_n;
+        }
         break;
     case PHAROS_NAV_PREV:
         if (s_view == VIEW_DETAIL || s_view == VIEW_OPENED) {
@@ -1979,7 +2181,13 @@ static void nav_apply(void)
             paint_browse();
             return;
         }
-        s_cursor = (s_cursor + s_order_n - 1u) % s_order_n;
+        if (s_view == VIEW_BROWSE && s_browse_tools) {
+            const unsigned per = PHAROS_HUD_ROWS;
+            const unsigned pages = (s_order_n + per - 1u) / per;
+            s_cursor = (((s_cursor % s_order_n) / per + pages - 1u) % pages) * per;
+        } else if (s_view != VIEW_LIVE) {
+            s_cursor = (s_cursor + s_order_n - 1u) % s_order_n;
+        }
         break;
     case PHAROS_NAV_SELECT: {
         if (s_view == VIEW_OPENED) {
@@ -2020,11 +2228,8 @@ static void nav_apply(void)
              * Where a lens does not claim the press, the centre means what
              * the bottom strip means: show me the whole story. Every press
              * on every screen now does something. */
-            const pharos_lens_t *live = pharos_lens_active();
-            if (live && live->on_select) {
-                live->on_select();
-                return;
-            }
+            /* THE CENTRE ALWAYS OPENS WHAT IT FOUND. A lens's own action has
+             * its own labelled button now (PHAROS_NAV_ACTION). */
             s_view = VIEW_ADVICE;
             return;
         }
@@ -2338,9 +2543,9 @@ static void alarm_pump(const pharos_lens_t *active,
         return;
     }
     if (band > s_alarm_band) {
-        pharos_audio_alert(pharos_audio_alert_for_band(band));
+        chime(pharos_audio_alert_for_band(band));
     } else if (band == 0 && s_alarm_band >= 2) {
-        pharos_audio_alert(PHAROS_ALERT_CLEAR);
+        chime(PHAROS_ALERT_CLEAR);
     }
     s_alarm_band = band;
 }
@@ -3064,10 +3269,11 @@ static void paint_story(void)
     } else {
         sum[0] = '\0';
     }
-    pharos_hud_story(sum, rows, k, s_story_page, pages,
+    pharos_hud_story("What I found", sum, rows, k, s_story_page, pages,
                      (uint8_t)ph_mood_frame(PH_MOOD_CALM,
                                             (uint32_t)(now / 1000ull)) ==
-                             PH_MOOD_BLINK ? PH_MOOD_READ_B : PH_MOOD_READ_A);
+                             PH_MOOD_BLINK ? PH_MOOD_READ_B : PH_MOOD_READ_A,
+                     NULL);
     pharos_hud_pager(-1);
     pharos_bsp_display_unlock();
 }
@@ -3268,8 +3474,126 @@ static void paint_tech(void)
     pharos_bsp_display_unlock();
 }
 
+static unsigned away_count(uint64_t since)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < s_sight.n; i++) {
+        if (s_sight.it[i].first_us >= since &&
+            ph_alert_passes((ph_conf_t)s_sight.it[i].conf, PH_FILTER_DEFAULT)) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static void paint_away(void)
+{
+    if (!pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        s_paint_misses++;
+        return;
+    }
+    s_paints++;
+    pharos_hud_create();
+    theme_sync();
+    batt_apply();
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    static char title[40], when[48], text[160];
+    const unsigned n = away_count(s_away_from_us);
+    snprintf(title, sizeof title, "%u new thing%s", n, n == 1u ? "" : "s");
+    char gone[16];
+    age_str(now, s_away_from_us, gone, sizeof gone);
+    snprintf(when, sizeof when, "the screen slept %s", gone);
+    /* The newest first, each with how long ago, as many as fit. */
+    text[0] = '\0';
+    uint8_t lv = 0;
+    for (unsigned pass = 0, shown = 0; pass < s_sight.n && shown < 3u; pass++) {
+        int best = -1;
+        for (unsigned i = 0; i < s_sight.n; i++) {
+            const psg_item_t *it = &s_sight.it[i];
+            if (it->first_us < s_away_from_us ||
+                !ph_alert_passes((ph_conf_t)it->conf, PH_FILTER_DEFAULT)) continue;
+            if (strstr(text, it->name)) continue;   /* already listed */
+            if (best < 0 || it->first_us > s_sight.it[best].first_us) best = (int)i;
+        }
+        if (best < 0) break;
+        const psg_item_t *it = &s_sight.it[best];
+        if (ITEM_LEVEL(*it) > lv) lv = ITEM_LEVEL(*it);
+        char a[16];
+        age_str(now, it->first_us, a, sizeof a);
+        const size_t at = strlen(text);
+        snprintf(text + at, sizeof text - at, "%s%s (%s).", at ? " " : "", it->name, a);
+        shown++;
+    }
+    static const uint32_t k_rgb[4] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
+    struct pharos_hud_card c = {
+        .kicker = "WHILE YOU WERE AWAY",
+        .rgb = k_rgb[lv & 3u],
+        .title = title,
+        .when = when,
+        .explain = text,
+        .hint = "tap: everything I found",
+        .mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, lv, UINT32_MAX),
+                                       (uint32_t)(now / 1000ull)),
+    };
+    pharos_hud_card(&c);
+    pharos_hud_pager(-1);
+    pharos_bsp_display_unlock();
+}
+
+/* THE PULL-DOWN. Four big cards on the row zones - tap one to change it -
+ * and the battery in the line under the title. */
+static void paint_quick(void)
+{
+    if (!pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        s_paint_misses++;
+        return;
+    }
+    s_paints++;
+    pharos_hud_create();
+    theme_sync();
+    batt_apply();
+    static char v_bright[16], v_sound[24], v_saver[24], v_keeper[16], sum[40];
+    snprintf(v_bright, sizeof v_bright, "%u%%", (unsigned)pharos_theme_brightness());
+    if (!pharos_audio_present()) {
+        snprintf(v_sound, sizeof v_sound, "no speaker");
+    } else if (quiet_now()) {
+        const uint64_t left = (s_quiet_until_us - (uint64_t)esp_timer_get_time()) / 60000000ull;
+        snprintf(v_sound, sizeof v_sound, "quiet, %um left", (unsigned)left + 1u);
+    } else {
+        snprintf(v_sound, sizeof v_sound, "on");
+    }
+    snprintf(v_saver, sizeof v_saver, "%s",
+             pharos_theme_saver() ? "dims after a minute" : "off - always on");
+    snprintf(v_keeper, sizeof v_keeper, "%s", pharos_theme_keeper_name());
+    if (s_batt_ok && s_batt.present) {
+        snprintf(sum, sizeof sum, "battery %u%%%s", (unsigned)s_batt.soc_pct,
+                 s_batt.charging ? " - charging" : s_batt.external ? " - on USB" : "");
+    } else {
+        snprintf(sum, sizeof sum, "on USB power");
+    }
+    const uint32_t acc = pharos_theme()->accent;
+    struct pharos_hud_story_row rows[4] = {
+        { "BRIGHTNESS", v_bright, "tap", acc },
+        { "ALERT SOUND", v_sound, "tap", quiet_now() ? PS_WARN : acc },
+        { "SCREEN SAVER", v_saver, "tap", acc },
+        { "KEEPER", v_keeper, "tap", acc },
+    };
+    pharos_hud_story("Quick settings", sum, rows, 4, 0, 1, PH_MOOD_CALM,
+                     "swipe up to close");
+    pharos_hud_pager(-1);
+    pharos_bsp_display_unlock();
+}
+
 static void paint(const pharos_lens_t *active)
 {
+    if (s_view == VIEW_QUICK) {
+        paint_quick();
+        return;
+    }
+    if (s_view == VIEW_AWAY) {
+        paint_away();
+        return;
+    }
     if (s_view == VIEW_TECH) {
         paint_tech();
         return;
@@ -3364,6 +3688,7 @@ static void paint(const pharos_lens_t *active)
         /* No lens, no topic: an empty line rather than whatever the last
          * face said it was about (it read "about walk to a transmitter"). */
         pharos_hud_live_purpose("");
+        pharos_hud_live_action(NULL);
         pharos_hud_live("sys.pharos", &idle, s_fence_ok ? 0x7FA6B5 : 0xE8503F);
         pharos_bsp_display_unlock();
         return;
@@ -3391,6 +3716,8 @@ static void paint(const pharos_lens_t *active)
     if (active->display && active->display(&d)) {
         alarm_pump(active, &d);
         pharos_hud_live_purpose(about_line(active));
+        pharos_hud_live_action((active->on_select && active->action) ? active->action()
+                                                                       : NULL);
         pharos_hud_live(place_id(active), &d, 0);
     } else {
         /* No verdict yet. Say so plainly and show what IS true - how much has
@@ -3404,6 +3731,8 @@ static void paint(const pharos_lens_t *active)
         snprintf(d.band, sizeof(d.band), "frames heard");
         snprintf(d.advice, sizeof(d.advice), "listening - no verdict yet");
         pharos_hud_live_purpose(about_line(active));
+        pharos_hud_live_action((active->on_select && active->action) ? active->action()
+                                                                       : NULL);
         pharos_hud_live(active->id, &d, 0x7FA6B5);
     }
 
@@ -3528,8 +3857,48 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
 
         motion_pump();
         boot_button_poll(dt_ms);
+        /* THE SCREEN SAVER. Any input wakes the panel; input that arrives
+         * while it is dim or dark ONLY wakes it. */
+        {
+            const bool input = (s_nav_pending >= 0) || (s_row_pending >= 0) ||
+                               (s_home_tap >= 0);
+            if (input) {
+                if (s_screen != 0) {
+                    s_nav_pending = -1;
+                    s_row_pending = -1;
+                    s_home_tap = -1;
+                }
+                screen_wake();
+            } else if (!s_last_input_us) {
+                s_last_input_us = now;
+            } else if (pharos_theme_saver() && s_view != VIEW_GUIDE) {
+                const uint64_t idle = now - s_last_input_us;
+                if (s_screen == 0 && idle > SAVER_DIM_US) {
+                    screen_set(1);
+                } else if (s_screen == 1 && idle > SAVER_OFF_US) {
+                    screen_set(2);
+                    s_dark_since_us = now;
+                }
+            } else if (s_screen != 0) {
+                screen_set(0);
+            }
+        }
         alert_check(now);
-        nav_apply();
+        {
+            /* THE WAY BACK, SAID ONCE. Hold-for-home is the one gesture
+             * nothing on the glass shows, so the first time somebody leaves
+             * home in a session, the device tells them - once. */
+            static bool s_hinted;
+            const view_t before = s_view;
+            nav_apply();
+            if (!s_hinted && before == VIEW_HOME && s_view != VIEW_HOME &&
+                s_view != VIEW_QUICK && s_view != VIEW_GUIDE &&
+                pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+                pharos_hud_toast("hold anywhere to come home");
+                pharos_bsp_display_unlock();
+                s_hinted = true;
+            }
+        }
         row_apply();
         home_apply();
         request_apply();

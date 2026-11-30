@@ -758,7 +758,7 @@ static int cli_guide(int argc, char **argv)
 static int cli_nav(int argc, char **argv)
 {
     if (argc < 2) {
-        printf("nav <detail|next|prev|select|home>\n");
+        printf("nav <detail|next|prev|select|home|down|up|left|right>\n");
         return 1;
     }
     const char *w = argv[1];
@@ -768,6 +768,11 @@ static int cli_nav(int argc, char **argv)
     else if (strcmp(w, "prev") == 0)   n = PHAROS_NAV_PREV;
     else if (strcmp(w, "select") == 0) n = PHAROS_NAV_SELECT;
     else if (strcmp(w, "home") == 0)   n = PHAROS_NAV_HOME;
+    else if (strcmp(w, "down") == 0)   n = PHAROS_NAV_PULL_DOWN;  /* swipe down */
+    else if (strcmp(w, "up") == 0)     n = PHAROS_NAV_PUSH_UP;    /* swipe up   */
+    else if (strcmp(w, "left") == 0)   n = PHAROS_NAV_SWIPE_NEXT; /* swipe left */
+    else if (strcmp(w, "right") == 0)  n = PHAROS_NAV_SWIPE_PREV; /* swipe right */
+    else if (strcmp(w, "action") == 0) n = PHAROS_NAV_ACTION;     /* a face's button */
     else {
         printf("unknown direction: %s\n", w);
         return 1;

@@ -183,6 +183,11 @@ void pharos_lens_locate_set_target(const uint8_t bssid[6], uint8_t channel)
 /* The tap: strongest first, then each tap steps down the list. Runs on the
  * UI task, the one allowed to restart the radio - which re-camping on the
  * new target's channel needs. */
+static const char *locate_action(void)
+{
+    return s_has_target ? "NEXT TARGET" : "PICK TARGET";
+}
+
 static void locate_select(void)
 {
     locate_cand_t pick;
@@ -267,7 +272,7 @@ static bool k_locate_display(struct pharos_lens_display *o)
         snprintf(o->band, sizeof(o->band), "NO TARGET");
         snprintf(o->detail, sizeof(o->detail), "tap to choose one");
         snprintf(o->advice, sizeof(o->advice),
-                 "Tap the middle to pick the strongest network nearby.");
+                 "Press PICK TARGET to choose the strongest network nearby.");
         o->has_score = false;
         return true;
     }
@@ -278,7 +283,7 @@ static bool k_locate_display(struct pharos_lens_display *o)
     snprintf(o->advice, sizeof(o->advice), "%s%s%s",
              s_target_ssid[0] ? s_target_ssid : "",
              s_target_ssid[0] ? ". " : "",
-             v.locked ? "Walk slowly; watch the trend. Tap for the next one."
+             v.locked ? "Walk slowly; watch the trend."
                       : "Hold still to settle the reading.");
     if (!v.locked) {
         snprintf(o->why, sizeof(o->why), "too few samples yet");
@@ -390,6 +395,7 @@ static const pharos_lens_t k_locate = {
     .on_tick = locate_tick,
     .on_event = locate_event,
     .on_select = locate_select,
+    .action = locate_action,
     .ingest = locate_ingest,
     .display = k_locate_display,
     .row = k_locate_row,

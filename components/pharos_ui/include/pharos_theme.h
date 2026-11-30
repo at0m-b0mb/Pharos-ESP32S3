@@ -79,6 +79,11 @@ unsigned pharos_theme_keeper(void);
 const char *pharos_theme_keeper_name(void);
 void pharos_theme_keeper_next(void);
 
+/* The screen saver: dim after a minute untouched, dark after five. On by
+ * default - a handheld's battery is its screen. */
+bool pharos_theme_saver(void);
+void pharos_theme_saver_toggle(void);
+
 void pharos_theme_load(void);
 void pharos_theme_save(void);
 

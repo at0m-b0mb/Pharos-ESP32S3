@@ -539,6 +539,11 @@ static void ward_tick(uint32_t dt_ms)
 }
 
 /* The centre tap: adopt the strongest network, or release it. */
+static const char *ward_action(void)
+{
+    return s_have_target ? "RELEASE" : "GUARD NEAREST";
+}
+
 static void ward_select(void)
 {
     if (s_have_target) {
@@ -574,7 +579,7 @@ static bool k_ward_display(struct pharos_lens_display *o)
         snprintf(o->detail, sizeof(o->detail), "%u frames in earshot",
                  (unsigned)seen);
         snprintf(o->advice, sizeof(o->advice), "%s",
-                 "Tap centre to guard the nearest network.");
+                 "Press GUARD NEAREST to watch the strongest network here.");
         o->has_score = false;
         o->has_alert = true;
         o->alert = 0;
@@ -781,6 +786,7 @@ static const pharos_lens_t k_ward = {
     .ingest = ward_ingest,
     .display = k_ward_display,
     .on_select = ward_select,
+    .action = ward_action,
     .row = k_ward_row,
     .row_head_left = "UNDER GUARD",
     .row_head_right = "VALUE",
