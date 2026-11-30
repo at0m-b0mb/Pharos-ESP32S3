@@ -701,11 +701,22 @@ const char *ph_mood_name(ph_mood_t m);
 /* THE LIVE FACE's lower half: what the face is for, small, under the
  * reading; then up to three rows of what it found and what to do. */
 #define PH_LIVE_PURPOSE_Y   82
-#define PH_LIVE_SAY_Y      108
-#define PH_LIVE_SAY_STEP    26
+#define PH_LIVE_SAY_Y      106
+#define PH_LIVE_SAY_STEP    23
 
 /* The guide's narrator, between the title and the two lines. */
 #define PH_GUIDE_KEEPER_Y  (-20)
+
+/* WHAT I FOUND: a gold title and a summary above the four row cards (which
+ * sit on the detail page's row zones, centred at -91, -25, 41, 107), a page
+ * line and a hint under them. Empty: the keeper reading, and a promise. */
+#define PH_STORY_TITLE_Y (-170)
+#define PH_STORY_SUM_Y   (-141)
+#define PH_STORY_FOOT_Y    152
+#define PH_STORY_HINT_Y    176
+#define PH_STORY_KEEPER_Y  (-62)
+#define PH_STORY_E1_Y       42
+#define PH_STORY_E2_Y       78
 
 /* THE CARD: the keeper high, then kind, name, when, and up to four lines
  * of what to do (wrapped at 26 characters, 24 px apart), then a hint. */

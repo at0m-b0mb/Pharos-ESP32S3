@@ -339,6 +339,18 @@ void pharos_hud_card(const struct pharos_hud_card *c);
  * them" (detail pages, the guide). The receive-only tell moves to the dot. */
 void pharos_hud_pager(int at);
 
+/* ---- WHAT I FOUND ---------------------------------------------------- */
+struct pharos_hud_story_row {
+    const char *kicker;  /* "ATTACK", "HACKING TOOL"                 */
+    const char *name;    /* "someone is deauthing"                   */
+    const char *age;     /* "2m ago"                                 */
+    uint32_t rgb;        /* the state colour of its kind            */
+};
+/* One page of finds, newest first, on the detail page's row zones. With
+ * nothing found (n 0 on page 0) the keeper reads, wearing `mood`. */
+void pharos_hud_story(const char *summary, const struct pharos_hud_story_row *rows,
+                      unsigned n, unsigned page, unsigned pages, uint8_t mood);
+
 /* The drawer card's picture: the detector's family (ph_domain_t). Set before
  * pharos_hud_browse(). */
 void pharos_hud_browse_family(int dom);
