@@ -72,6 +72,17 @@ typedef struct {
     bool has_addr;
     uint64_t first_us;
     uint64_t last_us;
+    /* What the front page has announced about this entry: nothing yet, or
+     * at which grade and when. Kept per entry so an upgrade, or a repeat
+     * after an acknowledgement, can be announced again. */
+    uint8_t alerted_conf;
+    uint64_t alerted_us;   /* 0 = never announced */
+    /* "I have seen it": set by psg_acknowledge on entries without an
+     * address, cleared when the same thing is noted again. */
+    bool acked;
+    /* Bumped when the slot is reused for a different thing, so side data a
+     * caller keeps by index can tell it is a new entry. */
+    uint16_t gen;
 } psg_item_t;
 
 typedef struct {
@@ -101,6 +112,13 @@ bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
  * front page counts with the operator's own floor applied, so lowering the
  * filter shows more and raising it shows only what the registry confirms. */
 unsigned psg_count(const psg_t *b, pcat_cat_t cat, ph_conf_t filter);
+
+/* The operator has seen the address-less findings. They stay listed but
+ * stop being the front-page sentence until one is noted again. */
+void psg_acknowledge(psg_t *b);
+
+/* Is there an unacknowledged finding of this category in the book? */
+bool psg_unacked(const psg_t *b, pcat_cat_t cat, ph_conf_t filter);
 
 /* THE ONE THING WORTH PUTTING IN A SENTENCE.
  *

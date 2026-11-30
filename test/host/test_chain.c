@@ -114,6 +114,12 @@ void test_chain(void)
     CHECK(!c.open, "closed after phc_close");
     CHECK(phc_verify(c.root, recs, n, &bad), "an untouched chain verifies");
     CHECK_EQ(bad, n);
+    /* Integrity is not completeness: a chain cut after any record still
+     * verifies, so a reader must also ask whether the session was closed. */
+    CHECK(phc_closed(recs, n), "a closed chain says so");
+    CHECK(phc_verify(c.root, recs, 3, &bad), "the first three records verify");
+    CHECK(!phc_closed(recs, 3), "but a cut tail is not a closed session");
+    CHECK(!phc_closed(recs, 0) && !phc_closed(NULL, 1), "nothing is not closed");
 
     /* The root must depend on both the nonce and the device identity, or two
      * devices in one room would produce interchangeable chains. */

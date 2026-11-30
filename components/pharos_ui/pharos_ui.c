@@ -911,8 +911,14 @@ static void paint_home(void)
     h.headline = sum.headline;
     /* A room that is quiet NOW but was attacked ten minutes ago must not read
      * as green. The latched state colours the face; the sub-line says when. */
-    h.worst_state = (uint8_t)((sum.latched_state > sum.worst) ? sum.latched_state
-                                                             : sum.worst);
+    {
+        /* Mapped, not poured: ptw_state_t runs 0..4 and the face's verdict
+         * 0..3, so ELEVATED (3) was drawn as "act on this". */
+        const ptw_state_t st = (sum.latched_state > sum.worst) ? sum.latched_state
+                                                               : sum.worst;
+        h.worst_state = (st >= PTW_ALARM) ? 3u : (st == PTW_ELEVATED) ? 2u
+                      : (st == PTW_NOTED) ? 1u : 0u;
+    }
 
     /* PAUSED IS NOT QUIET.
      *
@@ -1043,22 +1049,11 @@ static void paint_home(void)
      * the tower is the only thing that remembers events across the rotation.
      * No address - an attack is not a radio - so the book deduplicates it on
      * the name, and the name is the watch's own plain words. */
-    if (sum.latched_index >= 0 && (unsigned)sum.latched_index < s_tower.n &&
-        sum.latched_state >= PTW_ELEVATED) {
-        /* NAME THE ATTACK, DO NOT NAME THE DETECTOR.
-         *
-         * "WATCH found something" tells an operator which piece of this
-         * device's machinery fired, which is the one fact they have no use
-         * for. They want to know what is being done to the air, and the
-         * engines all know: Watch found a deauthentication flood, Mirage
-         * found beacon spam, Karma found a radio agreeing to be any network
-         * a phone asks for.
-         *
-         * Mapped from the lens id rather than the display name, because the
-         * id is stable and the name is a rim label whose width changes with
-         * the layout. An unrecognised watch falls back to its own name,
-         * which is still better than nothing and is the honest answer for a
-         * detector this table has not been taught about. */
+    /* Every watch with a latch, noted ONCE per episode and dated by the
+     * latch itself. Noting only one latch, on every paint, hid a second
+     * finding behind the first and kept the book's "now" fresh for hours
+     * after a two-minute burst. */
+    {
         static const struct { const char *id; const char *say; } k_attack[] = {
             { "wifi.watch",    "someone is deauthing" },
             { "wifi.mirage",   "fake networks flooding" },
@@ -1070,39 +1065,25 @@ static void paint_home(void)
             { "rf.rival",      "somebody else's radio" },
             { "mic.whisper",   "an inaudible tracker" },
         };
-        const char *id = s_tower.w[sum.latched_index].id;
-        const char *say = NULL;
-        for (unsigned i = 0; i < sizeof(k_attack) / sizeof(k_attack[0]); i++) {
-            if (strcmp(id, k_attack[i].id) == 0) {
-                say = k_attack[i].say;
-                break;
+        static uint64_t s_noted_peak_us[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
+        for (unsigned wi = 0; wi < s_tower.n; wi++) {
+            const ptw_watch_t *w = &s_tower.w[wi];
+            if (w->peak_state < PTW_ELEVATED || w->peak_us == s_noted_peak_us[wi]) {
+                continue;
             }
-        }
-        /* A WATCH THAT IS NOT IN THAT TABLE IS NOT AN ATTACK.
-         *
-         * The first version fell back to the watch's own name, so ANY
-         * latched watch became an ATTACK - and Census latches routinely,
-         * because its job is to grade the neighbours' routers and plenty of
-         * them are badly configured. The glass read "ACT ON THIS" over
-         * "CENSUS, now" for somebody else's weak Wi-Fi three doors away.
-         *
-         * That is the same false alarm the display archetypes exist to
-         * prevent - a face deriving alarm from a number that is not alarm -
-         * arriving by a different road. Census, Spectrum, Survey and the
-         * rest describe a place; only the detectors in the table above are
-         * reporting something being DONE. No entry, no sighting. */
-        /* GRADED BY HOW SURE THE WATCH IS, NOT ASSERTED.
-         *
-         * This filed every ELEVATED latch as a HIGH-confidence attack - so a
-         * Mirage reading of SUSPICIOUS, the band its own header defines as
-         * "churny names, evidence thin", became ACT ON THIS, an alert and a
-         * chime. Only a watch at ALARM is sure; ELEVATED is a possible
-         * attack, filed at MEDIUM, which the front page shows as worth a
-         * look and which does not interrupt. */
-        if (say) {
-            const ph_conf_t c = (sum.latched_state >= PTW_ALARM) ? PH_CONF_HIGH
+            s_noted_peak_us[wi] = w->peak_us;
+            const char *say = NULL;
+            for (unsigned i = 0; i < sizeof(k_attack) / sizeof(k_attack[0]); i++) {
+                if (strcmp(w->id, k_attack[i].id) == 0) {
+                    say = k_attack[i].say;
+                    break;
+                }
+            }
+            if (say) {
+                const ph_conf_t c = (w->peak_state >= PTW_ALARM) ? PH_CONF_HIGH
                                                                  : PH_CONF_MED;
-            sight_note(PCAT_ATTACK, c, say, NULL, now, s_tower.w[sum.latched_index].id);
+                sight_note(PCAT_ATTACK, c, say, NULL, w->peak_us, w->id);
+            }
         }
     }
 
@@ -1877,8 +1858,14 @@ static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
                        const uint8_t addr[6], uint64_t now, const char *src)
 {
     psg_note(&s_sight, cat, conf, name, addr, now);
+    static uint16_t s_item_gen[PSG_MAX];
     for (unsigned i = 0; i < s_sight.n; i++) {
         const psg_item_t *it = &s_sight.it[i];
+        if (it->gen != s_item_gen[i]) {
+            /* The book reused this slot for a different thing. */
+            s_item_gen[i] = it->gen;
+            s_item_src[i] = NULL;
+        }
         const bool same = addr ? (it->has_addr && memcmp(it->addr, addr, 6) == 0)
                                : (!it->has_addr && strncmp(it->name, name, PSG_NAME - 1) == 0); /* as the book stores it */
         if (same) {
@@ -1947,9 +1934,18 @@ static void alert_check(uint64_t now)
         if (it->cat != PCAT_ATTACK && it->cat != PCAT_TRACKER) {
             continue;
         }
-        if (it->first_us <= s_alert_mark_us ||
-            !ph_alert_passes((ph_conf_t)it->conf, PH_FILTER_DEFAULT)) {
+        if (!ph_alert_passes((ph_conf_t)it->conf, PH_FILTER_DEFAULT) || it->acked) {
             continue;
+        }
+        /* Announced per entry: never yet, upgraded since, or (for a finding
+         * without an address) noted again since it was last announced. */
+        {
+            const bool never = (it->alerted_us == 0);
+            const bool upgraded = !never && it->conf > it->alerted_conf;
+            const bool again = !never && !it->has_addr && it->last_us > it->alerted_us;
+            if (!never && !upgraded && !again) {
+                continue;
+            }
         }
         /* Interrupting somebody is a claim of its own: only an attack the
          * watch is SURE of does it. A possible one waits on the front page. */
@@ -1968,6 +1964,8 @@ static void alert_check(uint64_t now)
     if (best >= 0) {
         s_alert_mark_us = now;
         s_alert_at_us = now;
+        s_sight.it[best].alerted_us = now;
+        s_sight.it[best].alerted_conf = s_sight.it[best].conf;
         if (s_view != VIEW_ALERT && s_view != VIEW_ITEM) {
             s_card_back = s_view;
         }
@@ -2128,8 +2126,11 @@ static void nav_apply(void)
              * finding - time passing is not somebody having looked. */
             ptw_summary_t ack;
             ptw_summarise(&s_tower, (uint64_t)esp_timer_get_time(), &ack);
-            if (ack.latched_index >= 0 && ack.worst < PTW_ELEVATED) {
+            const bool pending = ack.latched_index >= 0 ||
+                                 psg_unacked(&s_sight, PCAT_ATTACK, PH_FILTER_DEFAULT);
+            if (pending && ack.worst < PTW_ELEVATED) {
                 ptw_acknowledge(&s_tower);
+                psg_acknowledge(&s_sight); /* the book too, or the headline stays */
                 ESP_LOGI(TAG, "watchtower: findings acknowledged");
                 if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
                     pharos_hud_toast("acknowledged");
