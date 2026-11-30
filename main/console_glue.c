@@ -344,6 +344,14 @@ static int cli_diag(int argc, char **argv)
            "wifi driver compete for this)\n",
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL |
                                               MALLOC_CAP_DMA) / 1024));
+    /* The LARGEST BLOCK, not just the total: the Wi-Fi driver wants its ten
+     * 1600-byte receive buffers on every restart, and a heap with plenty free
+     * in crumbs is a radio that will not start. */
+    printf("  largest : %u B in one block; low water %u KB\n",
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL |
+                                                      MALLOC_CAP_DMA),
+           (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL |
+                                                      MALLOC_CAP_DMA) / 1024));
     printf("psram free: %u KB\n", (unsigned)(st.psram_free / 1024));
     printf("heap free : %u B (min %u)\n",
            (unsigned)esp_get_free_heap_size(),

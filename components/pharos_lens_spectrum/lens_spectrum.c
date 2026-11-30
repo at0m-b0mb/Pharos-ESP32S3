@@ -215,7 +215,7 @@ static bool k_spectrum_display(struct pharos_lens_display *o)
     snprintf(o->band, sizeof(o->band), "BUSIEST CH");
     snprintf(o->detail, sizeof(o->detail), "%u frames  %u beacons  %d dBm",
              total_frames, total_beacons, (int)peak);
-    snprintf(o->advice, sizeof(o->advice), "Camp here to hear it properly.");
+    snprintf(o->advice, sizeof(o->advice), "Heard in passing while hopping - a rough figure.");
     /* The gauge is this channel's share of everything heard - a crowded band
      * and one loud channel are different pictures and the arc should say
      * which. */
@@ -294,7 +294,7 @@ static const pharos_lens_t k_spectrum = {
     .ingest = spectrum_ingest,
     .display = k_spectrum_display,
     .row = k_spectrum_row,
-    .row_head_left = "CHANNEL ACTIVITY",
+    .row_head_left = "CHANNEL LOAD",
     .row_head_right = "PEAK",
 };
 

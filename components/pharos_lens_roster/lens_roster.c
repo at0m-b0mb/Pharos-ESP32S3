@@ -219,8 +219,16 @@ static bool k_roster_display(struct pharos_lens_display *o)
     if (have_worst && worst.exposure) {
         const char *h = rd_exposure_headline(&worst);
         snprintf(o->why, sizeof(o->why), "%.47s", h ? h : "");
-        snprintf(o->advice, sizeof(o->advice), "%.40s - tap for the list",
-                 worst.vendor ? worst.vendor : rd_class_name(worst.klass));
+        /* WHAT TO DO, NOT WHERE TO TAP. This read "access pt - tap for
+         * details": a device class and a navigation hint, with the actual
+         * problem one line up and no next step anywhere. */
+        const char *who = worst.vendor ? worst.vendor : rd_class_name(worst.klass);
+        const char *fix = (worst.exposure & RD_EXP_OPEN) ? "add a password"
+                        : (worst.exposure & RD_EXP_WEP) ? "move it to WPA2 or WPA3"
+                        : (worst.exposure & RD_EXP_WPS_PIN) ? "turn WPS off"
+                        : "check its settings";
+        snprintf(o->advice, sizeof(o->advice),
+                 "Worst is a %.32s. If it is yours, %s.", who, fix);
     } else {
         snprintf(o->advice, sizeof(o->advice), "%s",
                  "Nothing here is advertising a weakness.");

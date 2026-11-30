@@ -37,13 +37,37 @@ CONFIG_SPIRAM_SPEED_80M=y
 # device was measured with 13 KB of DMA-capable RAM free, against 48 KB after
 # an earlier optimisation pass, and was logging esp_lv_adapter_lock failures.
 #
-# Dropping it to 4 KB sends the widget tree to PSRAM and leaves internal RAM
-# for the things that genuinely cannot live anywhere else. Anything needing DMA
-# asks for it by capability (MALLOC_CAP_DMA|MALLOC_CAP_INTERNAL) and is
-# unaffected by this number.
+# 4 KB WAS NOT ENOUGH, AND THE COMMENT ABOVE USED TO CLAIM IT WAS.
 #
-# PSRAM is slower, so this is a trade and it was measured, not assumed: see the
-# frame counters in `diag`. Revert this if missed frames grow.
+# This threshold keeps allocations SMALLER than itself in internal RAM. An
+# LVGL object is about two hundred bytes, so at 4096 the entire widget tree
+# was still internal - the setting had been credited with a fix it could not
+# have performed, and the 17 KB it was measured at afterwards came from
+# somewhere else.
+#
+# It showed up the moment HALO added widgets: the home face gained a beam, a
+# six-cell tally and a plain-English line, internal DMA-capable RAM fell from
+# 40 KB to 14 KB, and the Wi-Fi driver stopped being able to start at all -
+# `esp_wifi_init failed: ESP_ERR_NO_MEM`, repeatedly, which means the device
+# was drawing a beautiful screen about a room it had stopped listening to.
+# That is the worst failure mode this product has: looking like it works.
+#
+# MEASURED, AND 256 IS WORSE THAN 4096. It stays at 4096.
+#
+# Dropping it to 256 does move the widget tree to PSRAM and it does let the
+# Wi-Fi driver start again - and the device then dropped 204 of 436 frames
+# (`painted=232 missed=204`), because LVGL walks that tree on every repaint
+# and PSRAM is the wrong place for a hot path. Trading a radio that works for
+# a screen that stutters is not a fix, it is the same bug facing the other
+# way.
+#
+# The honest conclusion is that this knob was never the problem. The home
+# face had simply been given more widgets than the internal heap has room
+# for, and the answer was to draw the same screen with fewer of them - see
+# the beam in pharos_hud.c, which is three arcs rather than ten.
+#
+# Anything that genuinely needs internal or DMA memory asks by capability
+# and is unaffected by this number either way.
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
 CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
 CONFIG_SPIRAM_RODATA=y
@@ -175,6 +199,14 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # image linkable on IDF 6.0.
 CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+
+# THE PROMISCUOUS QUEUE IS INTERNAL RAM, AND 32 DEEP WAS HALF OF IT.
+# Every frame the sniffer hears sits in a dynamic rx buffer (~1.6 KB, internal
+# DMA RAM) until the callback copies it into the lens' PSRAM ring. 32 of them
+# on a busy channel is ~50 KB at peak - the low-water mark hit 1 KB and the
+# NimBLE host fell over (ble_gap_disc: BLE_HS_EDISABLED) (2026-11-30). The
+# callback copies and returns at once, so a deep queue buys nothing here.
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
 
 # THE SCREEN, AS THE OPERATOR ACTUALLY SEES IT.
 #

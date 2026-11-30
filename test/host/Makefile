@@ -38,6 +38,8 @@ SRCS := \
   test_acoustic.c test_attrib.c test_pulse.c test_skew.c \
   test_theme.c \
   test_style.c \
+  test_halo.c \
+  test_catalogue.c \
   test_tower.c \
   test_survey.c \
   test_ring.c \
@@ -46,6 +48,10 @@ SRCS := \
   test_wps.c \
   $(ROOT)/components/pharos_ui/pharos_theme.c \
   $(ROOT)/components/pharos_ui/pharos_style.c \
+  $(ROOT)/components/pharos_ui/pharos_halo.c \
+  $(ROOT)/components/pharos_core/pharos_conf.c \
+  $(ROOT)/components/pharos_engine/pharos_catalogue.c \
+  $(ROOT)/components/pharos_engine/pharos_sight.c \
   $(ROOT)/components/pharos_engine/pharos_tower.c \
   $(ROOT)/components/pharos_engine/pharos_survey.c \
   $(ROOT)/components/pharos_engine/pharos_motion.c \

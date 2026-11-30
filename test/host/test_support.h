@@ -101,6 +101,12 @@ void test_theme(void);
 /* Suite defined in test_style.c */
 void test_style(void);
 
+/* Suite defined in test_halo.c */
+void test_halo(void);
+
+/* Suite defined in test_catalogue.c */
+void test_catalogue(void);
+
 /* Suite defined in test_tower.c */
 void test_tower(void);
 

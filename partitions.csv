@@ -6,8 +6,13 @@
 # the default store because the 1.75C is not confirmed to expose a microSD slot
 # (see components/pharos_bsp/include/board_pins.h).
 #
+# The app is 6 MB (it was 3 MB until the keeper's scene library needed the
+# room - 2026-11-30); evidence keeps the remaining 9.9 MB. Moving the evidence
+# partition ERASES it: back it up first with
+#   esptool.py read_flash 0x310000 0xC00000 evidence.bin   (the OLD layout)
+#
 # Name       Type  SubType   Offset     Size
 nvs,         data, nvs,      0x9000,    0x6000
 phy_init,    data, phy,      0xf000,    0x1000
-factory,     app,  factory,  0x10000,   0x300000
-evidence,    data, spiffs,   0x310000,  0xC00000
+factory,     app,  factory,  0x10000,   0x600000
+evidence,    data, spiffs,   0x610000,  0x9F0000
