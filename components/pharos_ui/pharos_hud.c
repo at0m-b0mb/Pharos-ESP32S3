@@ -54,6 +54,7 @@
 #include <string.h>
 
 #include "pharos_dial.h"
+#include "pharos_halo.h"
 #include "pharos_style.h"
 #include "pharos_theme.h"
 
@@ -67,9 +68,11 @@
  * the day somebody adds one. */
 #include "sdkconfig.h"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lvgl.h"
+#include "pharos_keeper.h"
 
 static const char *TAG = "hud";
 
@@ -95,6 +98,8 @@ typedef enum {
     PAGE_GUIDE,
     PAGE_ADVICE,
     PAGE_BARS,
+    PAGE_CARD,   /* one thing, explained: the alert and the found-item page */
+    PAGE_STORY,  /* WHAT I FOUND: every sighting as a card                  */
     PAGE_N,
 } hud_page_t;
 
@@ -136,9 +141,25 @@ static lv_obj_t *s_aura[AURA_N];
 static uint32_t s_aura_rgb = 0xFFFFFFFFu;
 
 /* LIVE */
-static lv_obj_t *s_l_ribbon[PHAROS_DISP_HISTORY];
 static lv_obj_t *s_l_ctx, *s_l_sim, *s_l_word, *s_l_score, *s_l_detail;
 static lv_obj_t *s_l_why, *s_l_action, *s_l_action2;
+/* THE FULL SENTENCE, NOT THE FIRST TWENTY CHARACTERS OF IT.
+ *
+ * The face ended in one line in the narrow bottom notch, so the one thing a
+ * person needs - what to do - arrived as "Trackers nearby - ord...". The rows
+ * from PH_Y_EVIDENCE down have been empty since the evidence bar moved to the
+ * detail page; the advice is wrapped into them now, under one line naming
+ * what this face is FOR. */
+#define LIVE_SAY_N 4
+/* THE KEEPER ON EVERY SENSOR FACE. On a gauge or a state face it takes the
+ * number's place - the arc already draws the score, and the score moves into
+ * the caption - and wears the face's own verdict, animated like home. A count
+ * face keeps its number: there the number IS the answer. */
+static lv_obj_t *s_l_keeper;
+static ph_mood_t s_l_mood = PH_MOOD_N;
+static lv_obj_t *s_l_say[LIVE_SAY_N];
+static lv_obj_t *s_l_purpose;
+static const char *s_l_purpose_txt;
 
 /* THE ADVICE PAGE.
  *
@@ -151,18 +172,185 @@ static lv_obj_t *s_l_why, *s_l_action, *s_l_action2;
 #define HUD_ADVICE_STEP  28
 static lv_obj_t *s_a_title, *s_a_line[HUD_ADVICE_LINES], *s_a_hint;
 static lv_obj_t *s_l_ring, *s_l_track, *s_l_ceil;
-static lv_obj_t *s_l_chip[PHAROS_DISP_FAMILIES], *s_l_chip_txt[PHAROS_DISP_FAMILIES];
 static uint8_t s_ribbon_level[PHAROS_DISP_HISTORY];
+
+/* ---- HALO: the identity row ----
+ *
+ * Up to PH_GLYPH_MAX strokes, each its OWN lv_line. One line carrying ten
+ * segments would get a bounding box spanning the whole mark and, worse, the
+ * whole screen if any coordinate were absolute - which is lesson 4 in this
+ * file and cost 7% of the device's frames once already. Each stroke is
+ * anchored at its own box with points relative to it.
+ *
+ * lv_line_set_points() keeps the ARRAY BY POINTER in LVGL 9. A points array
+ * on the stack is read after the function returns, so these are static and
+ * live as long as the widget does. */
+static lv_obj_t *s_l_glyph[PH_GLYPH_MAX];
+static lv_point_precise_t s_l_glyph_pts[PH_GLYPH_MAX][2];
+static lv_obj_t *s_l_name;
+static int s_l_glyph_dom = -1;   /* what is drawn now, so a repaint is free */
+/* ...and the name length it was placed against. The mark's x depends on how
+ * wide the NAME is, so keying the cache on the domain alone left SURVEY's
+ * mark where AUDIT's shorter name had put it - both are SYSTEM - and the
+ * glyph sat on the S. Photographed in the 2026-11-30 sweep. */
+static int s_l_glyph_len = -1;
+
+/* ---- HALO: the pulse and the evidence bar ---- */
+static lv_obj_t *s_l_pulse[PHAROS_DISP_HISTORY];
+static lv_obj_t *s_l_base;
+static lv_obj_t *s_l_ev[PH_EV_MAX], *s_l_ev_txt[PH_EV_MAX];
+static int16_t s_l_ev_x[PH_EV_MAX], s_l_ev_w[PH_EV_MAX];
+static lv_obj_t *s_l_stop[3];
 
 /* HOME */
 static lv_obj_t *s_h_dot[PHAROS_HUD_HOME_MAX];
 static lv_obj_t *s_h_name[PHAROS_HUD_HOME_MAX];
+/* The keeper, and the mood it is currently showing (PH_MOOD_N = none yet).
+ * Compared before every set_src: an image source change invalidates the
+ * whole sprite, and at 20 Hz that is lesson 3 of this file all over again. */
+static lv_obj_t *s_h_keeper;
+static ph_mood_t s_h_keeper_mood = PH_MOOD_N;
 static lv_obj_t *s_h_clock, *s_h_word, *s_h_sub, *s_h_active, *s_h_ring, *s_h_track;
 static unsigned s_h_n;
+
+/* THE LAMP. Six annular bands of falling tint, swept to the watch holding
+ * the radio. An lv_arc with a large width IS an annular sector, so the beam
+ * costs six arcs and no custom drawing - and because each is its own widget
+ * with its own bounding box, moving the beam invalidates the beam. */
+/* TEN BANDS, NOT SIX, AND MUCH FAINTER.
+ *
+ * Six bands running 150 down to 40 drew a solid brown trapezoid - the steps
+ * between them were visible as hard edges and the whole thing read as a
+ * rectangle somebody had left on the screen, not as light. Light has no
+ * edges. Ten bands falling from 64 to nearly nothing is below the point the
+ * eye resolves a band, and faint enough that it suggests the lamp rather
+ * than competing with the headline it passes. */
+/* THREE BANDS, AND THE REASON IS MEMORY, NOT TASTE.
+ *
+ * Ten bands made the prettiest beam and an lv_arc is an expensive object:
+ * three style parts, each with its own property array. Ten of them, plus the
+ * six-cell tally, took internal DMA-capable RAM from 40 KB to 14 KB - and at
+ * 14 KB the Wi-Fi driver cannot initialise at all. The device sat there
+ * drawing a beautiful picture of a room it had stopped listening to, which
+ * is the worst failure this product can have, because it looks like success.
+ *
+ * Three bands with a steeper falloff read almost identically at arm's length
+ * and cost a third of the memory. The screen is not allowed to outbid the
+ * radio: nothing on this glass is worth more than the thing it is reporting
+ * on. */
+/* FOUR, AND THEY ARE NESTED BY ANGLE RATHER THAN BY RADIUS.
+ *
+ * The beam was three annular bands stacked outward, each dimmer than the
+ * last, and it read as a flat brown wedge rather than as light. The reason
+ * is that it was softening along the wrong axis: light does not band with
+ * distance, and three steps of opacity across 80 px put two visible seams
+ * straight across the middle of the beam.
+ *
+ * What the eye reads as light is a soft EDGE. So all four spans now run the
+ * full length and differ only in how wide an angle they cover - 34, 24, 15
+ * and 8 degrees - each brighter than the one outside it. The result is a
+ * bright core fading sideways into nothing, with no seam anywhere along it,
+ * for one more object than before. */
+#define HOME_BEAM_BANDS 4
+
+/* Angular half-widths and opacities, outermost first. Kept as a table
+ * because they were tuned against a photograph of the glass and the next
+ * person to change them should be able to see what they are changing. */
+static const uint8_t k_beam_deg[HOME_BEAM_BANDS] = { 52, 38, 25, 13 };
+/* THE OUTER TWO ARE NEARLY INVISIBLE ON PURPOSE.
+ *
+ * At 16 and 34 over true black they still read as two distinct brown
+ * blocks - an AMOLED's black is so black that even a faint fill has a hard
+ * visible edge, which is the opposite of the usual assumption that low
+ * opacity hides a boundary. The outermost spans exist only to take the step
+ * out of the one inside them, so they are set below where that edge
+ * resolves and the beam ends in a gradient rather than a line. */
+static const uint8_t k_beam_opa[HOME_BEAM_BANDS] = { 7, 18, 45, 115 };
+
+/* THE BEAM LIVES ON THE RIM, NOT ACROSS THE FACE.
+ *
+ * A searchlight drawn from the lamp out to r=186 sweeps over everything in
+ * the lower half of the circle, and the lower half of this circle is where
+ * the six counters are. Photographed, the beam was drawn straight through
+ * CAMERAS and SKIMMERS. There is no opacity at which that is acceptable: a
+ * decoration that makes the content behind it harder to read has inverted
+ * its own priority.
+ *
+ * So it became the band the dots already live in - r=172 to 196, with the
+ * dots at 178 sitting inside it, which is also what it MEANS: the lamp is
+ * lighting that part of the rim, and the watch standing there is the one
+ * holding the radio. The tally's worst corner is at 170, so it clears by
+ * two pixels, and the dot arc deliberately skips the bottom notch, so the
+ * beam can never point at the sentence or the clock either.
+ *
+ * An annulus from r0 to r1 is an arc of width r1-r0 on an object 2*r1
+ * across. Getting that wrong is silent - the arc just lands somewhere else. */
+#define HOME_BEAM_R0 172
+#define HOME_BEAM_R1 196
+static lv_obj_t *s_h_beam[HOME_BEAM_BANDS];
+static int s_h_beam_at = -1;
+
+/* The tally: three plain counts, and the sentence above them. */
+/* ONE LABEL PER CELL, NOT TWO.
+ *
+ * The count and its caption were separate widgets, which is twelve objects
+ * for six numbers on a device that had just run out of the memory its radio
+ * needs. They are one two-line label now ("0\nCAMERAS"), which halves it.
+ *
+ * Safe because the height is CONSTANT: it is always exactly two lines, so
+ * the label never re-lays-out and the invalidated region never moves - which
+ * is the trap that makes wrapping labels forbidden elsewhere in this file.
+ * The two lines are set in one font; the number reads large because it is
+ * short and alone on its line, not because it is styled. */
+static lv_obj_t *s_h_tally_n[6];
+static lv_obj_t *s_h_plain;
+/* One quiet line of counts, replacing the six-cell tally: six zeros on the
+ * front page were the most-read thing on it and said the least. */
+static lv_obj_t *s_h_count;
+
+/* THE CARD: one finding, said properly. The keeper, what kind of thing it
+ * is, its name, when, and what to do - the page the alert opens on and the
+ * page a row of WHAT I FOUND opens. */
+#define CARD_LINES 4
+#define CARD_CAP   26
+#define CARD_STEP  24
+static lv_obj_t *s_c_keeper, *s_c_kicker, *s_c_title, *s_c_when, *s_c_pill;
+static lv_obj_t *s_c_line[CARD_LINES], *s_c_hint;
+static ph_mood_t s_c_mood = PH_MOOD_N;
+
+/* WHAT I FOUND, as a page of its own rather than a borrowed table.
+ *
+ * It was the sensor detail page with "WHAT / LAST SEEN" column heads - an
+ * engineer's spreadsheet of the one list a person actually reads. Each find
+ * is a card now: tinted by how much it matters, its kind on top in its own
+ * colour, its name, how long ago, and a chevron saying it opens. The cards
+ * sit exactly on the detail page's row zones, so the touch targets are the
+ * ones the device already has. Empty, the keeper reads and says it is
+ * listening - a blank black page reads as broken. */
+static lv_obj_t *s_st_title, *s_st_sum, *s_st_foot, *s_st_hint;
+static lv_obj_t *s_st_card[PHAROS_HUD_ROWS], *s_st_bar[PHAROS_HUD_ROWS];
+static lv_obj_t *s_st_kick[PHAROS_HUD_ROWS], *s_st_name[PHAROS_HUD_ROWS];
+static lv_obj_t *s_st_age[PHAROS_HUD_ROWS], *s_st_chev[PHAROS_HUD_ROWS];
+static lv_obj_t *s_st_keeper, *s_st_e1, *s_st_e2, *s_st_e3;
+static ph_mood_t s_st_mood = PH_MOOD_N;
+
+/* THE PAGER: where you are among the swipeable places. Five dots on the
+ * bottom rim, and the live one IS the receive-only tell - it moves to the
+ * dot for the page you are on, so the one permanent mark on the glass also
+ * answers "where am I". */
+#define PAGER_N   5
+#define PAGER_DX  16
+static lv_obj_t *s_pg[PAGER_N];
+static int s_pg_at = -2;
 
 /* BROWSE */
 static lv_obj_t *s_b_kind, *s_b_kind_txt, *s_b_name, *s_b_l1, *s_b_l2;
 static lv_obj_t *s_b_pos, *s_b_go, *s_b_go_txt, *s_b_rim;
+/* The drawer card's picture: the keeper with the kit of the detector's
+ * family. Drawn at 5/8 size - lv_image scales from flash at paint time, and
+ * the browse card only repaints when the cursor moves. */
+static lv_obj_t *s_b_pic;
+static int s_b_dom = -1;
 
 /* DETAIL */
 static lv_obj_t *s_d_title, *s_d_hl, *s_d_hr, *s_d_page, *s_d_empty;
@@ -174,6 +362,9 @@ static lv_obj_t *s_d_chev[PHAROS_HUD_ROWS], *s_d_stripe[PHAROS_HUD_ROWS];
 static lv_obj_t *s_g_ghost;                 /* outline of the zone taught  */
 static lv_obj_t *s_g_finger;                /* the pulsing fingertip       */
 static lv_obj_t *s_g_title, *s_g_l1, *s_g_l2, *s_g_hint;
+/* The keeper narrates the steps that have no demonstration of their own. */
+static lv_obj_t *s_g_keeper;
+static ph_mood_t s_g_mood = PH_MOOD_N;
 static lv_obj_t *s_g_pip[10];               /* progress                    */
 static lv_obj_t *s_g_swatch[4], *s_g_sw_txt[4];
 static lv_obj_t *s_g_dot[8];                /* the mini home ring          */
@@ -182,6 +373,8 @@ static int s_g_step = -1;                   /* what is on screen now       */
 
 /* SPLASH */
 static lv_obj_t *s_s_name, *s_s_ver, *s_s_fence, *s_s_ring;
+static lv_obj_t *s_s_keeper;
+static unsigned s_s_step = 99;
 
 /* BARS */
 static lv_obj_t *s_bar_patch[6], *s_bar_name[6];
@@ -509,6 +702,243 @@ static lv_obj_t *mk_arc(lv_obj_t *parent, int size, int width, uint32_t rgb,
  * This is the single biggest usability change in LUMEN: the operator knows
  * the answer from across a room, before reading anything. Every other element
  * on the screen exists to explain a conclusion the colour already delivered. */
+/* Write a line at the largest step that holds it WHOLE, stepping down the
+ * type scale before anything is cut. See ph_fit_line: the alternative is the
+ * silent truncation that turned "Broad, spoofed deauth. Preserve the log."
+ * into its first sentence and threw away the half that says what to do. */
+static void set_line_fit(lv_obj_t *o, int16_t dy, ps_type_t max,
+                         ps_type_t min, const char *src)
+{
+    if (!o) {
+        return;
+    }
+    char buf[96];
+    bool whole = false;
+    const ps_type_t t = ph_fit_line(src ? src : "", dy, PH_BAND, max, min,
+                                    buf, sizeof(buf), &whole);
+    /* DIRTY-CHECK THE FONT, WHICH IS LESSON 3 IN THIS FILE AND I BROKE IT.
+     *
+     * lv_obj_set_style_text_font() invalidates the object whether or not the
+     * font is the one already set, exactly as lv_label_set_text() does with
+     * an identical string. This ran unconditionally on five labels of every
+     * live face, twenty times a second, so a reading that had not changed
+     * invalidated five text blocks a frame - and the device went from
+     * missing almost no frames to missing a fifth of them.
+     *
+     * The rule this file already states is that EVERY write is compared
+     * against what is there. A new setter is not an exception to it. */
+    const lv_font_t *want = font_of(t);
+    if (lv_obj_get_style_text_font(o, LV_PART_MAIN) != want) {
+        lv_obj_set_style_text_font(o, want, 0);
+    }
+    set_text(o, buf);
+}
+
+/* ---- HALO components --------------------------------------------------- */
+
+/* One stroke of a glyph, anchored at its OWN bounding box.
+ *
+ * The points are relative to the object's position, so the box is the
+ * stroke's own extent and not the panel's. Giving an lv_line absolute
+ * coordinates gives it a screen-sized box, and then redrawing one 9 px mark
+ * invalidates the whole face - which is the mechanism behind the frame drop
+ * this design system was built to fix. */
+static lv_obj_t *mk_stroke(lv_obj_t *parent, unsigned slot)
+{
+    lv_obj_t *o = lv_line_create(parent);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_line_width(o, 2, 0);
+    lv_obj_set_style_line_rounded(o, true, 0);
+    s_l_glyph_pts[slot][0].x = 0;
+    s_l_glyph_pts[slot][0].y = 0;
+    s_l_glyph_pts[slot][1].x = 0;
+    s_l_glyph_pts[slot][1].y = 0;
+    lv_line_set_points(o, s_l_glyph_pts[slot], 2);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    return o;
+}
+
+/* Draw the identity row for a lens: the domain's mark, then the lens name.
+ *
+ * Does nothing at all when the domain has not changed, which is the common
+ * case - the row is identical for every frame a lens is up, and for every
+ * other lens in the same family. */
+static void ident_set(const char *lens_id, const char *name)
+{
+    const ph_domain_t dom = ph_domain_of(lens_id);
+    const uint32_t rgb = ph_domain_colour(dom);
+
+    const int nlen = (int)(name ? strlen(name) : 0);
+    if ((int)dom != s_l_glyph_dom || nlen != s_l_glyph_len) {
+        s_l_glyph_dom = (int)dom;
+        s_l_glyph_len = nlen;
+        const ph_glyph_t *g = ph_glyph_of_domain(dom);
+
+        /* The whole group is centred, so the mark's x depends on how wide
+         * the NAME is. Measured with ps_text_w, which is the same estimate
+         * the host test proved the band against. */
+        const int tw = ps_text_w(PS_TYPE_TITLE,
+                                 (unsigned)(name ? strlen(name) : 0));
+        const int total = PH_GLYPH_SIZE + PH_IDENT_GAP + tw;
+        const int gx = -total / 2 + PH_GLYPH_SIZE / 2;
+
+        for (unsigned i = 0; i < PH_GLYPH_MAX; i++) {
+            int16_t x0, y0, x1, y1;
+            if (!s_l_glyph[i]) {
+                continue;
+            }
+            if (!ph_glyph_stroke(g, i, (int16_t)gx, (int16_t)PH_Y_IDENT,
+                                 PH_GLYPH_SIZE, &x0, &y0, &x1, &y1)) {
+                show(s_l_glyph[i], false);
+                continue;
+            }
+            /* ANCHOR AT THE STROKE'S OWN BOX, AND MIND WHICH CORNER EACH
+             * COORDINATE SYSTEM MEANS.
+             *
+             * The points are relative to the object's TOP-LEFT, while
+             * lv_obj_align(LV_ALIGN_CENTER, dx, dy) places the object's
+             * CENTRE. Passing the top-left corner to a centre-aligning call
+             * shifts every stroke by half its own length - and because each
+             * stroke of a glyph has a different length, they shift by
+             * different amounts and the mark comes apart. Photographed off
+             * the glass, the Wi-Fi arcs drew as a row of unrelated vertical
+             * bars. The render could not show it: the display list has no
+             * widget origin, so this is purely an LVGL mistake. */
+            const int16_t ax = (int16_t)(x0 < x1 ? x0 : x1);
+            const int16_t ay = (int16_t)(y0 < y1 ? y0 : y1);
+            const int16_t bw = (int16_t)(x0 < x1 ? x1 - x0 : x0 - x1);
+            const int16_t bh = (int16_t)(y0 < y1 ? y1 - y0 : y0 - y1);
+            s_l_glyph_pts[i][0].x = x0 - ax;
+            s_l_glyph_pts[i][0].y = y0 - ay;
+            s_l_glyph_pts[i][1].x = x1 - ax;
+            s_l_glyph_pts[i][1].y = y1 - ay;
+            lv_line_set_points(s_l_glyph[i], s_l_glyph_pts[i], 2);
+            lv_obj_set_style_line_color(s_l_glyph[i], lv_color_hex(rgb), 0);
+            /* An explicit size rather than LV_SIZE_CONTENT: a zero-length
+             * stroke is a dot, and a content-sized box around two identical
+             * points is zero by zero, which draws nothing at all. */
+            lv_obj_set_size(s_l_glyph[i], (int16_t)(bw + 1), (int16_t)(bh + 1));
+            lv_obj_align(s_l_glyph[i], LV_ALIGN_CENTER,
+                         (int16_t)(ax + bw / 2), (int16_t)(ay + bh / 2));
+            show(s_l_glyph[i], true);
+        }
+        lv_obj_align(s_l_name, LV_ALIGN_CENTER,
+                     gx + PH_GLYPH_SIZE / 2 + PH_IDENT_GAP + tw / 2,
+                     PH_Y_IDENT);
+        set_fg(s_l_name, rgb);
+    }
+    set_text(s_l_name, name ? name : "");
+}
+
+/* One bar of the pulse. Dirty-checked on its own level, because sixteen bars
+ * written every frame with the value they already hold is sixteen pointless
+ * invalidations - which is lesson 3 in this file. */
+static void pulse_set(unsigned i, uint8_t level, uint32_t rgb)
+{
+    if (!s_l_pulse[i] || s_ribbon_level[i] == level) {
+        return;
+    }
+    s_ribbon_level[i] = level;
+
+    int16_t x, y, w, h;
+    if (!ph_pulse_bar(i, PHAROS_DISP_HISTORY, level, 0, PH_Y_PULSE,
+                      &x, &y, &w, &h)) {
+        show(s_l_pulse[i], false);
+        return;
+    }
+    /* Older is dimmer, so the pulse reads as time flowing toward now. A flat
+     * intensity made it read as a static pattern rather than as history. */
+    const uint8_t age = (uint8_t)(90u + (165u * i) / (PHAROS_DISP_HISTORY - 1u));
+    lv_obj_set_style_bg_opa(s_l_pulse[i], level ? age : 90u, 0);
+    lv_obj_set_size(s_l_pulse[i], w, h);
+    /* Bars grow upward from a common baseline, so the ANCHOR is the bar's
+     * own centre - which moves as it grows. */
+    lv_obj_align(s_l_pulse[i], LV_ALIGN_CENTER, x + w / 2, y + h / 2);
+    set_bg(s_l_pulse[i], level ? rgb : C_TRACK);
+}
+
+/* The evidence bar: width is contribution, fill is confidence.
+ *
+ * Laid out by ph_ev_layout, which is host-tested, and applied here with a
+ * dirty check on each segment's geometry - a segment whose weight has not
+ * moved must not be re-laid-out, or the bar invalidates its whole row five
+ * times a second for no change. */
+static void evidence_set(const struct pharos_lens_display *d, uint32_t rgb)
+{
+    const int16_t avail = (int16_t)(ph_band_halfwidth(PH_Y_EVIDENCE, PH_EV_H) * 2);
+
+    uint8_t w[PHAROS_DISP_FAMILIES];
+    ph_conf_t conf[PHAROS_DISP_FAMILIES];
+    unsigned nfam = 0;
+    for (unsigned i = 0; i < PHAROS_DISP_FAMILIES; i++) {
+        const bool lit = ((d->families >> i) & 1u) != 0u;
+        /* The engines do not publish per-family point totals yet, so a lit
+         * family is worth its share of the raw score and an unlit one
+         * nothing. That is strictly more than the four on/off chips said,
+         * and when the engines do publish weights this is the only line
+         * that changes. */
+        w[i] = (uint8_t)(lit ? (d->raw_score ? d->raw_score : 20u) : 0u);
+        conf[i] = lit ? PH_CONF_HIGH : PH_CONF_MED;
+        if (d->fam_label[i]) {
+            nfam = i + 1;
+        }
+    }
+
+    ph_ev_seg_t seg[PH_EV_MAX];
+    unsigned dropped = 0;
+    const unsigned n = nfam ? ph_ev_layout(w, nfam, d->families, conf, avail,
+                                           seg, PH_EV_MAX, &dropped)
+                            : 0;
+
+    for (unsigned i = 0; i < PH_EV_MAX; i++) {
+        if (i >= n) {
+            show(s_l_ev[i], false);
+            show(s_l_ev_txt[i], false);
+            s_l_ev_w[i] = 0;
+            continue;
+        }
+        const ph_ev_seg_t *g = &seg[i];
+        /* ph_ev_layout works in screen coordinates; the widgets are centred,
+         * so take the offset from the middle. */
+        const int16_t dx = (int16_t)(g->x + g->w / 2 - PR_CX);
+        if (s_l_ev_x[i] != dx || s_l_ev_w[i] != g->w) {
+            s_l_ev_x[i] = dx;
+            s_l_ev_w[i] = g->w;
+            lv_obj_set_size(s_l_ev[i], g->w, PH_EV_H);
+            lv_obj_set_style_radius(s_l_ev[i], PH_EV_H / 2, 0);
+            lv_obj_align(s_l_ev[i], LV_ALIGN_CENTER, dx, PH_Y_EVIDENCE);
+            lv_obj_align(s_l_ev_txt[i], LV_ALIGN_CENTER, dx, PH_Y_EVLABEL);
+        }
+        show(s_l_ev[i], true);
+        show(s_l_ev_txt[i], true);
+
+        if (!g->lit) {
+            /* A family that did not fire is a GROOVE, not a gap. "Shape
+             * never fired" is most of why a verdict stayed low. */
+            set_bg(s_l_ev[i], C_TRACK2);
+            lv_obj_set_style_bg_opa(s_l_ev[i], LV_OPA_COVER, 0);
+            lv_obj_set_style_border_opa(s_l_ev[i], LV_OPA_TRANSP, 0);
+        } else if (ph_conf_outline_only(g->conf)) {
+            /* LOW is a different KIND of mark, not a fainter one: two greys
+             * cannot be told apart at arm's length on this panel. */
+            lv_obj_set_style_bg_opa(s_l_ev[i], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(s_l_ev[i], 2, 0);
+            lv_obj_set_style_border_color(s_l_ev[i], lv_color_hex(rgb), 0);
+            lv_obj_set_style_border_opa(s_l_ev[i], 200, 0);
+        } else {
+            set_bg(s_l_ev[i], rgb);
+            lv_obj_set_style_bg_opa(s_l_ev[i],
+                (lv_opa_t)(ph_conf_fill_pct(g->conf) * 255 / 100), 0);
+            lv_obj_set_style_border_opa(s_l_ev[i], LV_OPA_TRANSP, 0);
+        }
+
+        const char *lab = d->fam_label[g->family];
+        set_text(s_l_ev_txt[i], lab ? lab : "");
+        set_fg(s_l_ev_txt[i], g->lit ? rgb : C_DIMMER);
+    }
+}
+
 static void aura_build(lv_obj_t *parent)
 {
     /* FIVE LAYERS, NOT THREE. Three showed as three visible rings on the
@@ -559,8 +989,103 @@ static void batt_place(hud_page_t page)
 {
     /* Home only, beside the clock. See PS_Y_BATT_HOME for why nowhere else
      * on this face works. */
-    lv_obj_align(s_batt_txt, LV_ALIGN_CENTER, 0, PS_Y_BATT_HOME);
+    /* The notch holds the clock and the charge, one either side of the
+     * centre line. At PS_Y_BATT_HOME it landed on the plain-English line
+     * the Survey now writes there. */
+    lv_obj_align(s_batt_txt, LV_ALIGN_CENTER, 46, 200);
     show(s_batt_txt, s_batt_want && page == PAGE_HOME);
+}
+
+/* ---- the keeper's float ------------------------------------------------ */
+
+/* The splash intro: 0 asleep, 1 lit and smiling, 2 sparkling, 3 smiling.
+ * Dirty-checked - the anim calls this every frame and a set_src invalidates
+ * a 168x220 image each time. */
+static void splash_step_cb(void *obj, int32_t v)
+{
+    const unsigned step = (v <= 0) ? 0u : (v == 1) ? 1u : (v == 2) ? 2u : 1u;
+    if (step == s_s_step) return;
+    s_s_step = step;
+    lv_image_set_src((lv_obj_t *)obj, pharos_keeper_splash(step));
+}
+
+static void float_cb(void *obj, int32_t v)
+{
+    lv_obj_set_style_translate_y((lv_obj_t *)obj, v, 0);
+}
+
+/* A slow float, up and down, forever. LVGL owns the animation; it only
+ * repaints when the whole-pixel offset changes, and not at all while the
+ * page is hidden, so this costs a few small repaints a second on the page
+ * that shows it and nothing anywhere else. */
+static void float_start(lv_obj_t *o)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, float_cb);
+    lv_anim_set_values(&a, -PH_KEEPER_FLOAT, PH_KEEPER_FLOAT);
+    lv_anim_set_duration(&a, PH_KEEPER_BREATH_MS / 2);
+    lv_anim_set_reverse_duration(&a, PH_KEEPER_BREATH_MS / 2);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
+/* POP-IN. The keeper springs onto a page rather than being there already:
+ * 70% to full size with a little overshoot, a quarter of a second. Scaling
+ * an image is a transform per frame, so it runs only on arrival. */
+static void scale_cb(void *obj, int32_t v)
+{
+    lv_image_set_scale((lv_obj_t *)obj, (uint32_t)v);
+}
+
+static void keeper_pop(lv_obj_t *o, int32_t full)
+{
+    if (!o) return;
+    lv_anim_delete(o, scale_cb);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, scale_cb);
+    lv_anim_set_values(&a, full * 7 / 10, full);
+    lv_anim_set_duration(&a, 260);
+    lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
+    lv_anim_start(&a);
+}
+
+/* THE SHIVER. An alarmed keeper trembles - two pixels either way, fast - and
+ * stops the moment it is not alarmed. Started and stopped on the change, not
+ * every frame, so a calm screen runs no animation for it at all. */
+static void shake_cb(void *obj, int32_t v)
+{
+    lv_obj_set_style_translate_x((lv_obj_t *)obj, v, 0);
+}
+
+static void keeper_shiver(lv_obj_t *o, bool on)
+{
+    if (!o) return;
+    const bool running = lv_anim_get(o, shake_cb) != NULL;
+    if (on == running) return;
+    if (!on) {
+        lv_anim_delete(o, shake_cb);
+        lv_obj_set_style_translate_x(o, 0, 0);
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, shake_cb);
+    lv_anim_set_values(&a, -2, 2);
+    lv_anim_set_duration(&a, 70);
+    lv_anim_set_reverse_duration(&a, 70);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_start(&a);
+}
+
+static bool mood_is_alarm(ph_mood_t m)
+{
+    return m == PH_MOOD_ALARM || m == PH_MOOD_ALARM_FLASH;
 }
 
 /* ---- pages ------------------------------------------------------------ */
@@ -575,11 +1100,12 @@ static void page_show(hud_page_t want)
     }
     /* The aura belongs to HOME and LIVE. On BROWSE and DETAIL it would be
      * colour with nothing to say. */
-    const bool aura_on = (want == PAGE_HOME || want == PAGE_LIVE);
+    const bool aura_on = (want == PAGE_HOME || want == PAGE_LIVE ||
+                          want == PAGE_CARD);
     for (unsigned i = 0; i < AURA_N; i++) show(s_aura[i], aura_on);
     show(s_tell, want != PAGE_SPLASH && want != PAGE_BARS);
     batt_place(want);
-    zones_mode(want == PAGE_DETAIL);
+    zones_mode(want == PAGE_DETAIL || want == PAGE_STORY);
     show(s_zone_start, want == PAGE_BROWSE);
     s_current = want;
 
@@ -588,6 +1114,7 @@ static void page_show(hud_page_t want)
     case PAGE_HOME: {
         lv_obj_t *const o[] = { s_h_word, s_h_sub };
         fade_in(o, 2);
+        keeper_pop(s_h_keeper, 256);
         break;
     }
     case PAGE_BROWSE: {
@@ -598,6 +1125,7 @@ static void page_show(hud_page_t want)
     case PAGE_LIVE: {
         lv_obj_t *const o[] = { s_l_word, s_l_score };
         fade_in(o, 2);
+        keeper_pop(s_l_keeper, PH_LIVE_KEEPER_SCALE);
         break;
     }
     case PAGE_DETAIL: {
@@ -608,6 +1136,18 @@ static void page_show(hud_page_t want)
     case PAGE_GUIDE: {
         lv_obj_t *const o[] = { s_g_title, s_g_l1, s_g_l2 };
         fade_in(o, 3);
+        break;
+    }
+    case PAGE_STORY: {
+        lv_obj_t *const o[] = { s_st_title, s_st_sum };
+        fade_in(o, 2);
+        keeper_pop(s_st_keeper, 256);
+        break;
+    }
+    case PAGE_CARD: {
+        lv_obj_t *const o[] = { s_c_kicker, s_c_title, s_c_line[0] };
+        fade_in(o, 3);
+        keeper_pop(s_c_keeper, 256);
         break;
     }
     default:
@@ -639,6 +1179,26 @@ static void log_touch(const char *what, unsigned tag)
  * actions - leave the page, then immediately act on whatever it landed on. */
 static bool s_long_fired;
 
+/* The pressed look, for whichever control the finger is actually on. Only
+ * the START pill has a drawn body to light; everywhere else the zone is
+ * invisible and there is nothing to show, which is correct - a quadrant of
+ * the screen is not a button and must not flash like one. */
+static void press_event(lv_event_t *e)
+{
+    (void)e;
+    if (s_b_go && !lv_obj_has_flag(s_b_go, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_set_style_bg_opa(s_b_go, 180, 0);
+    }
+}
+
+static void release_event(lv_event_t *e)
+{
+    (void)e;
+    if (s_b_go) {
+        lv_obj_set_style_bg_opa(s_b_go, LV_OPA_COVER, 0);
+    }
+}
+
 static void long_event(lv_event_t *e)
 {
     (void)e;
@@ -646,6 +1206,15 @@ static void long_event(lv_event_t *e)
     log_touch("hold", (unsigned)PHAROS_NAV_HOME);
     if (s_nav_cb) s_nav_cb(PHAROS_NAV_HOME);
 }
+
+/* THE RING'S TOP DOTS WERE UNTOUCHABLE.
+ *
+ * The zones cover the sides to 150 px from the centre, the middle and the
+ * bottom strip - and the dots at the top of the ring sit at r=178, above all
+ * of them, so a finger on a red dot up there pressed the screen itself, which
+ * nobody was listening to. The screen now listens too, for the dot test
+ * only. */
+#define HUD_NAV_DOTS_ONLY 0xFFu
 
 static void nav_event(lv_event_t *e)
 {
@@ -670,7 +1239,32 @@ static void nav_event(lv_event_t *e)
             }
         }
     }
+    /* A tap that landed on bare glass outside every zone: only the dot test
+     * above applies, nothing else means anything there. */
+    if (which == HUD_NAV_DOTS_ONLY) return;
     s_nav_cb((pharos_nav_t)which);
+}
+
+
+static void gesture_event(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev || !s_nav_cb) return;
+    const lv_dir_t d = lv_indev_get_gesture_dir(indev);
+    /* The finger travels LEFT to bring the NEXT page in from the right. */
+    if (d == LV_DIR_LEFT) {
+        log_touch("swipe", (unsigned)PHAROS_NAV_SWIPE_NEXT);
+        s_nav_cb(PHAROS_NAV_SWIPE_NEXT);
+    } else if (d == LV_DIR_RIGHT) {
+        log_touch("swipe", (unsigned)PHAROS_NAV_SWIPE_PREV);
+        s_nav_cb(PHAROS_NAV_SWIPE_PREV);
+    } else {
+        return;
+    }
+    /* Without this the release after a swipe ALSO lands as a tap on
+     * whichever zone the finger lifted from: one gesture, two actions. */
+    lv_indev_wait_release(indev);
 }
 
 static void row_event(lv_event_t *e)
@@ -693,6 +1287,17 @@ static lv_obj_t *mk_zone(lv_obj_t *parent, int w, int h, int dx, int dy,
     lv_obj_add_flag(z, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_opa(z, LV_OPA_TRANSP, 0);
     lv_obj_add_event_cb(z, cb, LV_EVENT_CLICKED, (void *)(uintptr_t)tag);
+    /* ACKNOWLEDGE THE TOUCH THE INSTANT IT LANDS.
+     *
+     * Nothing on this glass reacted to a finger until the action completed,
+     * and starting a lens tears down and restarts the radio - so the gap
+     * between pressing and seeing anything was long enough to be read as
+     * "it did not register", which is what makes somebody press again, and
+     * hold longer, and trip the long press. Feedback is not decoration
+     * here; it is what stops the operator fighting the device. */
+    lv_obj_add_event_cb(z, press_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(z, release_event, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(z, release_event, LV_EVENT_PRESS_LOST, NULL);
     /* Every zone is also a way out. Whichever one the finger happens to be
      * over, holding it means "back" - so escaping never depends on having
      * found the right part of the glass first. */
@@ -714,11 +1319,65 @@ static void zones_mode(bool detail)
 
 /* ---- build ------------------------------------------------------------ */
 
+/* HOW LONG A PRESS HAS TO BE BEFORE IT MEANS "BACK".
+ *
+ * LVGL ships 400 ms, and every zone on this device treats a long press as
+ * back - so any tap held a fraction too long did not do the thing it was
+ * aimed at, it left the page. Four hundred milliseconds is a short press.
+ * A deliberate, aimed press on a small round screen held one-handed is
+ * routinely longer than that, and so is any press by somebody who is not
+ * sure the device heard them - which, because the previous press had
+ * silently gone back, was everybody.
+ *
+ * That is the "the button doesn't work" report, and it is not the button:
+ * the button was fine and the gesture underneath it was eating the press.
+ *
+ * 800 ms is long enough that holding is clearly deliberate and short enough
+ * that nobody waits for it. */
+#define HUD_LONG_PRESS_MS 800
+
+static void long_press_time_apply(void)
+{
+    for (lv_indev_t *d = lv_indev_get_next(NULL); d; d = lv_indev_get_next(d)) {
+        lv_indev_set_long_press_time(d, HUD_LONG_PRESS_MS);
+    }
+}
+
+/* COLD PAGES LIVE IN PSRAM.
+ *
+ * The face cost 68 KB of internal RAM - every page built up front, each
+ * widget and style a small malloc, and on this chip every malloc under
+ * CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL lands in the internal heap the Wi-Fi
+ * driver restarts from on every lens switch. It left 19 KB in 9 KB crumbs and
+ * the radio stopped starting within thirty seconds of boot, while the glass
+ * looked perfect (2026-11-30).
+ *
+ * Every page is built with the external-memory threshold dropped to almost
+ * nothing, so its objects and styles go to PSRAM. Only the chrome built
+ * before the pages (aura, page containers, tell, pager, battery) and the
+ * touch zones after them stay internal. Measured on the glass: the face went
+ * from 68 KB of internal RAM to 20 KB, internal free from 2 KB to 56 KB, and
+ * frames missed on home and live stayed at 1% or under. */
+static void cold_begin(void)
+{
+    heap_caps_malloc_extmem_enable(16);
+}
+
+static void cold_end(void)
+{
+    heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
+}
+
 bool pharos_hud_create(void)
 {
     if (s_built) return true;
     lv_obj_t *scr = lv_screen_active();
     if (!scr) return false;
+    /* What the face costs in the RAM the radio needs. Logged, because the
+     * one way this device has ever been broken by its own screen is the
+     * widget tree eating the Wi-Fi driver's receive buffers - silently. */
+    const size_t s_int_before =
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
 
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE); /* lesson 1 */
     lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
@@ -766,9 +1425,23 @@ bool pharos_hud_create(void)
     lv_obj_set_style_text_align(s_batt_txt, LV_TEXT_ALIGN_CENTER, 0);
     show(s_batt_txt, false);
 
+    for (unsigned i = 0; i < PAGER_N; i++) {
+        const int dx = ((int)i - (PAGER_N / 2)) * PAGER_DX;
+        s_pg[i] = mk_surface(scr, 6, 6, dx, PS_Y_TELL, C_DIMMER, LV_OPA_COVER,
+                             LV_RADIUS_CIRCLE);
+        show(s_pg[i], false);
+    }
     s_tell = mk_surface(scr, 10, 10, 0, PS_Y_TELL, PS_GOOD, LV_OPA_COVER,
                         LV_RADIUS_CIRCLE);
     show(s_tell, false);
+
+    /* SWIPES. A sideways swipe anywhere is the same as tapping that side -
+     * the one gesture every phone owner already knows. Delivered to the
+     * screen because every zone bubbles gestures up to it. */
+    lv_obj_add_event_cb(scr, gesture_event, LV_EVENT_GESTURE, NULL);
+    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(scr, nav_event, LV_EVENT_CLICKED,
+                        (void *)(uintptr_t)HUD_NAV_DOTS_ONLY);
 
     /* THE ONE THING ON THE GLASS THAT NEVER STOPS MOVING.
      *
@@ -792,6 +1465,7 @@ bool pharos_hud_create(void)
         lv_anim_start(&a);
     }
 
+    cold_begin();
     /* ---- SPLASH ---- */
     {
         lv_obj_t *p = s_page[PAGE_SPLASH];
@@ -800,11 +1474,25 @@ bool pharos_hud_create(void)
          * lighthouse turning: it is the identity, and it also tells somebody
          * watching that the device is running rather than stuck. */
         s_s_ring  = mk_arc(p, PS_RING_R * 2, 4, C_ACCENT, 0, 270, 360);
-        s_s_name  = mk_label(p, PS_TYPE_METRIC, C_TEXT, 0, -34, "PHAROS");
-        s_s_ver   = mk_label(p, PS_TYPE_BODY, C_DIM, 0, 24, "");
-        s_s_fence = mk_label(p, PS_TYPE_LABEL, PS_GOOD, 0, 78, "");
+        /* The keeper says hello, big, above the name. */
+        lv_obj_t *k = lv_image_create(p);
+        lv_obj_remove_flag(k, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(k, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(k, pharos_keeper_splash(0));
+        lv_obj_align(k, LV_ALIGN_CENTER, 0, PH_SPLASH_KEEPER_Y);
+        float_start(k);
+        s_s_keeper = k;
+        s_s_name  = mk_label(p, PS_TYPE_METRIC, C_TEXT, 0, 82, "PHAROS");
+        s_s_ver   = mk_label(p, PS_TYPE_BODY, C_DIM, 0, 126, "");
+        s_s_fence = mk_label(p, PS_TYPE_LABEL, PS_GOOD, 0, 160, "");
     }
 
+    /* HOME AND LIVE ARE COLD TOO. Measured: home 12 KB and live 12 KB of
+     * internal RAM, and the radio needed the room. Both are drawn every frame,
+     * so this was measured on the glass before it was kept: home 12 missed of
+     * 983 painted, live 5 of 901 - no worse than internal - with internal
+     * free going from 2 KB to 56 KB (2026-11-30). The note above about
+     * PSRAM dropping half the frames was the WHOLE tree including chrome. */
     /* ---- HOME ----
      *
      * THE LABELS ARE GONE, AND THAT IS THE FIX.
@@ -832,8 +1520,43 @@ bool pharos_hud_create(void)
          * nothing behind it, and read as a rendering fault rather than as a
          * small number. A gauge needs a visible channel for the needle to
          * fill; that is what makes 12 look like 12 out of 100. */
-        s_h_track = mk_arc(p, PS_RING_R * 2, PS_RING_W, C_TRACK, 100, 135, 270);
-        s_h_ring  = mk_arc(p, PS_RING_R * 2, PS_RING_W, PS_GOOD, 0, 135, 270);
+        /* NO SCORE ARC ON HOME.
+         *
+         * It was a gauge of the worst watch's number, on a screen whose job
+         * is "what is around me". A ring of dots already says how many
+         * things have something to report and the headline already says how
+         * bad; a third encoding of the same fact, in the most prominent
+         * position on the panel, bought nothing and took the whole rim.
+         * Home is the one page with no gauge. */
+        s_h_track = NULL;
+        s_h_ring  = NULL;
+
+        /* The beam, UNDER everything, so the dots sit in it. */
+        for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
+            /* All four spans share the rim band; see HOME_BEAM_R0. */
+            const int a = HOME_BEAM_R0;
+            const int b = HOME_BEAM_R1;
+            /* VALUE 100, NOT 0. mk_arc() ends with lv_arc_set_value(), and
+             * a value of zero gives the indicator no extent - so the beam
+             * was built, positioned, coloured and completely invisible.
+             * lv_arc_set_angles() sets the sweep explicitly at paint; the
+             * value only has to be non-zero for there to be an indicator
+             * at all. */
+            s_h_beam[i] = mk_arc(p, b * 2, b - a, C_ACCENT, 100, 0,
+                                 k_beam_deg[i]);
+            /* ROUNDED ENDS, NOW THAT THE BANDS NEST BY ANGLE.
+             *
+             * Square ends were right while the bands were stacked radially
+             * and abutted each other - a rounded cap bulged past its
+             * neighbour and the beam read as a stack of lozenges. Nested by
+             * angle they do not abut, they overlap, and square ends draw
+             * four hard-edged rectangles one inside the next: the steps are
+             * the first thing the eye finds. Rounded caps let each span
+             * fade into the one below it, which is the whole point of
+             * nesting them. */
+            lv_obj_set_style_arc_rounded(s_h_beam[i], true, LV_PART_INDICATOR);
+            show(s_h_beam[i], false);
+        }
         /* A DOT AND, WHEN THERE IS ROOM, ITS NAME.
          *
          * The ring used to be bare dots, with a comment pointing at a note
@@ -860,12 +1583,62 @@ bool pharos_hud_create(void)
             s_h_name[i] = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, 0, "");
             show(s_h_name[i], false);
         }
-        s_h_clock  = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, PS_Y_CLOCK, "");
-        s_h_word   = mk_label(p, PS_TYPE_HERO,  C_TEXT,   0, PS_Y_HERO,   "");
-        s_h_sub    = mk_label(p, PS_TYPE_BODY,  C_DIM,    0, PS_Y_METRIC, "");
-        s_h_active = mk_label(p, PS_TYPE_LABEL, C_ACCENT, 0, PS_Y_DETAIL + 16, "");
+        /* THE KEEPER, in the space above the verdict that the ring leaves
+         * empty. Built before the words so they draw over it if they ever
+         * meet - they are not supposed to, see PH_KEEPER_* and its test. An
+         * lv_image from a const descriptor reads its pixels straight out of
+         * flash, so this widget costs the radio nothing but the object. */
+        s_h_keeper = lv_image_create(p);
+        lv_obj_remove_flag(s_h_keeper, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_h_keeper, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_h_keeper, pharos_keeper_image(PH_MOOD_CALM));
+        s_h_keeper_mood = PH_MOOD_CALM;
+        lv_obj_align(s_h_keeper, LV_ALIGN_CENTER, 0, PH_KEEPER_Y);
+        float_start(s_h_keeper);
+
+        s_h_clock  = mk_label(p, PS_TYPE_LABEL, C_DIMMER, -46, 200, "");
+        s_h_word   = mk_label(p, PS_TYPE_HERO,  C_TEXT,   0, PH_HOME_WORD_Y, "");
+        s_h_sub    = mk_label(p, PS_TYPE_LABEL, C_DIM,    0, PH_HOME_SAY2_Y, "");
+        /* NO LENS NAME ON THIS SCREEN.
+         *
+         * It sat beside the clock and overlapped it. More to the point it
+         * was the third thing saying the same fact: the beam points at the
+         * live watch and the sub line names what that watch is looking for.
+         * A fourteen-pixel abbreviation of a word already on the glass is
+         * not worth a collision. */
+        s_h_active = NULL;
+
+        /* THE TALLY. Three counts across the widest part of the lower
+         * circle: the number big enough to read at a glance, the label
+         * small and quiet under it. Plain things, plain words. */
+        /* Two rows of three, 84 px apart.
+         *
+         * It was 96, and 96 put the outer labels under the watch dots: at
+         * the second row's depth a dot sits at x=135 and a 96 px cell
+         * reaches 144, so CAMERAS and SKIMMERS were drawn through the ring.
+         * Photographed off the glass, not predicted - the dots come from
+         * pd_ring_layout on a radius this page does not own, so no test
+         * here could have known where they would land.
+         *
+         * 84 clears them by nine pixels and still holds "TRACKERS", which
+         * is the longest label, at PS_TYPE_MICRO. */
+        for (unsigned i = 0; i < 6; i++) {
+            const int dx = -84 + (int)(i % 3) * 84;
+            /* 52 and 100, not 64 and 116: the beam is a rim band from 172
+             * and the lower row's outer corners reached 181 where they were.
+             * Two pixels of clearance, measured rather than eyeballed. */
+            const int dy = (i < 3) ? 52 : 100;
+            s_h_tally_n[i] = mk_label(p, PS_TYPE_MICRO, C_DIMMER, dx,
+                                      dy + 12, "");
+            lv_obj_set_style_text_align(s_h_tally_n[i], LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_style_text_line_space(s_h_tally_n[i], 6, 0);
+            show(s_h_tally_n[i], false);
+        }
+        s_h_plain = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0, PH_HOME_SAY1_Y, "");
+        s_h_count = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_HOME_COUNT_Y, "");
     }
 
+    cold_begin();
     /* ---- BROWSE ----
      *
      * The answer to "I don't know what this device does". You read what a
@@ -879,98 +1652,169 @@ bool pharos_hud_create(void)
          * black around a little text; this gives each of the twenty-one an
          * identity you register before reading the name, and costs one arc. */
         s_b_rim      = mk_arc(p, PS_RING_R * 2 + 12, 3, C_ACCENT, 100, 135, 270);
+        /* A PICTURE, A NAME, WHAT IT DOES, START.
+         *
+         * The card was a coloured pill reading "watch", a name nobody knew,
+         * and two lines. It leads with a picture now - the keeper holding
+         * the kit of this detector's family - so the drawer reads at a
+         * glance: the antenna ones listen to Wi-Fi, the headphones to
+         * Bluetooth, the ear trumpet to sound. Two fixed lines rather than a
+         * wrapping block: lesson 3. */
+        s_b_pic = lv_image_create(p);
+        lv_obj_remove_flag(s_b_pic, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_b_pic, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_b_pic, pharos_keeper_family(PH_DOM_SYSTEM));
+        lv_image_set_scale(s_b_pic, 160); /* 256 = 1:1 */
+        lv_obj_align(s_b_pic, LV_ALIGN_CENTER, 0, PH_DRAWER_PIC_Y);
         s_b_kind     = mk_surface(p, 132, 32, 0, -150, C_TRACK, LV_OPA_COVER, 16);
-        s_b_kind_txt = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, -150, "");
-        s_b_name     = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, -88, "");
-        /* Two fixed lines rather than a wrapping block: lesson 3. The caller
-         * splits; the height never changes; nothing re-lays-out. */
-        s_b_l1 = mk_label(p, PS_TYPE_BODY, C_DIM, 0, -22, "");
-        s_b_l2 = mk_label(p, PS_TYPE_BODY, C_DIM, 0,  10, "");
-        s_b_pos      = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, 64, "");
+        show(s_b_kind, false);
+        s_b_kind_txt = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_DRAWER_POS_Y, "");
+        show(s_b_kind_txt, false);
+        s_b_name     = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_DRAWER_NAME_Y, "");
+        s_b_l1 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_DRAWER_L1_Y, "");
+        s_b_l2 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_DRAWER_L2_Y, "");
+        s_b_pos      = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_DRAWER_POS_Y, "");
         s_b_go       = mk_surface(p, 190, 56, 0, 130, C_ACCENT, LV_OPA_COVER, 28);
         s_b_go_txt   = mk_label(p, PS_TYPE_BODY, PS_VOID, 0, 130, "START");
     }
 
-    /* ---- LIVE ---- */
+    /* ---- LIVE: the HALO face ----
+     *
+     * Four archetypes share one set of widgets. What changes between them is
+     * which widgets are SHOWN, which is cheap, and never which widgets
+     * exist - a page that rebuilds its tree when the lens changes drops
+     * frames at exactly the moment somebody is looking at it. */
     {
         lv_obj_t *p = s_page[PAGE_LIVE];
 
-        s_l_track = mk_arc(p, PS_RING_R * 2, PS_RING_W, C_TRACK, 100, PS_GAUGE_START, PS_GAUGE_SWEEP);
-        s_l_ring  = mk_arc(p, PS_RING_R * 2, PS_RING_W, PS_GOOD, 0, PS_GAUGE_START, PS_GAUGE_SWEEP);
+        s_l_track = mk_arc(p, PH_RING_R * 2, PH_RING_W, C_TRACK, 100,
+                           PS_GAUGE_START, PS_GAUGE_SWEEP);
+        s_l_ring  = mk_arc(p, PH_RING_R * 2, PH_RING_W, PS_GOOD, 0,
+                           PS_GAUGE_START, PS_GAUGE_SWEEP);
 
-        /* The ceiling: a hard stop drawn as a TICK across the arc, never as a
-         * second band. Two bars of the same weight showing different numbers
-         * read as a bug rather than as a limit. */
-        s_l_ceil = mk_arc(p, PS_RING_R * 2, PS_RING_W + 8, PS_BAD, 0, PS_GAUGE_START, PS_GAUGE_SWEEP);
+        /* THE CEILING IS AN ARC, NOT A TICK, AND IT IS INSIDE THE TRACK.
+         *
+         * LUMEN drew it as a tick across the score arc and three separate
+         * people read it as "the score should be here". It is a RANGE -
+         * everything past it was unreachable by this observation - so it is
+         * drawn as one, on its own hairline inside the track. A second mark
+         * of the same weight on the same track reads as a fault. */
+        /* THE CEILING IS NOT AN ALARM, SO IT IS NOT A VERDICT COLOUR.
+         *
+         * Drawn in PS_BAD it was the brightest thing on a QUIET face - a
+         * long red arc down one side of a screen whose answer was "nothing
+         * here" - and it read as the finding. It is a LIMIT OF THE
+         * INSTRUMENT: "this observation could not have got past here". The
+         * tone contract already has a value for exactly that distinction and
+         * the point of it is that limits do not spend verdict colours. */
+        s_l_ceil = mk_arc(p, PH_CEIL_R * 2, PH_CEIL_W, pharos_theme()->denied, 0,
+                          PS_GAUGE_START, PS_GAUGE_SWEEP);
         lv_obj_set_style_arc_rounded(s_l_ceil, false, LV_PART_INDICATOR);
         lv_arc_set_angles(s_l_ceil, 0, 0);
 
-        /* THE RIBBON IS STRAIGHT NOW.
-         *
-         * The old one curved along an arc, which cost sixteen lv_line objects
-         * whose bounding boxes each spanned most of the screen - so one bar
-         * changing invalidated the whole panel. Straight bars have tight
-         * boxes. It also reads better: a timeline is a line. */
+        /* THE IDENTITY ROW. The fix for twenty-one lenses drawing twenty-one
+         * identical screens, and the first thing on the glass. */
+        for (unsigned i = 0; i < PH_GLYPH_MAX; i++) {
+            s_l_glyph[i] = mk_stroke(p, i);
+        }
+        s_l_name = mk_label(p, PS_TYPE_TITLE, C_ACCENT, 0, PH_Y_IDENT, "");
+
+        /* THE PULSE. Straight bars on a baseline - straight because sixteen
+         * curved lv_lines each had a panel-sized bounding box and cost 7% of
+         * this device's frames. The baseline is not decoration: sixteen
+         * seconds of nothing drawn as nothing cannot be told from a
+         * component that failed to render. */
+        s_l_base = mk_surface(p, PH_PULSE_W - 4, 1, 0,
+                              PH_Y_PULSE + PH_PULSE_H / 2 + 2, C_TRACK2,
+                              LV_OPA_COVER, 0);
         for (unsigned i = 0; i < PHAROS_DISP_HISTORY; i++) {
-            const int pitch = 14;
-            const int dx = -(int)(PHAROS_DISP_HISTORY - 1) * pitch / 2 + (int)i * pitch;
-            s_l_ribbon[i] = mk_surface(p, 7, 6, dx, PS_Y_RIBBON, C_TRACK,
-                                       LV_OPA_COVER, 3);
+            s_l_pulse[i] = mk_surface(p, PH_PULSE_BAR_W, PH_PULSE_MIN_H, 0,
+                                      PH_Y_PULSE, C_TRACK, LV_OPA_COVER, 3);
             s_ribbon_level[i] = 0xFF;
         }
 
-        s_l_sim = mk_label(p, PS_TYPE_LABEL, PS_WARN, 0, PS_Y_SIM,
-                           "SIMULATION - NOT THIS ROOM");
+        /* THE DRILL BANNER, in its own reserved band and the loudest colour
+         * in the system. A training lens showing FLOOD LIKELY was read once
+         * as a real attack on a real building; that must not be possible to
+         * repeat, so this never shares a band with anything. */
+        s_l_sim = mk_label(p, PS_TYPE_LABEL, PS_WARN, 0, PH_Y_SIM,
+                           "DRILL - NOT THE ROOM");
         lv_obj_add_flag(s_l_sim, LV_OBJ_FLAG_HIDDEN);
-        s_l_ctx    = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, PS_Y_CONTEXT, "");
+        s_l_ctx = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, PH_Y_SIM, "");
 
-        /* The word leads and the number supports it. The old face had this
-         * exactly backwards - 48 px of score above 26 px of meaning - which
-         * is why it read as a number generator rather than as a judgement. */
-        s_l_word   = mk_label(p, PS_TYPE_HERO,  C_TEXT, 0, PS_Y_HERO, "");
-        s_l_score  = mk_label(p, PS_TYPE_TITLE, C_DIM,  0, PS_Y_METRIC, "");
-        s_l_detail = mk_label(p, PS_TYPE_LABEL, C_DIM,  0, PS_Y_DETAIL, "");
+        /* The word leads and the number supports it. */
+        s_l_word   = mk_label(p, PS_TYPE_HERO,  C_TEXT, 0, PH_Y_HERO, "");
+        s_l_score  = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_Y_METRIC, "");
+        s_l_detail = mk_label(p, PS_TYPE_LABEL, C_DIM,  0, PH_Y_DETAIL, "");
 
-        const int16_t cw = ps_chip_w(PHAROS_DISP_FAMILIES);
-        for (unsigned i = 0; i < PHAROS_DISP_FAMILIES; i++) {
-            const int total = cw * PHAROS_DISP_FAMILIES
-                            + PS_CARD_GAP * (PHAROS_DISP_FAMILIES - 1);
-            const int dx = -total / 2 + (int)i * (cw + PS_CARD_GAP) + cw / 2;
-            s_l_chip[i]     = mk_surface(p, cw, 30, dx, PS_Y_CHIPS, C_TRACK,
-                                         LV_OPA_COVER, 15);
-            /* A lit chip gets a hairline edge as well as a fill. Fill alone
-             * is ambiguous at these sizes against a coloured aura. */
-            lv_obj_set_style_border_width(s_l_chip[i], 1, 0);
-            lv_obj_set_style_border_opa(s_l_chip[i], LV_OPA_TRANSP, 0);
-            s_l_chip_txt[i] = mk_label(p, PS_TYPE_LABEL, C_DIMMER, dx, PS_Y_CHIPS, "");
-            show(s_l_chip[i], false);
-            show(s_l_chip_txt[i], false);
+        /* THE EVIDENCE BAR replaces four fixed chips whose only information
+         * was on/off. Segment width is that family's contribution and the
+         * fill is how confident the signature behind it is. */
+        for (unsigned i = 0; i < PH_EV_MAX; i++) {
+            s_l_ev[i] = mk_surface(p, PH_EV_MIN_W, PH_EV_H, 0, PH_Y_EVIDENCE,
+                                   C_TRACK2, LV_OPA_COVER, PH_EV_H / 2);
+            lv_obj_set_style_border_width(s_l_ev[i], 2, 0);
+            lv_obj_set_style_border_opa(s_l_ev[i], LV_OPA_TRANSP, 0);
+            s_l_ev_txt[i] = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0,
+                                     PH_Y_EVLABEL, "");
+            show(s_l_ev[i], false);
+            show(s_l_ev_txt[i], false);
+            s_l_ev_x[i] = 0;
+            s_l_ev_w[i] = 0;
         }
 
-        s_l_why     = mk_label(p, PS_TYPE_LABEL, C_DIM,    0, PS_Y_ACTION - 26, "");
-        /* BOTH ACTION LINES, AT THE OFFSETS THEIR CAPACITY IS MEASURED AT.
+        s_l_why    = mk_label(p, PS_TYPE_LABEL, C_TEXT,   0, PH_Y_WHY, "");
+        s_l_action = mk_label(p, PS_TYPE_LABEL, C_ACCENT, 0, PH_Y_ACTION, "");
+        s_l_keeper = lv_image_create(p);
+        lv_obj_remove_flag(s_l_keeper, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_l_keeper, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_l_keeper, pharos_keeper_image(PH_MOOD_CALM));
+        s_l_mood = PH_MOOD_CALM;
+        lv_image_set_scale(s_l_keeper, PH_LIVE_KEEPER_SCALE);
+        lv_obj_align(s_l_keeper, LV_ALIGN_CENTER, 0, PH_LIVE_KEEPER_Y);
+        float_start(s_l_keeper);
+        show(s_l_keeper, false);
+        s_l_purpose = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_LIVE_PURPOSE_Y, "");
+        for (unsigned i = 0; i < LIVE_SAY_N; i++) {
+            s_l_say[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0,
+                                  PH_LIVE_SAY_Y + (int)i * PH_LIVE_SAY_STEP, "");
+        }
+        /* HALO gives the action ONE line and a size that steps down, rather
+         * than two fixed rows at two different widths. The two-row split
+         * budgeted both rows at the first row's capacity, so a second line of
+         * 21 to 27 characters was cut twice and arrived as "ordinary in a."
+         * One line, measured where it is drawn, is both simpler and wider:
+         * the action band holds 23 characters by the band rule against 9 by
+         * the radius the old one used. */
+        s_l_action2 = NULL;
+
+        /* THE BOTTOM STRIP HAS THREE STOPS, SO IT GETS THREE PIPS.
          *
-         * The second one was declared, cleared on the idle path and written to
-         * on the live path - and never built. Both setters begin `if (!o)
-         * return;`, so every write to it was a silent no-op and the device has
-         * never once shown the half of the advice that says what to DO. The
-         * split logic shipped; the label it splits into did not.
-         *
-         * They are drawn at exactly PS_Y_ACTION and PS_Y_ACTION2 because that
-         * is where ps_capacity() is asked how much fits. The first line used to
-         * be nudged 4 px down from the offset it was measured at, which quietly
-         * bought it two characters of credit the chord does not have. */
-        s_l_action  = mk_label(p, PS_TYPE_LABEL, C_ACCENT, 0, PS_Y_ACTION, "");
-        s_l_action2 = mk_label(p, PS_TYPE_LABEL, C_ACCENT, 0, PS_Y_ACTION2, "");
+         * Every face used to carry the sentence "tap for the whole story",
+         * which says the same thing twenty-one times and takes the room the
+         * advice needed. */
+        /* Only the one that says WHERE YOU ARE. Three pips cost three
+         * objects on a page that is already the heaviest on the device, and
+         * two of them were always the same colour. */
+        s_l_stop[0] = mk_surface(p, 6, 6, 0, PH_Y_FOOT, C_DIM, LV_OPA_COVER, 3);
+        /* ...and now not even that one: the row's page dots sit 12 px below
+         * it and say where you are for every page, so this pip read as a
+         * stray sixth dot. Built (nothing else changes) and hidden. */
+        show(s_l_stop[0], false);
+        s_l_stop[1] = NULL;
+        s_l_stop[2] = NULL;
     }
 
+    cold_begin();
     /* ---- ADVICE ----
      *
      * Seven lines down the middle of the circle, where the chord is widest.
      * Fixed labels at fixed offsets, never a wrapping one - see lesson 4. */
     {
         lv_obj_t *p = s_page[PAGE_ADVICE];
-        s_a_title = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, -150, "");
+        /* The page's name in the accent, like every other page's header -
+         * dim grey read as a footnote on a page that is otherwise empty. */
+        s_a_title = mk_label(p, PS_TYPE_TITLE, C_ACCENT, 0, -150, "");
         for (unsigned i = 0; i < HUD_ADVICE_LINES; i++) {
             const int dy = (int)i * HUD_ADVICE_STEP;
             s_a_line[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0, dy, "");
@@ -978,10 +1822,113 @@ bool pharos_hud_create(void)
         s_a_hint = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, 150, "");
     }
 
+    /* ---- CARD ---- */
+    {
+        lv_obj_t *p = s_page[PAGE_CARD];
+        s_c_keeper = lv_image_create(p);
+        lv_obj_remove_flag(s_c_keeper, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_c_keeper, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_c_keeper, pharos_keeper_image(PH_MOOD_ALARM));
+        s_c_mood = PH_MOOD_ALARM;
+        lv_obj_align(s_c_keeper, LV_ALIGN_CENTER, 0, PH_CARD_KEEPER_Y);
+        float_start(s_c_keeper);
+        /* The kind of thing, on a tinted pill - the same chip the list's
+         * cards use, so a card and its row read as the same object. */
+        s_c_pill   = mk_surface(p, 120, 26, 0, PH_CARD_KICKER_Y, C_TRACK2,
+                                LV_OPA_COVER, 13);
+        s_c_kicker = mk_label(p, PS_TYPE_LABEL, PS_BAD, 0, PH_CARD_KICKER_Y, "");
+        s_c_title  = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_CARD_TITLE_Y, "");
+        s_c_when   = mk_label(p, PS_TYPE_MICRO, C_DIM,  0, PH_CARD_WHEN_Y, "");
+        for (unsigned i = 0; i < CARD_LINES; i++) {
+            s_c_line[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0,
+                                   PH_CARD_TEXT_Y + (int)i * CARD_STEP, "");
+        }
+        s_c_hint = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_CARD_HINT_Y, "");
+    }
+
+    /* ---- STORY ---- */
+    {
+        lv_obj_t *p = s_page[PAGE_STORY];
+        s_st_title = mk_label(p, PS_TYPE_TITLE, C_ACCENT, 0, PH_STORY_TITLE_Y, "What I found");
+        s_st_sum   = mk_label(p, PS_TYPE_MICRO, C_DIM, 0, PH_STORY_SUM_Y, "");
+        const int stack = PHAROS_HUD_ROWS * PS_CARD_H + (PHAROS_HUD_ROWS - 1) * PS_CARD_GAP;
+        for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
+            /* The detail page's own row geometry - see s_zone_row. */
+            const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP)
+                         + PS_CARD_H / 2 + 8;
+            const int16_t half = pr_chord_halfwidth(PR_SAFE_R,
+                (int16_t)(dy >= 0 ? dy + PS_CARD_H / 2 : dy - PS_CARD_H / 2));
+            const int w = (half - 6) * 2;
+            s_st_card[i] = mk_surface(p, w, PS_CARD_H, 0, dy, C_TRACK2,
+                                      LV_OPA_COVER, 16);
+            s_st_bar[i] = mk_surface(s_st_card[i], 5, PS_CARD_H - 16, 0, 0,
+                                     C_ACCENT, LV_OPA_COVER, 3);
+            lv_obj_align(s_st_bar[i], LV_ALIGN_LEFT_MID, 8, 0);
+
+            const int age_w = 74, pad = 22, chev_w = 16;
+            const int txt_w = w - pad - age_w - chev_w - 16;
+            lv_obj_t *const lab[2] = { NULL, NULL };
+            (void)lab;
+            s_st_kick[i] = lv_label_create(s_st_card[i]);
+            s_st_name[i] = lv_label_create(s_st_card[i]);
+            lv_obj_t *const two[2] = { s_st_kick[i], s_st_name[i] };
+            const ps_type_t ty[2] = { PS_TYPE_MICRO, PS_TYPE_LABEL };
+            const int oy[2] = { -11, 10 };
+            for (unsigned k = 0; k < 2; k++) {
+                lv_obj_remove_flag(two[k], LV_OBJ_FLAG_SCROLLABLE);
+                lv_obj_remove_flag(two[k], LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_set_style_text_font(two[k], font_of(ty[k]), 0);
+                lv_obj_set_style_text_color(two[k], lv_color_hex(C_TEXT), 0);
+                /* One line, pinned - see the LONG_DOT note on the detail
+                 * page: a free height lets it wrap out of the card. */
+                lv_obj_set_size(two[k], txt_w, lv_font_get_line_height(font_of(ty[k])));
+                lv_label_set_long_mode(two[k], LV_LABEL_LONG_DOT);
+                lv_obj_set_style_text_align(two[k], LV_TEXT_ALIGN_LEFT, 0);
+                lv_label_set_text(two[k], "");
+                lv_obj_align(two[k], LV_ALIGN_LEFT_MID, pad, oy[k]);
+            }
+            s_st_age[i] = lv_label_create(s_st_card[i]);
+            lv_obj_remove_flag(s_st_age[i], LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(s_st_age[i], LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_text_font(s_st_age[i], font_of(PS_TYPE_MICRO), 0);
+            lv_obj_set_style_text_color(s_st_age[i], lv_color_hex(C_DIM), 0);
+            lv_obj_set_size(s_st_age[i], age_w,
+                            lv_font_get_line_height(font_of(PS_TYPE_MICRO)));
+            lv_label_set_long_mode(s_st_age[i], LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_align(s_st_age[i], LV_TEXT_ALIGN_RIGHT, 0);
+            lv_label_set_text(s_st_age[i], "");
+            lv_obj_align(s_st_age[i], LV_ALIGN_RIGHT_MID, -(chev_w + 10), 0);
+            s_st_chev[i] = lv_label_create(s_st_card[i]);
+            lv_obj_remove_flag(s_st_chev[i], LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_text_font(s_st_chev[i], font_of(PS_TYPE_LABEL), 0);
+            lv_obj_set_style_text_color(s_st_chev[i], lv_color_hex(C_DIMMER), 0);
+            lv_label_set_text(s_st_chev[i], ">");
+            lv_obj_align(s_st_chev[i], LV_ALIGN_RIGHT_MID, -10, 0);
+            show(s_st_card[i], false);
+        }
+        s_st_foot = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_STORY_FOOT_Y, "");
+        s_st_hint = mk_label(p, PS_TYPE_MICRO, C_ACCENT, 0, PH_STORY_HINT_Y, "");
+
+        s_st_keeper = lv_image_create(p);
+        lv_obj_remove_flag(s_st_keeper, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_st_keeper, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_st_keeper, pharos_keeper_image(PH_MOOD_READ_A));
+        s_st_mood = PH_MOOD_READ_A;
+        lv_obj_align(s_st_keeper, LV_ALIGN_CENTER, 0, PH_STORY_KEEPER_Y);
+        float_start(s_st_keeper);
+        s_st_e1 = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_STORY_E1_Y, "Nothing yet");
+        s_st_e2 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_STORY_E2_Y,
+                           "I'm listening, and I'll");
+        s_st_e3 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_STORY_E2_Y + 24,
+                           "tell you the moment I do.");
+    }
+
     /* ---- DETAIL ---- */
     {
         lv_obj_t *p = s_page[PAGE_DETAIL];
-        s_d_title = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, -196, "");
+        /* The page's name, in the house gold: it is the one thing that says
+         * where you are, and dim grey on the rim read as a footnote. */
+        s_d_title = mk_label(p, PS_TYPE_LABEL, C_ACCENT, 0, -196, "");
         /* Pulled in from +/-110. At dy=-166 the chord is narrow and two
          * headers have to share it; the outer corner of each was landing
          * outside the safe radius, which the render bounds check caught. */
@@ -1118,6 +2065,14 @@ bool pharos_hud_create(void)
             show(s_g_pip[i], false);
         }
 
+        s_g_keeper = lv_image_create(p);
+        lv_obj_remove_flag(s_g_keeper, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_g_keeper, LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_g_keeper, pharos_keeper_image(PH_MOOD_HAPPY));
+        s_g_mood = PH_MOOD_HAPPY;
+        lv_obj_align(s_g_keeper, LV_ALIGN_CENTER, 0, PH_GUIDE_KEEPER_Y);
+        float_start(s_g_keeper);
+        show(s_g_keeper, false);
         s_g_title = mk_label(p, PS_TYPE_TITLE, C_TEXT,   0, PS_Y_GUIDE_TITLE, "");
         s_g_l1    = mk_label(p, PS_TYPE_BODY,  C_DIM,    0, PS_Y_GUIDE_L1, "");
         s_g_l2    = mk_label(p, PS_TYPE_BODY,  C_DIM,    0, PS_Y_GUIDE_L2, "");
@@ -1179,6 +2134,7 @@ bool pharos_hud_create(void)
         }
     }
 
+    cold_end();
     /* ---- toast ---- */
     s_toast = mk_label(scr, PS_TYPE_LABEL, PS_VOID, 0, 150, "");
     lv_obj_set_style_bg_color(s_toast, lv_color_hex(C_ACCENT), 0);
@@ -1220,6 +2176,8 @@ bool pharos_hud_create(void)
     s_zone_start = mk_zone(scr, 210, 72, 0, 130, nav_event, PHAROS_NAV_SELECT);
     show(s_zone_start, false);
 
+    long_press_time_apply();
+
     s_zone_page[0] = mk_zone(scr, 300, 74, 0, -186, nav_event, PHAROS_NAV_PREV);
     s_zone_page[1] = mk_zone(scr, 300, 74, 0,  186, nav_event, PHAROS_NAV_NEXT);
     show(s_zone_page[0], false);
@@ -1229,7 +2187,12 @@ bool pharos_hud_create(void)
     s_built = true;
     s_current = PAGE_N; /* force the first page_show through */
     page_show(PAGE_SPLASH);
-    ESP_LOGI(TAG, "LUMEN face built");
+    ESP_LOGI(TAG, "face built: %u KB of internal RAM (%u -> %u KB free)",
+             (unsigned)((s_int_before - heap_caps_get_free_size(
+                 MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)) / 1024),
+             (unsigned)(s_int_before / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL |
+                                                MALLOC_CAP_DMA) / 1024));
     return true;
 }
 
@@ -1247,6 +2210,15 @@ void pharos_hud_rebuild(void)
     s_built = false;
     s_aura_rgb = 0xFFFFFFFFu;
     s_zones_detail = -1;
+    s_pg_at = -2;
+    s_c_mood = PH_MOOD_N;
+    s_g_mood = PH_MOOD_N;
+    s_st_mood = PH_MOOD_N;
+    s_l_mood = PH_MOOD_N;
+    s_b_dom = -1;
+    s_l_glyph_dom = -1;
+    s_l_glyph_len = -1;
+    s_s_step = 99;
     /* EVERY DIRTY-CHECK CACHE, NOT SOME OF THEM.
      *
      * A rebuild destroys the widgets and makes new ones, so any cache that
@@ -1312,6 +2284,38 @@ void pharos_hud_splash(const char *version, bool fence_clean)
         lv_anim_start(&a);
     }
     set_arc_rgb(s_s_ring, fence_clean ? PS_GOOD : PS_BAD);
+
+    /* THE INTRO. The keeper is asleep with its lamp out; it wakes, the lamp
+     * lights, it smiles, it sparkles - while the ring sweeps closed and the
+     * name, then the version and the fence, fade in under it. A second and a
+     * half, run once, which is how long the splash is up anyway. */
+    s_s_step = 99;
+    lv_anim_delete(s_s_keeper, splash_step_cb);
+    {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_s_keeper);
+        lv_anim_set_exec_cb(&a, splash_step_cb);
+        lv_anim_set_values(&a, 0, 3);
+        lv_anim_set_duration(&a, 1300);
+        lv_anim_start(&a);
+    }
+    {
+        lv_obj_t *const o[] = { s_s_name, s_s_ver, s_s_fence };
+        for (unsigned i = 0; i < 3; i++) {
+            lv_anim_delete(o[i], opa_anim_cb);
+            lv_obj_set_style_opa(o[i], LV_OPA_TRANSP, 0);
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, o[i]);
+            lv_anim_set_exec_cb(&a, opa_anim_cb);
+            lv_anim_set_values(&a, 0, 255);
+            lv_anim_set_delay(&a, 450 + i * 250);
+            lv_anim_set_duration(&a, 400);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_anim_start(&a);
+        }
+    }
     set_text(s_s_ver, version ? version : "");
     set_text(s_s_fence, fence_clean ? "RECEIVE ONLY - FENCE CLEAN"
                                     : "FENCE NOT PROVEN");
@@ -1330,10 +2334,22 @@ void pharos_hud_splash(const char *version, bool fence_clean)
  * than as a second, unrelated ring.
  *
  * Degrees clockwise from 12 o'clock, matching pr_polar(). */
+/* WHERE A WATCH DOT SITS. ONE ANSWER, NOT TWO.
+ *
+ * This used to compute its own 225 + 270*i/(n-1) while ph_beam_deg()
+ * computed the same ring in pharos_halo.c, host-tested, from its own
+ * constants. Two copies of one geometry is a bug waiting for somebody to
+ * edit one of them - and somebody did: narrowing the dot arc to 200 degrees
+ * so the end dots stopped landing on the tally moved the BEAM and left the
+ * DOTS where they were, so the lamp pointed at empty rim and a dot still
+ * sat on the "S" of SKIMMERS. The host suite passed, because the host suite
+ * can only see the copy that lives in the engine.
+ *
+ * The beam and the dots describe the same ring, so they ask the same
+ * function. ph_beam_deg(i, i, ...) is its steady state. */
 static float home_dot_deg(unsigned i, unsigned n)
 {
-    if (n <= 1u) return 0.0f;
-    return 225.0f + 270.0f * (float)i / (float)(n - 1u);
+    return ph_beam_deg(i, i, n, 0);
 }
 
 static uint32_t home_dot_colour(uint8_t st)
@@ -1382,8 +2398,11 @@ void pharos_hud_home(const struct pharos_hud_home *h)
          * 168 and PS_RING_R - 28 = 178, so every clearance pd_ring_layout()
          * proved was proved about a ring ten pixels from the drawn one. */
         const pr_point_t pt = pr_polar(ring.r_dot, home_dot_deg(i, n));
+        /* The live watch is BIGGER as well as lit. The beam says which one
+         * is listening; the dot should say the same thing on its own, for
+         * the glance that lands on the rim rather than the middle. */
         const bool active = ((int)i == h->active);
-        const int size = active ? 20 : 14;
+        const int size = active ? 22 : 13;
         lv_obj_set_size(s_h_dot[i], size, size);
         lv_obj_align(s_h_dot[i], LV_ALIGN_CENTER, pt.x - PR_CX, pt.y - PR_CY);
         set_bg(s_h_dot[i], home_dot_colour(h->state[i]));
@@ -1421,8 +2440,28 @@ void pharos_hud_home(const struct pharos_hud_home *h)
         const bool named = h->label_on[i] && h->label[i] && h->label[i][0] &&
                            pd_ring_label_fits(&ring, i, n, this_w,
                                               (int16_t)PS_TYPE_PX[PS_TYPE_LABEL]);
-        show(s_h_name[i], named);
-        if (named) {
+        /* THE NAMES COME OFF THE RING, AND THAT IS THE FIX.
+         *
+         * Sixteen watch names do not fit on a 466 px circle - the layout
+         * knows it, which is why there is capacity-aware, worst-first
+         * selection machinery to choose a few. The real answer is that
+         * none of them belong here. Photographed with the tally in place,
+         * ROSTER sat on top of CENSUS and WATCH sat on top of NETWORKS:
+         * two different things competing for the same ring, and the one
+         * that lost was the one somebody actually wanted.
+         *
+         * You answer "is anything wrong" by counting the dots that are not
+         * green. WHICH watch matters only once you have decided to look,
+         * and then it is one name, in the middle, where there is room for
+         * it. The previous design system reached the same conclusion and
+         * the labels crept back.
+         *
+         * The selection machinery above is left intact and unused on
+         * purpose: it is what the TOOLS drawer will need. */
+        const bool draw_name = false;
+        (void)named;
+        show(s_h_name[i], draw_name);
+        if (draw_name) {
             const int16_t lr = pd_ring_label_r(&ring, i);
             const pr_point_t lp = pr_polar(lr, home_dot_deg(i, n));
             /* Truncated to what the geometry can place; the full name is on
@@ -1443,19 +2482,72 @@ void pharos_hud_home(const struct pharos_hud_home *h)
 
     const uint32_t rgb = ps_alert_colour(h->worst_state);
     aura_set(rgb);
-    set_arc_rgb(s_h_ring, rgb);
-    set_arc_value(s_h_ring, h->worst_score);
+
+    /* THE BEAM, swept to the watch holding the radio.
+     *
+     * The dots say what each watch last found; only this says which one is
+     * listening NOW. Repositioned just when the active watch changes - the
+     * arcs are otherwise untouched, so a steady screen invalidates nothing.
+     *
+     * It stops short of the dots on purpose. An earlier version reached past
+     * them and lit every watch it crossed, which reads as six detectors
+     * reporting at once - the exact claim the faded-dot scheme exists to
+     * avoid making. */
+    if (h->active != s_h_beam_at) {
+        s_h_beam_at = h->active;
+        const bool on = (h->active >= 0 && n > 0);
+        for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
+            show(s_h_beam[i], on);
+            if (!on) {
+                continue;
+            }
+            const float deg = ph_beam_deg((unsigned)h->active,
+                                          (unsigned)h->active, n, 0);
+            /* lv_arc angles run from 3 o'clock; pharos bearings run from 12.
+             * Ninety degrees between two conventions is the single easiest
+             * mistake to make on this panel and it has been made twice. */
+            /* Each span is centred on the same bearing and differs only in
+             * how wide it is, so they nest and the overlap is what makes
+             * the core bright. */
+            const float w = (float)k_beam_deg[i];
+            const float a0 = deg - 90.0f - w / 2.0f;
+            lv_arc_set_angles(s_h_beam[i], (int32_t)a0, (int32_t)(a0 + w));
+        }
+    }
+    for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
+        /* Bright at the lamp, almost gone at the rim. Same rule as above:
+         * the colour is dirty-checked inside set_arc_rgb and the opacity
+         * has to be, or three arcs invalidate themselves every frame for a
+         * value that only changes when the verdict does. */
+        set_arc_rgb(s_h_beam[i], rgb);
+        if (lv_obj_get_style_arc_opa(s_h_beam[i], LV_PART_INDICATOR) !=
+            (lv_opa_t)k_beam_opa[i]) {
+            lv_obj_set_style_arc_opa(s_h_beam[i], (lv_opa_t)k_beam_opa[i],
+                                     LV_PART_INDICATOR);
+        }
+    }
 
     set_text(s_h_clock, h->clock);
-    set_text_fit_r(s_h_word, PS_TYPE_HERO, PS_Y_HERO, PS_INNER_R, h->headline);
-    set_fg(s_h_word, (h->worst_state == 0) ? C_TEXT : rgb);
-    set_text_fit_r(s_h_sub, PS_TYPE_BODY, PS_Y_METRIC, PS_INNER_R, h->sub);
+    if (s_h_keeper && h->mood < PH_MOOD_N && h->mood != s_h_keeper_mood) {
+        s_h_keeper_mood = h->mood;
+        lv_image_set_src(s_h_keeper, pharos_keeper_image(h->mood));
+        keeper_shiver(s_h_keeper, mood_is_alarm(h->mood));
+    }
 
-    /* The one name on this screen, and it is always legible because there is
-     * only ever one of it. */
-    const char *act = (h->active >= 0 && h->active < (int)n) ? h->label[h->active] : NULL;
-    set_text_fit_r(s_h_active, PS_TYPE_LABEL, PS_Y_DETAIL + 16, PS_INNER_R,
-                   act ? act : "");
+    set_line_fit(s_h_word, PH_HOME_WORD_Y, PS_TYPE_HERO, PS_TYPE_BODY, h->headline);
+    set_fg(s_h_word, (h->worst_state == 0) ? C_TEXT : rgb);
+    /* WHAT THE KEEPER SAYS: what is going on, then what to do about it. */
+    set_line_fit(s_h_plain, PH_HOME_SAY1_Y, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                 h->plain ? h->plain : "");
+    set_line_fit(s_h_sub, PH_HOME_SAY2_Y, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                 h->sub ? h->sub : "");
+    set_fg(s_h_sub, (h->worst_state == 0) ? C_DIM : rgb);
+    for (unsigned i = 0; i < 6; i++) {
+        show(s_h_tally_n[i], false);
+    }
+    set_line_fit(s_h_count, PH_HOME_COUNT_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                 h->counts ? h->counts : "");
+
 }
 
 int pharos_hud_home_hit(int16_t x, int16_t y)
@@ -1464,7 +2556,12 @@ int pharos_hud_home_hit(int16_t x, int16_t y)
     /* Same layout the paint used, so the thing you press is the thing you
      * saw. A separate hit-test table is a second source of truth. */
     for (unsigned i = 0; i < s_h_n; i++) {
-        const pr_point_t pt = pr_polar(PS_RING_R - 28, home_dot_deg(i, s_h_n));
+        /* PD_RING_DOT_R, not PS_RING_R - 28. They happen to be the same
+         * number today and that is luck: this file has already shipped a
+         * layout that proved its clearances about r=168 while the HUD drew
+         * at 178, and the hit test is the half nobody photographs. The
+         * thing you press must be derived from the thing you saw. */
+        const pr_point_t pt = pr_polar(PD_RING_DOT_R, home_dot_deg(i, s_h_n));
         const int dx = (int)x - pt.x, dy = (int)y - pt.y;
         /* 30 px of slop, not 7: the dot is the TARGET, not the button. A
          * fingertip is ~9 mm and the dots are 14 px apart from nothing. */
@@ -1474,6 +2571,13 @@ int pharos_hud_home_hit(int16_t x, int16_t y)
 }
 
 /* ---- BROWSE ----------------------------------------------------------- */
+
+void pharos_hud_browse_family(int dom)
+{
+    if (!s_built || dom == s_b_dom) return;
+    s_b_dom = dom;
+    lv_image_set_src(s_b_pic, pharos_keeper_family((ph_domain_t)dom));
+}
 
 /* Split a summary onto two fixed lines at a word boundary. Fixed lines rather
  * than wrapping is lesson 3; splitting on a space rather than mid-word is
@@ -1547,22 +2651,19 @@ void pharos_hud_browse(const char *name, const char *summary, const char *team,
     page_show(PAGE_BROWSE);
     toast_tick();
 
-    set_text_fit_r(s_b_name, PS_TYPE_TITLE, -88, PS_INNER_R, name);
+    set_text_fit_r(s_b_name, PS_TYPE_TITLE, PH_DRAWER_NAME_Y, PS_INNER_R, name);
     set_fg(s_b_name, C_TEXT);
 
-    set_text(s_b_kind_txt, team ? team : "");
-    set_bg(s_b_kind, ps_tint(rgb ? rgb : C_ACCENT, 34));
-    set_fg(s_b_kind_txt, rgb ? rgb : C_ACCENT);
-
     char l1[40], l2[40];
-    unsigned cap = ps_capacity(PS_TYPE_BODY, -22, PS_INNER_R);
+    unsigned cap = ps_capacity(PS_TYPE_LABEL, PH_DRAWER_L2_Y + 8, PS_INNER_R);
     if (cap > 39u) cap = 39u;
     split_two(summary, cap, cap, l1, sizeof l1, l2, sizeof l2);
     set_text(s_b_l1, l1);
     set_text(s_b_l2, l2);
 
-    char pos[24];
-    snprintf(pos, sizeof pos, "%u of %u", index + 1u, total);
+    char pos[40];
+    snprintf(pos, sizeof pos, "%s - %u of %u", team ? team : "",
+             index + 1u, total);
     set_text(s_b_pos, pos);
 
     set_bg(s_b_go, rgb ? rgb : C_ACCENT);
@@ -1572,27 +2673,9 @@ void pharos_hud_browse(const char *name, const char *summary, const char *team,
 
 /* ---- LIVE ------------------------------------------------------------- */
 
-static void ribbon_set(unsigned i, uint8_t level, uint32_t rgb)
+void pharos_hud_live_purpose(const char *purpose)
 {
-    if (i >= PHAROS_DISP_HISTORY) return;
-    if (s_ribbon_level[i] == level) return;
-    s_ribbon_level[i] = level;
-
-    /* OLDER IS DIMMER.
-     *
-     * history[] is oldest-first, and drawing all sixteen seconds at one
-     * intensity made the ribbon read as a static pattern rather than as time
-     * passing. Fading the tail gives it direction: the bright end is NOW. */
-    const uint8_t age_opa = (uint8_t)(96u + (159u * i) / (PHAROS_DISP_HISTORY - 1u));
-    lv_obj_set_style_bg_opa(s_l_ribbon[i], level ? age_opa : 90u, 0);
-    /* 6 px minimum so a quiet stretch is a visible baseline rather than a
-     * gap - a timeline with nothing on it is information, and a hole in the
-     * ribbon reads as a rendering fault. */
-    int h = 6 + ((int)level * 40) / 255;
-    lv_obj_set_size(s_l_ribbon[i], 7, h);
-    lv_obj_align(s_l_ribbon[i], LV_ALIGN_CENTER,
-                 lv_obj_get_x_aligned(s_l_ribbon[i]), PS_Y_RIBBON);
-    set_bg(s_l_ribbon[i], level ? rgb : C_TRACK);
+    s_l_purpose_txt = purpose;
 }
 
 void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
@@ -1602,106 +2685,225 @@ void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
     page_show(PAGE_LIVE);
     toast_tick();
 
+    /* The lens NAME, for the identity row. The id is dotted (`wifi.watch`)
+     * and the row wants the part a person says out loud. */
+    char name[16];
+    {
+        const char *dot = lens ? strchr(lens, '.') : NULL;
+        const char *n = dot ? dot + 1 : (lens ? lens : "");
+        unsigned k = 0;
+        for (; n[k] && k + 1 < sizeof(name); k++) {
+            name[k] = (char)((n[k] >= 'a' && n[k] <= 'z') ? n[k] - 32 : n[k]);
+        }
+        name[k] = '\0';
+    }
+    ident_set(lens, name);
+
     if (!d) {
         aura_set(ps_tint(C_ACCENT, 60));
         set_text(s_l_word, "STARTING");
         set_fg(s_l_word, C_DIM);
         set_text(s_l_score, "");
-        set_text_fit_r(s_l_ctx, PS_TYPE_LABEL, PS_Y_CONTEXT, PS_INNER_R, lens);
         set_text(s_l_detail, "");
         set_text(s_l_why, "");
-        set_text_fit(s_l_action, PS_TYPE_LABEL, PS_Y_ACTION, "listening");
-        set_text(s_l_action2, "");
+        set_line_fit(s_l_action, PH_Y_ACTION, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                     "listening");
         set_arc_value(s_l_ring, 0);
-        for (unsigned i = 0; i < PHAROS_DISP_FAMILIES; i++) {
-            show(s_l_chip[i], false);
-            show(s_l_chip_txt[i], false);
+        show(s_l_track, true);
+        show(s_l_ring, true);
+        show(s_l_ceil, false);
+        for (unsigned i = 0; i < PH_EV_MAX; i++) {
+            show(s_l_ev[i], false);
+            show(s_l_ev_txt[i], false);
         }
         show(s_l_sim, false);
         return;
     }
 
-    /* COLOUR first. */
+    /* THE ARCHETYPE DECIDES THE SHAPE AND WHERE THE COLOUR COMES FROM.
+     *
+     * A lens does not choose this and cannot get it wrong - it is derived
+     * from the two flags the display contract already carried. That is what
+     * stops a count being drawn under a threat gauge, and what stops a face
+     * deriving alarm from a number that is not alarm: Locate going red as
+     * you walk toward your own target, sys.audit going red at a full
+     * battery. Both of those shipped. */
+    const ph_domain_t dom = ph_domain_of(lens);
+    const ph_face_t face = ph_archetype_of(d);
     const uint32_t rgb = rgb_override ? rgb_override
-                       : (d->has_alert ? ps_alert_colour(d->alert)
-                                       : ps_score_colour(d->score));
-    aura_set(rgb);
-    set_arc_rgb(s_l_ring, rgb);
-    set_arc_value(s_l_ring, d->has_score ? d->score : 0);
+                                      : ph_face_colour(face, d, dom);
+    const bool gauge = ph_face_has_gauge(face);
 
-    /* The ceiling tick: where this observation could not have got past. */
-    if (d->has_score && d->ceiling > 0 && d->ceiling < 100) {
-        /* Relative to the arc's rotation, which already carries the start.
-         * See PS_GAUGE_START - this used to add it a second time. */
+    aura_set(rgb);
+    show(s_l_track, gauge);
+    show(s_l_ring, gauge);
+    if (gauge) {
+        set_arc_rgb(s_l_ring, rgb);
+        set_arc_value(s_l_ring, d->score);
+    }
+
+    /* The ceiling, as the range it is: from the ceiling to the end of the
+     * scale, on its own hairline inside the track. */
+    if (gauge && d->ceiling > 0 && d->ceiling < 100) {
         const int32_t at = ps_gauge_tick((uint8_t)d->ceiling);
-        lv_arc_set_angles(s_l_ceil, at, at + 2);
+        lv_arc_set_angles(s_l_ceil, at, PS_GAUGE_SWEEP);
         show(s_l_ceil, true);
     } else {
         show(s_l_ceil, false);
     }
 
-    /* WORD second, and it is the biggest thing on the glass. */
-    set_text_fit_r(s_l_word, PS_TYPE_HERO, PS_Y_HERO, PS_INNER_R, d->band);
+    /* WORD. The biggest thing on the glass, and it steps down rather than
+     * being cut - "BUSY AIRSPACE" is thirteen characters and the hero band
+     * does not hold it at 36 px. */
+    set_line_fit(s_l_word, PH_Y_HERO, PS_TYPE_HERO, PS_TYPE_BODY, d->band);
     set_fg(s_l_word, rgb);
 
-    /* NUMBER third, deliberately smaller than the word it supports. */
-    char num[24];
-    if (d->has_score) {
-        if (d->ceiling > 0 && d->ceiling < 100) {
-            snprintf(num, sizeof num, "%u / %u", d->score, d->ceiling);
+    /* NUMBER.
+     *
+     * THE "85 / 96" IS GONE, AND THAT IS THE POINT OF THE ARCHETYPE.
+     *
+     * The old face printed score-over-ceiling in the same slot where Survey
+     * printed a count of networks and Ring printed "11 of 16" - three
+     * different kinds of quantity in one place, under a gauge that was
+     * measuring only one of them. The ceiling is on the arc now, where it is
+     * a range rather than a denominator, so the number is just the number.
+     * A STATE has none at all. */
+    /* The keeper, or the number. */
+    const bool keeper = (face != PH_FACE_COUNT);
+    show(s_l_keeper, keeper);
+    if (keeper) {
+        uint8_t lv;
+        if (d->has_alert) {
+            lv = d->alert > 3u ? 3u : d->alert;
         } else {
+            lv = (rgb == PS_BAD) ? 3u : (rgb == PS_HIGH) ? 2u
+               : (rgb == PS_WARN) ? 1u : 0u;
+        }
+        /* up_ms past the hello, so a face never says hello. */
+        const ph_mood_t m = ph_mood_frame(ph_mood_of(true, true, lv, UINT32_MAX),
+                                          lv_tick_get());
+        if (m != s_l_mood) {
+            s_l_mood = m;
+            lv_image_set_src(s_l_keeper, pharos_keeper_image(m));
+        }
+    }
+    if (face == PH_FACE_STATE || keeper) {
+        set_text(s_l_score, "");
+    } else {
+        char num[24];
+        if (d->has_score) {
             snprintf(num, sizeof num, "%u", d->score);
+        } else {
+            snprintf(num, sizeof num, "%s", d->big);
         }
-    } else {
-        snprintf(num, sizeof num, "%s", d->big);
+        const lv_font_t *nf =
+            font_of(face == PH_FACE_COUNT ? PS_TYPE_METRIC : PS_TYPE_TITLE);
+        if (lv_obj_get_style_text_font(s_l_score, LV_PART_MAIN) != nf) {
+            lv_obj_set_style_text_font(s_l_score, nf, 0);
+        }
+        set_text(s_l_score, num);
     }
-    set_text(s_l_score, num);
 
-    set_text_fit_r(s_l_ctx, PS_TYPE_LABEL, PS_Y_CONTEXT, PS_INNER_R, lens);
-    set_text_fit_r(s_l_detail, PS_TYPE_LABEL, PS_Y_DETAIL, PS_INNER_R, d->detail);
+    /* THE SUPPORTING FIGURES ARE NOT FOR THE FRONT OF A LENS.
+     *
+     * "CH 1 HOPPING", "est 93.6/s peak 795", "score 58 caps 0x10" - every
+     * one of those is true, useful to somebody who already knows what this
+     * device does, and noise to everybody else. They were the second thing
+     * the eye landed on, directly under the verdict, so the face read as an
+     * instrument panel that happened to contain an answer rather than an
+     * answer with an instrument panel behind it.
+     *
+     * They are one tap away, on the detail page, which is where somebody
+     * goes when the verdict is not enough. Nothing is lost; it is ordered. */
+    show(s_l_detail, false);
+
+    /* The drill banner owns its band outright; the context line only gets it
+     * when no drill is running. */
     show(s_l_sim, d->simulated);
-
-    /* EVIDENCE fourth: named chips, never anonymous dots. "Why does it think
-     * so" has to be answerable from the glass, not from the manual. */
-    for (unsigned i = 0; i < PHAROS_DISP_FAMILIES; i++) {
-        const bool have = d->fam_label[i] != NULL;
-        show(s_l_chip[i], have);
-        show(s_l_chip_txt[i], have);
-        if (!have) continue;
-        const bool lit = (d->families & (1u << i)) != 0u;
-        set_text(s_l_chip_txt[i], d->fam_label[i]);
-        set_bg(s_l_chip[i], lit ? ps_tint(rgb, 40) : C_TRACK2);
-        set_fg(s_l_chip_txt[i], lit ? rgb : C_DIMMER);
-        lv_obj_set_style_border_color(s_l_chip[i], lv_color_hex(rgb), 0);
-        lv_obj_set_style_border_opa(s_l_chip[i], lit ? 150 : LV_OPA_TRANSP, 0);
+    show(s_l_ctx, !d->simulated);
+    if (!d->simulated) {
+        set_text(s_l_ctx, "");
     }
 
-    /* The ribbon: what shape, over time. */
-    if (d->has_history) {
-        for (unsigned i = 0; i < PHAROS_DISP_HISTORY; i++) {
-            ribbon_set(i, d->history[i], rgb);
-        }
-    } else {
-        for (unsigned i = 0; i < PHAROS_DISP_HISTORY; i++) ribbon_set(i, 0, rgb);
+    /* EVIDENCE IS THE SAME CALL, AND IT GOES WITH THEM.
+     *
+     * The bar is a good component and RATE / SHAPE / FORGE / AFTER is the
+     * vocabulary of the engine that produced it. A person who has not read
+     * the Watch design notes cannot tell what a lit FORGE means, and a bar
+     * whose segments cannot be named is a mystery with a colour. It belongs
+     * on the page that explains itself.
+     *
+     * What stays on the face is the shape of the thing over time - the
+     * pulse - which needs no vocabulary at all. */
+    for (unsigned i = 0; i < PH_EV_MAX; i++) {
+        show(s_l_ev[i], false);
+        show(s_l_ev_txt[i], false);
+    }
+    (void)evidence_set;
+
+    /* THE PULSE. */
+    for (unsigned i = 0; i < PHAROS_DISP_HISTORY; i++) {
+        pulse_set(i, d->has_history ? d->history[i] : 0, rgb);
     }
 
-    /* ACTION last: the one specific finding, then what to do about it. */
-    set_text_fit_r(s_l_why, PS_TYPE_LABEL, PS_Y_WHY, PS_INNER_R, d->why);
+    /* ACTION: the one specific finding, then what to do about it. */
+    /* WHAT IT FOUND, THEN WHAT TO DO, IN FULL. The specific finding (if
+     * any) on the first row, the advice wrapped into the rest, each row cut
+     * to what the circle holds at its own depth. The old two single lines
+     * are kept empty so nothing else on the face moves. */
+    set_text(s_l_why, "");
+    set_text(s_l_action, "");
     {
-        /* Two lines, split on a word. See the note on PS_Y_ACTION2: cutting
-         * "Broad, spoofed deauth. Preserve the log." down to its first
-         * sentence throws away the only part that says what to DO. */
-        char a1[48], a2[48];
-        /* Each row measured where it is drawn: the second sits lower on a
-         * round panel and is the narrower of the two. */
-        unsigned cap_a = ps_capacity(PS_TYPE_LABEL, PS_Y_ACTION, PR_SAFE_R);
-        unsigned cap_b = ps_capacity(PS_TYPE_LABEL, PS_Y_ACTION2, PR_SAFE_R);
-        if (cap_a > 47u) cap_a = 47u;
-        if (cap_b > 47u) cap_b = 47u;
-        split_two(d->advice, cap_a, cap_b, a1, sizeof a1, a2, sizeof a2);
-        set_text(s_l_action, a1);
-        set_text_fit(s_l_action2, PS_TYPE_LABEL, PS_Y_ACTION2, a2);
+        /* A gauge face's score moved here when the keeper took its place. */
+        char cap[64];
+        const char *pt = s_l_purpose_txt ? s_l_purpose_txt : "";
+        /* Only when it fits: "about trackers following you - ..." cut the
+         * number off and kept the dots. */
+        if (keeper && d->has_score && face != PH_FACE_STATE && strlen(pt) <= 26u) {
+            snprintf(cap, sizeof cap, "%s - score %u", pt, (unsigned)d->score);
+        } else {
+            snprintf(cap, sizeof cap, "%s", s_l_purpose_txt ? s_l_purpose_txt : "");
+        }
+        set_line_fit(s_l_purpose, PH_LIVE_PURPOSE_Y, PS_TYPE_MICRO, PS_TYPE_MICRO, cap);
     }
+    {
+        unsigned row = 0;
+        if (d->why[0]) {
+            set_line_fit(s_l_say[0], PH_LIVE_SAY_Y, PS_TYPE_LABEL,
+                         PS_TYPE_MICRO, d->why);
+            set_fg(s_l_say[0], C_TEXT);
+            row = 1;
+        }
+        unsigned cap = 99;
+        for (unsigned i = row; i < LIVE_SAY_N; i++) {
+            const int16_t dy = (int16_t)(PH_LIVE_SAY_Y + (int)i * PH_LIVE_SAY_STEP);
+            const int16_t hw = ph_band_halfwidth(dy, PS_TYPE_PX[PS_TYPE_LABEL]);
+            const unsigned c = (unsigned)(2 * hw) / PS_EM_W(PS_TYPE_PX[PS_TYPE_LABEL]);
+            if (c < cap) cap = c;
+        }
+        if (cap > 30u) cap = 30u;
+        if (cap < 8u) cap = 8u;
+        /* Wrapped one line deeper than there is room for, to learn whether
+         * it fits. If it does not, the last row says so in words instead of
+         * cutting a word in half with dots - the full text is one tap away
+         * on the advice page. */
+        char lines[LIVE_SAY_N + 1][34];
+        const unsigned want = LIVE_SAY_N - row;
+        const unsigned n = ps_wrap(d->advice, cap, &lines[0][0], want + 1u,
+                                   (unsigned)sizeof lines[0]);
+        const bool more = (n > want);
+        for (unsigned i = row; i < LIVE_SAY_N; i++) {
+            const unsigned k = i - row;
+            const int16_t dy = (int16_t)(PH_LIVE_SAY_Y + (int)i * PH_LIVE_SAY_STEP);
+            const bool last = (i == LIVE_SAY_N - 1u);
+            const char *t = (more && last) ? "tap to read the rest"
+                          : (k < n) ? lines[k] : "";
+            set_line_fit(s_l_say[i], dy, PS_TYPE_LABEL, PS_TYPE_MICRO, t);
+            set_fg(s_l_say[i], (more && last) ? C_ACCENT : ps_tint(rgb, 85));
+        }
+    }
+
+
 }
 
 /* ---- ADVICE ----------------------------------------------------------- */
@@ -1714,7 +2916,7 @@ void pharos_hud_advice_page(const char *lens, const char *advice)
     page_show(PAGE_ADVICE);
     toast_tick();
 
-    set_text_fit(s_a_title, PS_TYPE_LABEL, -150, lens ? lens : "");
+    set_text_fit(s_a_title, PS_TYPE_TITLE, -150, lens ? lens : "");
 
     char lines[HUD_ADVICE_LINES][HUD_ADVICE_CAP + 4];
     const unsigned n = ps_wrap(advice, HUD_ADVICE_CAP, &lines[0][0],
@@ -1739,8 +2941,115 @@ void pharos_hud_advice_page(const char *lens, const char *advice)
     for (unsigned i = 0; i < HUD_ADVICE_LINES; i++) {
         set_text(s_a_line[i], (i < n) ? lines[i] : "");
     }
-    set_text(s_a_hint, n ? "tap the strip for the numbers"
+    set_text(s_a_hint, n ? "tap again for the numbers"
                          : "nothing to add yet");
+}
+
+/* ---- STORY ------------------------------------------------------------ */
+
+void pharos_hud_story(const char *summary, const struct pharos_hud_story_row *rows,
+                      unsigned n, unsigned page, unsigned pages, uint8_t mood)
+{
+    if (!s_built) return;
+    page_show(PAGE_STORY);
+    toast_tick();
+    if (n > PHAROS_HUD_ROWS) n = PHAROS_HUD_ROWS;
+    const bool empty = (n == 0 && page == 0);
+
+    set_line_fit(s_st_sum, PH_STORY_SUM_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                 summary ? summary : "");
+    show(s_st_sum, !empty);
+    for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
+        const bool have = (i < n);
+        show(s_st_card[i], have);
+        if (!have) continue;
+        const uint32_t c = rows[i].rgb;
+        set_bg(s_st_card[i], ps_tint(c, 16));
+        set_bg(s_st_bar[i], c);
+        set_text(s_st_kick[i], rows[i].kicker ? rows[i].kicker : "");
+        set_fg(s_st_kick[i], c);
+        set_text(s_st_name[i], rows[i].name ? rows[i].name : "");
+        set_text(s_st_age[i], rows[i].age ? rows[i].age : "");
+    }
+    char foot[24];
+    if (pages > 1) {
+        snprintf(foot, sizeof foot, "page %u of %u", page + 1u, pages);
+    } else {
+        foot[0] = '\0';
+    }
+    set_text(s_st_foot, foot);
+    set_text(s_st_hint, empty ? "hold to go back" : "tap one for the full story");
+    lv_obj_align(s_st_hint, LV_ALIGN_CENTER, 0,
+                 empty ? PH_STORY_HINT_Y : PH_STORY_HINT_Y);
+
+    show(s_st_keeper, empty);
+    show(s_st_e1, empty);
+    show(s_st_e2, empty);
+    show(s_st_e3, empty);
+    show(s_st_foot, !empty);
+    if (empty) {
+        const ph_mood_t m = (mood < PH_MOOD_N) ? (ph_mood_t)mood : PH_MOOD_READ_A;
+        if (m != s_st_mood) {
+            s_st_mood = m;
+            lv_image_set_src(s_st_keeper, pharos_keeper_image(m));
+        }
+    }
+}
+
+/* ---- CARD ------------------------------------------------------------- */
+
+void pharos_hud_card(const struct pharos_hud_card *c)
+{
+    if (!s_built || !c) return;
+    page_show(PAGE_CARD);
+    toast_tick();
+    aura_set(c->rgb);
+
+    const ph_mood_t m = (c->mood < PH_MOOD_N) ? (ph_mood_t)c->mood : PH_MOOD_CALM;
+    if (m != s_c_mood) {
+        s_c_mood = m;
+        lv_image_set_src(s_c_keeper, pharos_keeper_image(m));
+        keeper_shiver(s_c_keeper, mood_is_alarm(m));
+    }
+    set_line_fit(s_c_kicker, PH_CARD_KICKER_Y, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                 c->kicker ? c->kicker : "");
+    set_fg(s_c_kicker, c->rgb);
+    {
+        unsigned len = 0;
+        while (c->kicker && c->kicker[len]) len++;
+        const int w = ps_text_w(PS_TYPE_LABEL, len) + 28;
+        if (lv_obj_get_width(s_c_pill) != w) {
+            lv_obj_set_width(s_c_pill, w);
+            lv_obj_align(s_c_pill, LV_ALIGN_CENTER, 0, PH_CARD_KICKER_Y);
+        }
+        set_bg(s_c_pill, ps_tint(c->rgb, 22));
+    }
+    set_line_fit(s_c_title, PH_CARD_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
+                 c->title ? c->title : "");
+    set_line_fit(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                 c->when ? c->when : "");
+
+    char lines[CARD_LINES][CARD_CAP + 4];
+    const unsigned n = ps_wrap(c->explain ? c->explain : "", CARD_CAP,
+                               &lines[0][0], CARD_LINES,
+                               (unsigned)sizeof lines[0]);
+    for (unsigned i = 0; i < CARD_LINES; i++) {
+        set_text(s_c_line[i], (i < n) ? lines[i] : "");
+    }
+    set_line_fit(s_c_hint, PH_CARD_HINT_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                 c->hint ? c->hint : "");
+}
+
+void pharos_hud_pager(int at)
+{
+    if (!s_built || at == s_pg_at) return;
+    s_pg_at = at;
+    const bool on = (at >= 0 && at < PAGER_N);
+    for (unsigned i = 0; i < PAGER_N; i++) {
+        show(s_pg[i], on && (int)i != at);
+    }
+    const int dx = on ? (at - (PAGER_N / 2)) * PAGER_DX : 0;
+    lv_obj_align(s_tell, LV_ALIGN_CENTER, dx, PS_Y_TELL);
 }
 
 /* ---- DETAIL ----------------------------------------------------------- */
@@ -1777,15 +3086,23 @@ void pharos_hud_detail(const char *lens, const char *head_left,
          * reading keeps its tone, which is the verdict contract and is not a
          * theme's to borrow. */
         const bool act = rows[i].tappable;
-        show(s_d_stripe[i], act);
+        /* THE SAME LOOK AS WHAT I FOUND. A row that reports something worth
+         * knowing is tinted with its verdict colour and carries an edge in
+         * it, so the rows that matter stand out of a page of readings
+         * before a single word is read. A control keeps the accent edge. */
+        const uint32_t tc = tone_colour(rows[i].tone);
+        const bool finding = (rows[i].tone == PHAROS_TONE_WARN ||
+                              rows[i].tone == PHAROS_TONE_BAD);
+        show(s_d_stripe[i], act || finding);
+        set_bg(s_d_stripe[i], act ? C_ACCENT : tc);
         show(s_d_chev[i], act);
         set_fg(s_d_right[i],
-               (act && rows[i].tone == PHAROS_TONE_NEUTRAL) ? C_ACCENT
-                                                            : tone_colour(rows[i].tone));
+               (act && rows[i].tone == PHAROS_TONE_NEUTRAL) ? C_ACCENT : tc);
         /* The focused row lifts rather than outlines: a border on a rounded
          * card at this size reads as a rendering artefact. */
         const bool hot = ((int)i == focus);
-        set_bg(s_d_card[i], hot ? ps_tint(C_ACCENT, 30) : C_TRACK2);
+        set_bg(s_d_card[i], hot ? ps_tint(C_ACCENT, 30)
+                          : finding ? ps_tint(tc, 16) : C_TRACK2);
     }
 
     char pg[24];
@@ -1973,6 +3290,16 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
     toast_tick();
 
     set_text_fit(s_g_title, PS_TYPE_TITLE, PS_Y_GUIDE_TITLE, g->title);
+    /* The keeper narrates the steps with no demonstration of their own. */
+    {
+        const bool k = (g->anim == PHAROS_GUIDE_ANIM_NONE);
+        show(s_g_keeper, k);
+        const ph_mood_t m = (g->mood < PH_MOOD_N) ? (ph_mood_t)g->mood : PH_MOOD_CALM;
+        if (k && m != s_g_mood) {
+            s_g_mood = m;
+            lv_image_set_src(s_g_keeper, pharos_keeper_image(m));
+        }
+    }
     set_text_fit(s_g_l1, PS_TYPE_BODY, PS_Y_GUIDE_L1, g->line1);
     set_text_fit(s_g_l2, PS_TYPE_BODY, PS_Y_GUIDE_L2, g->line2);
     set_text_fit(s_g_hint, PS_TYPE_LABEL, PS_Y_GUIDE_HINT, g->hint);
@@ -2133,5 +3460,12 @@ void pharos_hud_battery(uint8_t p, bool c, bool q, bool a)
 void pharos_hud_battery_mode(pharos_batt_mode_t m) { (void)m; }
 void pharos_hud_advice_page(const char *l, const char *a) { (void)l; (void)a; }
 void pharos_hud_guide(const struct pharos_hud_guide *g) { (void)g; }
+void pharos_hud_card(const struct pharos_hud_card *c) { (void)c; }
+void pharos_hud_pager(int at) { (void)at; }
+void pharos_hud_browse_family(int dom) { (void)dom; }
+void pharos_hud_story(const char *s, const struct pharos_hud_story_row *r,
+                      unsigned n, unsigned p, unsigned ps, uint8_t m)
+{ (void)s; (void)r; (void)n; (void)p; (void)ps; (void)m; }
+void pharos_hud_live_purpose(const char *p) { (void)p; }
 
 #endif /* ESP_PLATFORM */

@@ -38,8 +38,15 @@ static SemaphoreHandle_t s_lock;
 
 static bool mirage_mount(void)
 {
-    pf_reset(&s_engine);
-    memset(&s_verdict, 0, sizeof(s_verdict));
+    /* ONCE, not every turn: see the TURNS note in pharos_flood.h. A reset
+     * here made every lap of the watchtower meet the whole street afresh
+     * and call it a flood. */
+    static bool s_learned;
+    if (!s_learned) {
+        pf_reset(&s_engine);
+        memset(&s_verdict, 0, sizeof(s_verdict));
+        s_learned = true;
+    }
     if (!s_lock) {
         s_lock = xSemaphoreCreateMutex();
     }
@@ -48,6 +55,10 @@ static bool mirage_mount(void)
 
 static bool mirage_start(void)
 {
+    if (s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(50)) == pdTRUE) {
+        pf_turn_begin(&s_engine);
+        xSemaphoreGive(s_lock);
+    }
     pharos_scan_plan_t plan = pharos_scan_plan_survey();
     plan.dwell_ms = 150;
     plan.want_mgmt = true;

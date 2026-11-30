@@ -12,6 +12,8 @@ idf_component_register(
         "pharos_pulse.c"
         "pharos_skew.c"
         "pharos_aegis.c"
+        "pharos_catalogue.c"
+        "pharos_sight.c"
         "pharos_census.c"
         "pharos_chain.c"
         "pharos_console.c"

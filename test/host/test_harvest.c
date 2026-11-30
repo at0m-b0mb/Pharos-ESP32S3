@@ -150,6 +150,70 @@ static void test_eapol_pmkid_must_be_a_real_kde(void)
         CHECK(!e.has_pmkid,
               "a KDE too short to carry a PMKID was read as carrying one");
     }
+
+    /* THE KEY DATA MUST ACTUALLY BE IN THE FRAME.
+     *
+     * key_data_len is a number the transmitter chose; the bytes it describes
+     * are the only evidence. A frame that declares a hundred bytes of KDEs and
+     * carries twenty-two has not shown us a PMKID solicitation - it has shown
+     * us a truncated frame making a claim. Walking the chain to the declared
+     * length instead of the frame's own length both reads past the frame and
+     * lets the first believable six bytes stand in for the whole KDE.
+     *
+     * has_pmkid becomes PHAROS_DOT11_F_PMKID, which Harvest latches as
+     * m1_pending_pmkid and bills as a pmkid_orphan; two of those light
+     * PH_FAM_PMKID and add 46 points, clearing SUSPECTED. So this guard is the
+     * only thing between a malformed frame and the lens telling an operator
+     * somebody is collecting their handshakes to crack offline. */
+    {
+        const size_t n = mk_eapol(buf, sizeof(buf), 1, true, false, true);
+        const size_t kd_len_off = n - 22u - 2u;
+        /* The KDE bytes that follow are a genuine, well-formed PMKID KDE. The
+         * ONLY defect is that key_data_len over-claims. */
+        buf[kd_len_off]     = 0x00;
+        buf[kd_len_off + 1] = 100;            /* declares 100, carries 22 */
+        CHECK(pharos_dot11_eapol(buf, n, &e),
+              "the over-claiming frame still parses");
+        CHECK_EQ(e.msg, 1);
+        CHECK(!e.has_pmkid,
+              "key_data_len over-claimed past the frame and the KDE chain was "
+              "still walked - a truncated frame reported a PMKID solicitation");
+
+        /* The maximum lie, for the same reason. */
+        buf[kd_len_off]     = 0xFFu;
+        buf[kd_len_off + 1] = 0xFFu;
+        CHECK(pharos_dot11_eapol(buf, n, &e), "kd_len=65535 still parses");
+        CHECK(!e.has_pmkid, "kd_len=65535 reported a PMKID");
+    }
+
+    /* The same property from the other direction: ONE honest KDE, a dishonest
+     * length, and nothing a scanner could mistake for a PMKID at offset zero.
+     * The walker steps over the 22-byte vendor KDE and, if it trusts kd_len
+     * rather than len, reads the next KDE header from past the end of the
+     * frame. Under a sanitiser this is a heap-buffer-overflow; without one it
+     * is whatever the Wi-Fi driver left in the next bytes of its DMA buffer,
+     * which is to say has_pmkid becomes a coin flip on adjacent memory. */
+    {
+        const size_t n = mk_eapol(buf, sizeof(buf), 1, false, false, true);
+        const size_t kd_len_off = n - 2u;
+        buf[kd_len_off]     = 0x00;
+        buf[kd_len_off + 1] = 100;            /* declares 100, carries 22 */
+        uint8_t *kd = buf + kd_len_off + 2u;
+        kd[0] = 0xDD; kd[1] = 0x14;           /* vendor KDE, 20 bytes of data */
+        kd[2] = 0x00; kd[3] = 0x0F; kd[4] = 0xAC; kd[5] = 0x01; /* NOT 04 */
+        memset(kd + 6, 0x5A, 16);
+        /* Plant a PMKID signature in the bytes AFTER the frame ends, where a
+         * walker that trusts kd_len will look for the second KDE header. */
+        uint8_t *past = kd + 22u;
+        past[0] = 0xDDu; past[1] = 0x14u;
+        past[2] = 0x00u; past[3] = 0x0Fu; past[4] = 0xACu; past[5] = 0x04u;
+        memset(past + 6, 0xA5, 16);
+        CHECK(pharos_dot11_eapol(buf, kd_len_off + 2u + 22u, &e),
+              "the frame ending after one KDE still parses");
+        CHECK(!e.has_pmkid,
+              "the KDE chain was walked past the end of the frame - bytes the "
+              "frame never contained were read as a PMKID solicitation");
+    }
 }
 
 
@@ -208,6 +272,11 @@ static void test_eapol_parser(void)
         memcpy(tmp, buf, cut);
         pharos_eapol_t junk;
         (void)pharos_dot11_eapol(tmp, cut, &junk); /* must simply not explode */
+        /* AND IT MUST NOT INVENT EVIDENCE. The full frame's key data is 22
+         * bytes; every shorter length is a frame that does not contain them,
+         * so no truncation may ever yield a PMKID. */
+        CHECK(cut >= full || !junk.has_pmkid,
+              "a frame truncated to %zu of %zu bytes reported a PMKID", cut, full);
     }
     CHECK(true, "every truncation length survived");
 
@@ -238,6 +307,24 @@ static const pharos_ev_dot11_t *ev_deauth(const uint8_t *dst, const uint8_t *bss
     memcpy(f->a1, dst, 6);
     memcpy(f->a2, bssid, 6);
     memcpy(f->a3, bssid, 6);
+    return f;
+}
+
+/* The SAME disconnect, but protected. A group-addressed 802.11w deauth is not
+ * encrypted - BIP leaves the Protected bit clear and appends a Management MIC
+ * element instead - which pharos_radio reports as PHAROS_DOT11_F_MFP_SEEN.
+ * This is how the engine learns about 11w on real air: pharos_lens_harvest
+ * builds its context with `.mfp_required = false` and the comment "the engine
+ * also learns this from the air". */
+static const pharos_ev_dot11_t *ev_deauth_mfp(const uint8_t *dst, const uint8_t *bssid)
+{
+    pharos_ev_dot11_t *f = ev_slot();
+    f->type = PHAROS_FT_MGMT;
+    f->subtype = PHAROS_ST_DEAUTH;
+    memcpy(f->a1, dst, 6);
+    memcpy(f->a2, bssid, 6);
+    memcpy(f->a3, bssid, 6);
+    f->flags |= PHAROS_DOT11_F_MFP_SEEN;
     return f;
 }
 
@@ -802,6 +889,79 @@ void test_harvest(void)
         CHECK(mfp_v.score < open_v.score,
               "802.11w discounts forced evidence (%u < %u)", mfp_v.score, open_v.score);
         CHECK(mfp_v.notes & PH_NOTE_MFP, "MFP disclosed");
+    }
+
+    /* 802.11W OBSERVED ON THE AIR MUST COUNT AS MUCH AS 802.11W DECLARED.
+     *
+     * The block above only ever drives ctx.mfp_required - the operator-supplied
+     * half of `ctx->mfp_required || s->mfp_seen`. But the shipped firmware
+     * never sets it: pharos_lens_harvest hard-codes `.mfp_required = false`
+     * because "the engine also learns this from the air". On hardware
+     * s->mfp_seen, latched by ph_observe from PHAROS_DOT11_F_MFP_SEEN, is the
+     * ONLY live source of that knowledge - so dropping the `|| s->mfp_seen`
+     * term does not weaken the 802.11w discount, it deletes it from the
+     * product, and no test above would notice.
+     *
+     * What that costs an operator: five protected disconnect-and-rejoin cycles
+     * - an 11w access point rebooting or steering a band, the exact legitimate
+     * case pharos_radio warns about where it parses the MMIE - go from
+     * SUSPECTED, "watch this channel and see whether it repeats", to HARVEST
+     * LIKELY, "treat the passphrase as exposed and plan to rotate it. Enable
+     * 802.11w so forged disconnects stop working." Told to switch on the
+     * protection it is watching work. */
+    {
+        ph_state_t s4;
+        ph_verdict_t air_v, open_v;
+        ph_reset(&s4);
+        for (int i = 0; i < 5; i++) {
+            const uint64_t t = 10000000ull * (uint64_t)(i + 1);
+            ph_observe(&s4, ev_deauth_mfp(STA, AP), t);
+            ph_observe(&s4, ev_eapol(1, false, AP, STA), t + 400000ull);
+        }
+        ph_settle(&s4, SWEEP_END);
+        ph_evaluate(&s4, &camped, &air_v);
+
+        /* Premise: the forced family really did fire, so the discount is the
+         * only thing standing between these frames and the alarm. */
+        CHECK(air_v.families & PH_FAM_FORCED, "premise: forced family fired");
+        CHECK(air_v.forced_cycles == 5, "premise: five forced cycles (%u)",
+              (unsigned)air_v.forced_cycles);
+
+        /* 1. The disclosure. An observed MMIE is reported exactly as a
+         *    declared requirement is. */
+        CHECK(air_v.notes & PH_NOTE_MFP,
+              "802.11w seen on the air is disclosed (notes 0x%02x)", air_v.notes);
+
+        /* 2. The discount. The identical frames WITHOUT the MMIE must score
+         *    strictly higher: that difference IS the 65% discount. */
+        {
+            ph_state_t s5;
+            ph_reset(&s5);
+            for (int i = 0; i < 5; i++) {
+                const uint64_t t = 10000000ull * (uint64_t)(i + 1);
+                ph_observe(&s5, ev_deauth(STA, AP), t);
+                ph_observe(&s5, ev_eapol(1, false, AP, STA), t + 400000ull);
+            }
+            ph_settle(&s5, SWEEP_END);
+            ph_evaluate(&s5, &camped, &open_v);
+            CHECK(air_v.score < open_v.score,
+                  "an observed MMIE discounts forced evidence (%u < %u)",
+                  air_v.score, open_v.score);
+            CHECK(!(open_v.notes & PH_NOTE_MFP),
+                  "and an unprotected disconnect claims no 802.11w");
+        }
+
+        /* 3. The verdict the operator actually reads. This is the one the
+         *    mutant cannot satisfy: it reports HARVEST LIKELY and "Clients are
+         *    being knocked off and their handshakes taken" about a network
+         *    whose disconnects are visibly being rejected. */
+        CHECK(air_v.band < PH_BAND_HARVEST_LIKELY,
+              "forced evidence alone cannot raise the alarm under observed "
+              "802.11w (got %s, score %u)",
+              ph_band_name(air_v.band), air_v.score);
+        CHECK(strstr(air_v.headline, "knocked off") == NULL,
+              "and does not tell the operator their handshakes were taken: %s",
+              air_v.headline);
     }
 
     /* Ceilings and caps behave like every other engine. */

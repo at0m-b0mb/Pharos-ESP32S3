@@ -482,6 +482,8 @@ int main(void)
     test_skew();
     test_theme();
     test_style();
+    test_halo();
+    test_catalogue();
     test_tower();
     test_survey();
     test_ring();

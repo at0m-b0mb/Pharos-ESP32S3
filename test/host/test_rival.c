@@ -132,6 +132,102 @@ static void test_rival_busy_room_is_not_a_flood(void)
     CHECK_EQ(v.n_devices, 0); /* AirPods are not this lens' business */
 }
 
+/* THE RATE THRESHOLD IS INCLUSIVE, AND BOTH SIDES OF IT ARE ASSERTED.
+ *
+ * Everything else here tests a flood far above sixty a second or a room far
+ * below it, which leaves the boundary itself free to drift by one. It is a
+ * boundary worth nailing down: on the quiet side the engine takes an early
+ * exit and reports CLEAR, and on the loud side an advertisement flood sets
+ * the floor of its own band - so one step across it is the difference
+ * between "nothing announced itself to this receiver" and ACTIVE.
+ *
+ * Four addresses, deliberately: the coherence test must not be what fires,
+ * or this would pass with the rate test deleted entirely. No pairing
+ * payload and no tool names either, so the rate is the ONLY evidence. */
+static void test_rival_rate_threshold_is_inclusive(void)
+{
+    banner("rival: exactly sixty a second is a flood, fifty-nine is not");
+    uint8_t addr[6] = { 0x02, 0, 0, 0, 0, 0 };
+
+    /* EXACTLY sixty inside one wall second. */
+    {
+        prv_state_t s; prv_verdict_t v;
+        prv_reset(&s);
+        for (int i = 0; i < 60; i++) {
+            addr[5] = (uint8_t)(i % 4);
+            prv_observe_ble(&s, addr, NULL, -50,
+                            T0 + (uint64_t)i * 15000ull);
+        }
+        prv_evaluate(&s, T0 + 1000000ull, &v);
+
+        CHECK_EQ(v.peak_adv_per_s, 60u);
+        CHECK(v.cohere_addrs < PRV_COHERE_ADDRS,
+              "the rate is the only evidence (%u coherent addresses)",
+              v.cohere_addrs);
+        CHECK((v.notes & PRV_NOTE_PAIR_SPAM) == 0, "no pairing payload either");
+        CHECK(v.notes & PRV_NOTE_SPAM, "sixty a second IS named as spam");
+        CHECK(v.families & PRV_FAM_ACTIVE, "and it is the ACTIVE family");
+        CHECK_EQ(v.score, 60u); /* the band floor, not a nudge */
+        CHECK_EQ(v.band, PRV_BAND_ACTIVE);
+    }
+
+    /* One advertisement fewer, and the lens must stay quiet. */
+    {
+        prv_state_t s; prv_verdict_t v;
+        prv_reset(&s);
+        for (int i = 0; i < 59; i++) {
+            addr[5] = (uint8_t)(i % 4);
+            prv_observe_ble(&s, addr, NULL, -50,
+                            T0 + (uint64_t)i * 15000ull);
+        }
+        prv_evaluate(&s, T0 + 1000000ull, &v);
+
+        CHECK_EQ(v.peak_adv_per_s, 59u);
+        CHECK((v.notes & PRV_NOTE_SPAM) == 0, "fifty-nine is not a flood");
+        CHECK((v.families & PRV_FAM_ACTIVE) == 0, "and nothing is being DONE");
+        CHECK(v.band < PRV_BAND_ACTIVE, "so it does not alarm");
+    }
+
+    /* FIFTY-NINE PAST THE EARLY EXIT.
+     *
+     * The block above cannot see the rate test's own threshold, because at
+     * fifty-nine with nothing identified the verdict returns early and never
+     * reaches it - so the comparison could be loosened by one and stay
+     * invisible. A device that IS identified holds that door open, and then
+     * the rate test has to decide fifty-nine on its own terms.
+     *
+     * It must decide "not a flood". Somebody's Flipper in their pocket in a
+     * room with four chatty accessories is presence, which is capped, not an
+     * attack - and calling it one is the accusation this lens exists to
+     * avoid making. */
+    {
+        prv_state_t s; prv_verdict_t v;
+        prv_reset(&s);
+        for (int i = 0; i < 59; i++) {
+            if (i % 12 == 0) {
+                prv_observe_ble(&s, A1, "Flipper Zaqp", -40,
+                                T0 + (uint64_t)i * 15000ull);
+            } else {
+                addr[5] = (uint8_t)(i % 4);
+                prv_observe_ble(&s, addr, NULL, -50,
+                                T0 + (uint64_t)i * 15000ull);
+            }
+        }
+        prv_evaluate(&s, T0 + 1000000ull, &v);
+
+        CHECK_EQ(v.peak_adv_per_s, 59u);
+        CHECK_EQ(v.n_devices, 1); /* so the early exit is NOT what answered */
+        CHECK(v.families & PRV_FAM_PRESENT, "the Flipper is reported");
+        CHECK((v.notes & PRV_NOTE_SPAM) == 0,
+              "fifty-nine a second is still not a flood");
+        CHECK((v.families & PRV_FAM_ACTIVE) == 0,
+              "and presence is not something being DONE");
+        CHECK(v.score <= PRV_CAP_PRESENCE_ONLY,
+              "so the presence cap still applies (got %u)", v.score);
+        CHECK(v.band < PRV_BAND_ACTIVE, "and it does not alarm");
+    }
+}
+
 static void test_rival_listing_and_vocabulary(void)
 {
     banner("rival: the list is capability-ordered and everything names itself");
@@ -1442,6 +1538,7 @@ void test_rival(void)
     test_rival_presence_is_capped();
     test_rival_spam_is_active();
     test_rival_busy_room_is_not_a_flood();
+    test_rival_rate_threshold_is_inclusive();
     test_rival_listing_and_vocabulary();    test_rival_payload_independent_spam();
     test_rival_a_busy_room_is_not_a_spammer();
     test_rival_one_address_repeating_is_not_a_flood();    test_rival_ios_flood_varies_nothing();

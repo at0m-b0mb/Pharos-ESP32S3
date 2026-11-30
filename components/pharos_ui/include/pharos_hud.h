@@ -85,6 +85,8 @@ typedef enum {
     PHAROS_NAV_SELECT,
     PHAROS_NAV_HOME,
     PHAROS_NAV_DETAIL, /* the bottom strip: "show me what you actually found" */
+    PHAROS_NAV_SWIPE_PREV, /* a swipe to the right: the place before this  */
+    PHAROS_NAV_SWIPE_NEXT, /* a swipe to the left: the place after this    */
 } pharos_nav_t;
 
 /* The callback is invoked from LVGL's task, so implementations MUST only
@@ -167,7 +169,58 @@ struct pharos_hud_home {
     int16_t label_w;
     int active;          /* which watch holds the radio, or -1     */
     const char *headline;/* "all quiet", "ALERT", ...              */
+    /* The keeper's face, from ph_mood_of()/ph_mood_frame(). Never chosen
+     * here: see pharos_halo.h for why the face is derived, not picked. */
+    uint8_t mood;        /* ph_mood_t                               */
+    /* "1 attack . 1 tool" - only what was actually found. Empty hides it. */
+    const char *counts;
     const char *sub;     /* "6 watches armed"                      */
+
+    /* ---- THE TALLY: WHAT IS ACTUALLY AROUND YOU, WITHOUT ASKING ----
+     *
+     * The thing this device was worst at, and it was not a drawing problem.
+     * Twenty-one detectors ran continuously, accumulated real findings into
+     * the Survey, and then made somebody NAVIGATE to a lens to learn any of
+     * it. The answer to "what is in this room" was four presses away on a
+     * device whose entire purpose is to answer it.
+     *
+     * So the counts come to the front page and stay there. Three of them,
+     * because three is what fits across the circle at a size worth reading,
+     * and because the fourth thing anybody wants is already in the sentence
+     * above them.
+     *
+     * They are counted in PLAIN THINGS - networks, devices, how many are
+     * exposed - and never in the vocabulary of the engine that counted them.
+     * Nobody holding this device is asking how many BSSIDs lack 802.11w
+     * management frame protection. They are asking how many of these could
+     * be knocked over, and that is what the label says. */
+    /* SIX, IN TWO ROWS OF THREE, AND THE ZEROES STAY.
+     *
+     * Three was the circle's comfortable width and it was the wrong answer:
+     * with only CAMERAS, TRACKERS and ATTACKS on the glass, the device found
+     * a Flipper Zero in the room, said so in the sentence, and moved no
+     * counter at all. A tally that silently omits a category it can detect
+     * is worse than no tally - the operator learns the list is the whole
+     * list.
+     *
+     * So all six, always, including the ones reading zero. A zero is the
+     * device saying it looked, and the full set teaches what this thing can
+     * find without anybody reading a manual. That is the one idea worth
+     * taking wholesale from the comparable project: their twelve-counter
+     * strip is on screen permanently and it is why their device feels
+     * knowable. */
+    struct {
+        const char *label; /* "CAMERAS", "TRACKERS", ...         */
+        uint16_t count;
+    } tally[6];
+    unsigned n_tally;
+
+    /* ONE SENTENCE, IN WORDS A PERSON USES.
+     *
+     * psv_line() has been writing these all along - "23 networks here. 6
+     * would fall to a deauthentication flood." - and they were only ever
+     * visible inside the Survey lens. This is where they belong. */
+    const char *plain;
     const char *clock;   /* wall time, or uptime if never set      */
     uint8_t worst_state; /* drives the centre colour               */
     uint8_t worst_score; /* drives the rim arc                     */
@@ -257,11 +310,55 @@ struct pharos_hud_guide {
     const char *line2; /* wrapping block - see lesson 3 in the .c    */
     const char *hint;  /* what to do to move on                      */
     pharos_guide_anim_t anim;
+    uint8_t mood;     /* ph_mood_t of the narrating keeper, on the steps
+                       * with no demonstration (anim NONE)          */
 };
 
 /* Draw one step. Safe to call every repaint: the animations are owned by LVGL
  * and are only restarted when the step actually changes. */
 void pharos_hud_guide(const struct pharos_hud_guide *g);
+
+/* ---- the card: one finding, explained --------------------------------
+ *
+ * The page an alert opens on, and the page a row of WHAT I FOUND opens. The
+ * keeper wears `mood`; the kicker says what KIND of thing ("NEW ATTACK"),
+ * the title names it, `when` says how long ago and how sure, `explain` is
+ * the two or three sentences of what to do, wrapped to the circle here. */
+struct pharos_hud_card {
+    const char *kicker;
+    uint32_t rgb;        /* the state colour: kicker, aura          */
+    const char *title;
+    const char *when;
+    const char *explain;
+    const char *hint;    /* what a press does from here             */
+    uint8_t mood;        /* ph_mood_t                               */
+};
+void pharos_hud_card(const struct pharos_hud_card *c);
+
+/* Where you are among the swipeable places, 0..4, or -1 for "not among
+ * them" (detail pages, the guide). The receive-only tell moves to the dot. */
+void pharos_hud_pager(int at);
+
+/* ---- WHAT I FOUND ---------------------------------------------------- */
+struct pharos_hud_story_row {
+    const char *kicker;  /* "ATTACK", "HACKING TOOL"                 */
+    const char *name;    /* "someone is deauthing"                   */
+    const char *age;     /* "2m ago"                                 */
+    uint32_t rgb;        /* the state colour of its kind            */
+};
+/* One page of finds, newest first, on the detail page's row zones. With
+ * nothing found (n 0 on page 0) the keeper reads, wearing `mood`. */
+void pharos_hud_story(const char *summary, const struct pharos_hud_story_row *rows,
+                      unsigned n, unsigned page, unsigned pages, uint8_t mood);
+
+/* The drawer card's picture: the detector's family (ph_domain_t). Set before
+ * pharos_hud_browse(). */
+void pharos_hud_browse_family(int dom);
+
+/* The plain-words purpose of the face about to be drawn ("is anyone
+ * attacking"), shown small under the reading. Set before pharos_hud_live();
+ * the string must outlive the paint (a lens's own const string). */
+void pharos_hud_live_purpose(const char *purpose);
 
 /* Charge, drawn on the rim above every page. `present` false hides it, which
  * is the honest answer on a board running from USB with no pack fitted. */

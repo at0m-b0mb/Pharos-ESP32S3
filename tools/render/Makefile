@@ -28,7 +28,9 @@ SRCS := \
   $(ROOT)/components/pharos_engine/pharos_watch.c \
   $(ROOT)/components/pharos_ui/pharos_dial.c \
   $(ROOT)/components/pharos_ui/pharos_round.c \
-  $(ROOT)/components/pharos_ui/pharos_style.c
+  $(ROOT)/components/pharos_ui/pharos_style.c \
+  $(ROOT)/components/pharos_ui/pharos_halo.c \
+  $(ROOT)/components/pharos_core/pharos_conf.c
 
 BIN := pharos_render
 OUT := $(ROOT)/assets/screens

@@ -19,7 +19,22 @@ SS = 4  # supersample factor — draw large, shrink for clean edges
 
 # A monospace face whose advance is ~0.6 em, matching PD_ADVANCE_NUM/DEN in
 # pharos_dial.c. If the C side says a label fits, it fits here too.
+# THE RENDERER MUST DRAW IN THE TYPEFACE THE DEVICE DRAWS IN.
+#
+# This list started at Menlo, which is monospace and considerably wider than
+# Montserrat - so every render was a picture of text that did not fit, taken
+# of a layout where it would have. Two whole passes were spent shortening
+# strings to satisfy a font the firmware has never loaded, and the renders
+# that were supposed to be the cheap way to check a layout were lying in the
+# safe direction, which is still lying.
+#
+# Montserrat first, in the weight the panel uses. Menlo stays at the end as a
+# last resort so a machine without the font still renders something.
 FONT_CANDIDATES = [
+    os.path.expanduser("~/Library/Fonts/Montserrat-Medium.otf"),
+    os.path.expanduser("~/Library/Fonts/Montserrat-Regular.otf"),
+    "/Library/Fonts/Montserrat-Medium.otf",
+    "/usr/share/fonts/truetype/montserrat/Montserrat-Medium.ttf",
     "/System/Library/Fonts/Menlo.ttc",
     "/System/Library/Fonts/SFNSMono.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
