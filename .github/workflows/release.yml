@@ -103,8 +103,8 @@ jobs:
                 0x8000  partition-table.bin \\
                 0x10000 pharos-app.bin
 
-          If you are upgrading from a build older than v1.4.0, erase first -
-          the partition layout and PSRAM settings changed:
+          If you are upgrading from a build older than v4.0.0, erase first -
+          the partition layout changed (the app is 6 MB, evidence moved):
 
               esptool.py --chip esp32s3 erase_flash
 
