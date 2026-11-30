@@ -30,9 +30,16 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
-RENDER = os.path.join(ROOT, "assets", "avatar", "render")
-OUT_C = os.path.join(ROOT, "components", "pharos_ui", "pharos_keeper_img.c")
-SHEET = os.path.join(ROOT, "assets", "avatar", "keeper_sheet.png")
+# Two keepers ship: v1 the lantern (assets/avatar/render), v2 the lighthouse
+# (assets/avatar/render_v2). One generated file each; pharos_keeper.c picks.
+STYLE = sys.argv[1] if len(sys.argv) > 1 else "v2"
+if STYLE not in ("v1", "v2"):
+    sys.exit("to_lvgl: style is v1 or v2")
+RENDER = os.path.join(ROOT, "assets", "avatar",
+                      "render" if STYLE == "v1" else "render_v2")
+OUT_C = os.path.join(ROOT, "components", "pharos_ui",
+                     "pharos_keeper_img_%s.c" % STYLE)
+SHEET = os.path.join(ROOT, "assets", "avatar", "keeper_sheet_%s.png" % STYLE)
 HALO_H = os.path.join(ROOT, "components", "pharos_ui", "include", "pharos_halo.h")
 
 # Order is irrelevant to correctness - the table is written with designated
@@ -131,6 +138,7 @@ def c_array(name, data):
 
 def emit(out, name, im, w, h):
     data = to_rgb565a8(im)
+    name = STYLE + "_" + name
     out.append(c_array("k_%s_px" % name, data))
     out.append(
         "static const lv_image_dsc_t k_%s = {\n"
@@ -199,21 +207,21 @@ def main():
             bg.alpha_composite(big)
             sheet.paste(bg.convert("RGB"), (x, 12))
 
-    out.append("const lv_image_dsc_t *pharos_keeper_image(ph_mood_t m)\n{\n"
-               "    static const lv_image_dsc_t *const k_table[PH_MOOD_N] = {\n")
+    out.append("const lv_image_dsc_t *pharos_keeper_image_%s(ph_mood_t m)\n{\n"
+               "    static const lv_image_dsc_t *const k_table[PH_MOOD_N] = {\n" % STYLE)
     for m in MOODS:
-        out.append("        [PH_MOOD_%s] = &k_%s,\n" % (m.upper(), m))
+        out.append("        [PH_MOOD_%s] = &k_%s_%s,\n" % (m.upper(), STYLE, m))
     out.append("    };\n    return ((unsigned)m < PH_MOOD_N && k_table[m]) ? k_table[m]"
                " : k_table[PH_MOOD_CALM];\n}\n\n")
-    out.append("const lv_image_dsc_t *pharos_keeper_family(ph_domain_t d)\n{\n"
-               "    static const lv_image_dsc_t *const k_table[PH_DOM_N] = {\n")
+    out.append("const lv_image_dsc_t *pharos_keeper_family_%s(ph_domain_t d)\n{\n"
+               "    static const lv_image_dsc_t *const k_table[PH_DOM_N] = {\n" % STYLE)
     for dom, f in FAMILY:
-        out.append("        [PH_DOM_%s] = &k_%s,\n" % (dom, f))
+        out.append("        [PH_DOM_%s] = &k_%s_%s,\n" % (dom, STYLE, f))
     out.append("    };\n    return ((unsigned)d < PH_DOM_N) ? k_table[d] : k_table[PH_DOM_SYSTEM];\n}\n\n")
-    out.append("const lv_image_dsc_t *pharos_keeper_splash(unsigned step)\n{\n"
-               "    static const lv_image_dsc_t *const k_table[%d] = {\n" % len(SPLASH))
+    out.append("const lv_image_dsc_t *pharos_keeper_splash_%s(unsigned step)\n{\n"
+               "    static const lv_image_dsc_t *const k_table[%d] = {\n" % (STYLE, len(SPLASH)))
     for f in SPLASH:
-        out.append("        &k_big_%s,\n" % f)
+        out.append("        &k_%s_big_%s,\n" % (STYLE, f))
     out.append("    };\n    return k_table[(step < %du) ? step : %du];\n}\n" %
                (len(SPLASH), len(SPLASH) - 1))
     open(OUT_C, "w").write("".join(out))

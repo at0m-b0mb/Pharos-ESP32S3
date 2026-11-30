@@ -36,10 +36,18 @@ It is inspired by the usability and extensibility of the Evil-M5Project, and del
 ## Meet the keeper
 
 <p align="center">
-  <img src="assets/screens/keeper_tour.png" width="100%" alt="Five screens photographed off the device: home, What I found, one finding, its technical details, a sensor face">
+  <img src="assets/branding/keeper_alive.gif" width="300" alt="The keeper's day: quiet, listening, tea, reading, radar - then worth a look, a real finding, act on this, all clear, not watching">
+  &nbsp;&nbsp;
+  <img src="assets/branding/pharos_tour.gif" width="300" alt="A tour of the device, photographed off the glass: home, Watch, Follow, Find, every detector, What I found, one finding">
 </p>
 
-Pharos has a face. **The keeper** is a small lighthouse who lives on the glass and wears the room's verdict: calm when the air is quiet, curious when something is worth a look, worried at a real finding, alarmed - lamp flaring red - when something is being done to the air, asleep when nothing is listening. Every screenshot above was **photographed off a running device**, not drawn.
+Pharos is a lighthouse, so it has a lighthouse to look after you. **The keeper** is a little one - a striped tower with a door and a porthole, a balcony, a lantern room with a face in the glass, and a lamp on top lit in the colour of the room. It lives on the screen and tells you, before you read a word, how things are: it smiles when the air is quiet, points when something is worth a look, fidgets at a real finding, throws its arms up with its lamp flaring red when something is being done to the air, and dozes with its lamp out when nothing is listening.
+
+**Left:** the keeper's day. The frames are the device's own, and so is the timing - [`tools/avatar/make_gif.py`](tools/avatar/make_gif.py) compiles the firmware's animation code and asks it which frame to show every tenth of a second. **Right:** a tour photographed off a running device.
+
+<p align="center">
+  <img src="assets/screens/keeper_tour.png" width="100%" alt="Five screens photographed off the device: home, What I found, one finding, a sensor face, Find">
+</p>
 
 <p align="center">
   <img src="assets/branding/keeper_moods.png" width="88%" alt="The keeper's five moods">
@@ -53,6 +61,8 @@ When the room is quiet it gets on with its day - it listens on headphones, has a
   <img src="assets/branding/keeper_scenes.png" width="88%" alt="Idle scenes: listening, tea, reading, sweeping, radar, all clear">
 </p>
 
+**Two keepers ship.** The lighthouse is the default; the original round lantern is still there - *Settings → keeper* switches between them, and the choice is remembered.
+
 ### Using it
 
 | Do this | And you get |
@@ -65,7 +75,7 @@ When the room is quiet it gets on with its day - it listens on headphones, has a
 
 If something is being **done** to the air - a deauthentication flood, an evil twin - or a tracker has stayed with you, the keeper comes to the front on its own and the speaker sounds. Only for findings the detector is *sure* of: a possible attack is shown as one, in orange, and waits on the front page instead of interrupting.
 
-The keeper is built in Blender from source ([`tools/avatar/`](tools/avatar)): every mood and scene is rendered from the same script and converted to flash images, so `make -C tools/avatar` re-renders the lot after a change. It costs flash, not RAM - the radio's memory is the one budget the screen may never outbid.
+Both keepers are built in Blender from source ([`tools/avatar/`](tools/avatar)): every mood, scene and pose is rendered from one script (`KEEPER_STYLE=v2` for the lighthouse) and converted to flash images. They cost flash, not RAM - the radio's memory is the one budget the screen may never outbid.
 
 ## Why it is different
 

@@ -776,6 +776,8 @@ bool pharos_bsp_battery(pwr_battery_t *out)
         return false;
     }
     out->present = (st1 & 0x08) != 0;
+    /* REG00 bit 5: VBUS good - USB power is connected and usable. */
+    out->external = (st1 & 0x20) != 0;
     /* bits[6:5]: 0 standby, 1 charging, 2 discharging */
     out->charging = (((st2 >> 5) & 0x03) == 0x01);
 
@@ -1023,7 +1025,13 @@ bool pharos_bsp_screen_dump(void)
      * neighbour. The face is a circle on true black so the real figure is
      * nearer a tenth of that, but sizing for the real figure meant a busy
      * screen could not be captured at all. PSRAM can afford the honesty. */
-    const size_t cap = (size_t)FB_W * FB_H * 4u + 1024u;
+    /* HALF THE WORST CASE, NOT ALL OF IT. Shipping two keepers left 1.2 MB
+     * of PSRAM (the app image runs from PSRAM, and the images are in it), and
+     * the snapshot plus an 868 KB worst-case buffer no longer fitted, so no
+     * screen could be captured at all. Real faces encode to 10-17% of the
+     * worst case; a screen busy enough to need more still reports "overflow"
+     * below rather than sending a damaged frame. */
+    const size_t cap = (size_t)FB_W * FB_H * 2u + 1024u;
     rle = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!rle) {
         printf("dump: no rle buffer\n");

@@ -68,6 +68,21 @@ static const pharos_theme_t k_themes[] = {
 
 static unsigned s_index;
 static uint8_t s_brightness = 100;
+static unsigned s_keeper = PHAROS_KEEPER_LIGHTHOUSE;
+
+unsigned pharos_theme_keeper(void) { return s_keeper; }
+
+const char *pharos_theme_keeper_name(void)
+{
+    return (s_keeper == PHAROS_KEEPER_LANTERN) ? "lantern" : "lighthouse";
+}
+
+void pharos_theme_keeper_next(void)
+{
+    s_keeper = (s_keeper == PHAROS_KEEPER_LANTERN) ? PHAROS_KEEPER_LIGHTHOUSE
+                                                   : PHAROS_KEEPER_LANTERN;
+    pharos_theme_save();
+}
 
 unsigned pharos_theme_count(void) { return THEME_N; }
 
@@ -132,6 +147,9 @@ void pharos_theme_load(void)
     if (nvs_get_u8(h, "ui_theme", &v) == ESP_OK && v < THEME_N) {
         s_index = v;
     }
+    if (nvs_get_u8(h, "ui_keeper", &v) == ESP_OK && v <= PHAROS_KEEPER_LANTERN) {
+        s_keeper = v;
+    }
     if (nvs_get_u8(h, "ui_bright", &v) == ESP_OK && v >= 10u && v <= 100u) {
         s_brightness = v;
         pharos_bsp_brightness((uint8_t)((v * 255u) / 100u));
@@ -147,6 +165,7 @@ void pharos_theme_save(void)
     }
     nvs_set_u8(h, "ui_theme", (uint8_t)s_index);
     nvs_set_u8(h, "ui_bright", s_brightness);
+    nvs_set_u8(h, "ui_keeper", (uint8_t)s_keeper);
     nvs_commit(h);
     nvs_close(h);
 }
