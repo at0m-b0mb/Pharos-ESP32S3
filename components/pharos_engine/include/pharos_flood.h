@@ -89,6 +89,7 @@ typedef enum {
  * pf_evaluate(): every one of these exists because without it a thin sample
  * produces a large number, and a large number is what somebody acts on. */
 #define PF_MIN_WINDOW_MS 3000u        /* no rate from under three seconds  */
+#define PF_LEARN_MS 30000u            /* a first turn this long has learned */
 #define PF_MIN_DWELL_PERMIL 60u       /* 13 channels: ~77 is honest        */
 #define PF_MIN_NAMES_TO_EXTRAPOLATE 8u
 /* A thin sample is not extrapolated at all. Multiplying three names by
@@ -143,8 +144,10 @@ typedef struct {
      * Now the table persists across turns and a turn is marked instead
      * (pf_turn_begin). VOLUME is measured over the CURRENT turn against the
      * names the table already knew, and the first turn is LEARNING: it has
-     * nothing to compare against, so it may not pass BUSY. A caller that
-     * never marks a turn gets the old lifetime behaviour. */
+     * nothing to compare against, so it may not pass BUSY - until it has
+     * run PF_LEARN_MS, so a screen held open from boot can still alarm.
+     * Each turn also halves the composition totals (see pf_turn_begin).
+     * A caller that never marks a turn gets the old lifetime behaviour. */
     uint16_t turns;
     uint32_t turn_created;
     uint64_t turn_first_us, turn_last_us;

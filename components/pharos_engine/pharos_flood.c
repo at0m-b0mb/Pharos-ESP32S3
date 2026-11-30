@@ -65,6 +65,9 @@ void pf_observe(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
 void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
                     uint8_t len, uint8_t ie_count, uint64_t t_us)
 {
+    if (!e) {
+        return;
+    }
     /* Tallied over beacons we could actually measure, so a caller that never
      * counts elements contributes nothing either way. */
     if (ie_count) {
@@ -136,6 +139,29 @@ void pf_turn_begin(pf_engine_t *e)
     e->turn_created = 0;
     e->turn_first_us = 0;
     e->turn_last_us = 0;
+
+    /* DECAY, so the composition families describe the recent air and not
+     * the whole session. They are ratios over lifetime totals; held for
+     * hours of an ordinary street those totals dilute a flood's software
+     * prefixes and bare beacons to nothing, and the 32-prefix table fills
+     * with the street and refuses the flood's own prefixes. Halving every
+     * turn keeps the ratios, forgets the old evidence, and lets a prefix
+     * nobody has used lately leave the table. */
+    e->distinct_created /= 2u;
+    e->ie_measured /= 2u;
+    e->ie_poor /= 2u;
+    unsigned keep = 0;
+    for (unsigned i = 0; i < e->n_ouis; i++) {
+        pf_oui_t o = e->ouis[i];
+        o.names /= 2u;
+        if (o.in_use && o.names) {
+            e->ouis[keep++] = o;
+        }
+    }
+    for (unsigned i = keep; i < e->n_ouis; i++) {
+        memset(&e->ouis[i], 0, sizeof(e->ouis[i]));
+    }
+    e->n_ouis = keep;
 }
 
 uint8_t pf_ceiling(const pf_context_t *ctx)
@@ -267,7 +293,13 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
                 elapsed_ms = (span > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)span;
             }
         }
-        if (e->turns < 2u) {
+        /* Learning ends with the first turn OR with time, whichever comes
+         * first: someone who opens Mirage straight after boot and stays on
+         * it is in turn one for as long as they look, and a flood they are
+         * standing in must still be able to pass BUSY. By PF_LEARN_MS the
+         * room's own names are spread over a long enough window to read as
+         * the slow trickle they are. */
+        if (e->turns < 2u && elapsed_ms < PF_LEARN_MS) {
             out->notes |= PF_NOTE_LEARNING;
         }
     }

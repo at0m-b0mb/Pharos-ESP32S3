@@ -57,10 +57,11 @@ typedef struct {
 } locate_cand_t;
 static locate_cand_t s_cand[LOCATE_CANDS];
 static char s_target_ssid[33];
-static unsigned s_pick; /* how many taps into the strongest-first list */
+static bool s_radio_down; /* a retune failed: say so, never a stale trend */
 
 static bool locate_mount(void)
 {
+    s_radio_down = false; /* a fresh start gets a fresh chance */
     pl_reset(&s_engine, s_has_target ? s_target : NULL);
     memset(&s_verdict, 0, sizeof(s_verdict));
     if (!s_lock) {
@@ -78,7 +79,9 @@ static bool locate_start(void)
                                         : pharos_scan_plan_survey();
     plan.want_mgmt = true;
     plan.want_data = true; /* more frames from the target = a smoother needle */
-    return pharos_radio_rx_start(&plan, &s_bus);
+    const bool ok = pharos_radio_rx_start(&plan, &s_bus);
+    s_radio_down = !ok;
+    return ok;
 }
 
 static void locate_stop(void) { pharos_radio_rx_stop(); }
@@ -169,8 +172,17 @@ void pharos_lens_locate_set_target(const uint8_t bssid[6], uint8_t channel)
     memcpy(s_target, bssid, 6);
     s_has_target = true;
     s_channel = channel;
+    /* The name goes with the address: a console `locate` or another lens'
+     * "find it" left the PREVIOUS network's name beside the new BSSID. */
+    s_target_ssid[0] = '\0';
     if (s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(20)) == pdTRUE) {
         pl_reset(&s_engine, s_target);
+        for (unsigned i = 0; i < LOCATE_CANDS; i++) {
+            if (s_cand[i].in_use && memcmp(s_cand[i].bssid, bssid, 6) == 0) {
+                snprintf(s_target_ssid, sizeof(s_target_ssid), "%s", s_cand[i].ssid);
+                break;
+            }
+        }
         xSemaphoreGive(s_lock);
     }
     /* State only. Re-camping means tearing the Wi-Fi driver down and bringing
@@ -199,8 +211,12 @@ static void locate_select(void)
     unsigned n = 0;
     locate_cand_t order[LOCATE_CANDS];
     for (unsigned i = 0; i < LOCATE_CANDS; i++) {
-        /* Heard in the last two minutes, or it is not "nearby". */
-        if (s_cand[i].in_use && now - s_cand[i].last_us < 120000000ull) {
+        /* Heard in the last two minutes, or it is not "nearby" - except that
+         * once camped on a target's channel nothing else is being heard at
+         * all, so a network on another channel keeps its place for ten. */
+        const uint64_t age = now - s_cand[i].last_us;
+        const bool other = s_has_target && s_cand[i].channel != s_channel;
+        if (s_cand[i].in_use && age < (other ? 600000000ull : 120000000ull)) {
             order[n++] = s_cand[i];
         }
     }
@@ -214,9 +230,19 @@ static void locate_select(void)
         order[j] = v;
     }
     if (n) {
-        if (!s_has_target) s_pick = 0;
-        else s_pick = (s_pick + 1u) % n;
-        pick = order[s_pick];
+        /* Step from WHERE THE CURRENT TARGET IS NOW, not from a remembered
+         * index: the list re-sorts by live signal on every tap, so an index
+         * repeated some networks and skipped others. */
+        unsigned at = 0;
+        if (s_has_target) {
+            for (unsigned i = 0; i < n; i++) {
+                if (memcmp(order[i].bssid, s_target, 6) == 0) {
+                    at = (i + 1u) % n;
+                    break;
+                }
+            }
+        }
+        pick = order[at];
         found = true;
     }
     xSemaphoreGive(s_lock);
@@ -225,7 +251,6 @@ static void locate_select(void)
         return;
     }
     pharos_lens_locate_set_target(pick.bssid, pick.channel);
-    snprintf(s_target_ssid, sizeof(s_target_ssid), "%s", pick.ssid);
     pharos_radio_rx_stop();
     if (!locate_start()) {
         ESP_LOGE(TAG, "the receiver would not restart on ch%u", pick.channel);
@@ -267,6 +292,10 @@ static bool k_locate_display(struct pharos_lens_display *o)
     memcpy(t, s_target, 6);
     xSemaphoreGive(s_lock);
 
+    if (s_radio_down) {
+        pharos_lens_radio_down(o);
+        return true;
+    }
     if (!have) {
         snprintf(o->big, sizeof(o->big), "--");
         snprintf(o->band, sizeof(o->band), "NO TARGET");

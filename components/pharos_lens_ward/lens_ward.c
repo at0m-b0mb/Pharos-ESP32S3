@@ -61,6 +61,7 @@
 #include "pharos_watch.h"
 
 static const char *TAG = "lens.ward";
+static bool s_radio_down; /* a retune failed: see pharos_lens_radio_down */
 
 #define WARD_RING 512
 
@@ -199,6 +200,7 @@ static uint64_t s_last_mine_us;
 
 static bool ward_mount(void)
 {
+    s_radio_down = false; /* a fresh start gets a fresh chance */
     if (!s_lock) {
         s_lock = xSemaphoreCreateMutex();
     }
@@ -233,9 +235,11 @@ static bool ward_retune(void)
 {
     pharos_radio_rx_stop();
     if (ward_start()) {
+        s_radio_down = false;
         return true;
     }
     ESP_LOGE(TAG, "the receiver would not restart; Ward is not hearing anything");
+    s_radio_down = true;
     return false;
 }
 
@@ -558,6 +562,10 @@ static void ward_select(void)
 
 static bool k_ward_display(struct pharos_lens_display *o)
 {
+    if (s_radio_down) {
+        pharos_lens_radio_down(o);
+        return true;
+    }
     pw_verdict_t v;
     if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
         return false;
