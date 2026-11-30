@@ -132,6 +132,59 @@ static void test_rival_busy_room_is_not_a_flood(void)
     CHECK_EQ(v.n_devices, 0); /* AirPods are not this lens' business */
 }
 
+
+/* A CAFE IS NOT A FLOOD. Twenty-six phones, buds and watches at their own
+ * advertising rates, every repeat delivered, a third of them heard; one
+ * pair of earbuds in use sending its pairing-shaped payload the whole
+ * time. This read IN USE on 99% of ticks with no tool in the room. */
+static void test_rival_a_cafe_is_not_in_use(void)
+{
+    banner("rival: a room of ordinary devices is not an advertisement flood");
+    prv_state_t s; prv_verdict_t v;
+    prv_reset(&s);
+    uint32_t lcg = 7u;
+    unsigned active_ticks = 0, ticks = 0;
+    /* AirPods in use: Apple 0x004C type 0x07 proximity pairing. */
+    static const uint8_t pods[27] = { 26, 0xFF, 0x4C, 0x00, 0x07, 0x19, 0x01, 0x0E,
+                                      0x20, 0x2B, 0x99, 0x8F, 0x01, 0x00, 0x05, 0xAA,
+                                      0xB5, 0x2E, 0x44, 0x7E, 0x17, 0x6C, 0x4F, 0xA7,
+                                      0x9E, 0x12, 0x33 };
+    const uint8_t pods_addr[6] = { 0x5C, 0x1B, 0xF4, 0xAA, 0xBB, 0xCC };
+    for (uint64_t t = T0; t < T0 + 60ull * 1000000ull; t += 10000ull) {
+        for (unsigned d = 0; d < 26; d++) {
+            /* each device: 4..12 adverts a second, heard 35% of the time */
+            lcg = lcg * 1103515245u + 12345u;
+            const unsigned rate = 4u + (d % 9u);
+            if ((lcg >> 8) % 100u >= rate) continue;
+            lcg = lcg * 1103515245u + 12345u;
+            if ((lcg >> 8) % 100u >= 35u) continue;
+            uint8_t a[6] = { 0x4A, 0x11, 0x22, 0x33, 0x44, (uint8_t)d };
+            prv_observe_ble(&s, a, NULL, (int8_t)(-50 - (d % 25)), t);
+        }
+        lcg = lcg * 1103515245u + 12345u;
+        if ((lcg >> 8) % 100u < 3u) { /* ~3.5/s heard from the earbuds */
+            prv_observe_ble_adv(&s, pods_addr, NULL, pods, sizeof(pods), -48, t);
+        }
+        if ((t - T0) % 50000ull == 0) {
+            prv_evaluate(&s, t, &v);
+            ticks++;
+            if (v.families & PRV_FAM_ACTIVE) active_ticks++;
+        }
+    }
+    CHECK(active_ticks == 0, "ACTIVE on %u of %u ticks (peak %u/s, notes 0x%x)",
+          active_ticks, ticks, v.peak_adv_per_s, v.notes);
+
+    /* ...and a flood that draws a fresh address per advertisement still is. */
+    prv_reset(&s);
+    for (unsigned i = 0; i < 300; i++) {
+        uint8_t a[6] = { 0x7A, (uint8_t)(i >> 8), (uint8_t)i, 0x11, 0x22, 0x33 };
+        prv_observe_ble(&s, a, NULL, (int8_t)(-45 - (i % 30)), T0 + (uint64_t)i * 10000ull);
+    }
+    prv_evaluate(&s, T0 + 3000000ull, &v);
+    CHECK(v.notes & PRV_NOTE_SPAM, "a hundred fresh addresses a second is spam");
+    CHECK(v.families & PRV_FAM_ACTIVE, "and ACTIVE");
+}
+
 /* THE RATE THRESHOLD IS INCLUSIVE, AND BOTH SIDES OF IT ARE ASSERTED.
  *
  * Everything else here tests a flood far above sixty a second or a room far
@@ -141,9 +194,11 @@ static void test_rival_busy_room_is_not_a_flood(void)
  * the floor of its own band - so one step across it is the difference
  * between "nothing announced itself to this receiver" and ACTIVE.
  *
- * Four addresses, deliberately: the coherence test must not be what fires,
- * or this would pass with the rate test deleted entirely. No pairing
- * payload and no tool names either, so the rate is the ONLY evidence. */
+ * Sixty DISTINCT addresses, because that is what the rate counts - four
+ * devices at fifteen a second are four devices. Their levels are spread
+ * across thirty dB so the coherence test is not what fires, or this would
+ * pass with the rate test deleted entirely. No pairing payload and no tool
+ * names either, so the rate is the ONLY evidence. */
 static void test_rival_rate_threshold_is_inclusive(void)
 {
     banner("rival: exactly sixty a second is a flood, fifty-nine is not");
@@ -154,8 +209,8 @@ static void test_rival_rate_threshold_is_inclusive(void)
         prv_state_t s; prv_verdict_t v;
         prv_reset(&s);
         for (int i = 0; i < 60; i++) {
-            addr[5] = (uint8_t)(i % 4);
-            prv_observe_ble(&s, addr, NULL, -50,
+            addr[5] = (uint8_t)i;
+            prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)),
                             T0 + (uint64_t)i * 15000ull);
         }
         prv_evaluate(&s, T0 + 1000000ull, &v);
@@ -176,8 +231,8 @@ static void test_rival_rate_threshold_is_inclusive(void)
         prv_state_t s; prv_verdict_t v;
         prv_reset(&s);
         for (int i = 0; i < 59; i++) {
-            addr[5] = (uint8_t)(i % 4);
-            prv_observe_ble(&s, addr, NULL, -50,
+            addr[5] = (uint8_t)i;
+            prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)),
                             T0 + (uint64_t)i * 15000ull);
         }
         prv_evaluate(&s, T0 + 1000000ull, &v);
@@ -208,14 +263,15 @@ static void test_rival_rate_threshold_is_inclusive(void)
                 prv_observe_ble(&s, A1, "Flipper Zaqp", -40,
                                 T0 + (uint64_t)i * 15000ull);
             } else {
-                addr[5] = (uint8_t)(i % 4);
-                prv_observe_ble(&s, addr, NULL, -50,
+                addr[5] = (uint8_t)i;
+                prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)),
                                 T0 + (uint64_t)i * 15000ull);
             }
         }
         prv_evaluate(&s, T0 + 1000000ull, &v);
 
-        CHECK_EQ(v.peak_adv_per_s, 59u);
+        /* 59 advertisements, 55 distinct advertisers (the Flipper repeats). */
+        CHECK_EQ(v.peak_adv_per_s, 55u);
         CHECK_EQ(v.n_devices, 1); /* so the early exit is NOT what answered */
         CHECK(v.families & PRV_FAM_PRESENT, "the Flipper is reported");
         CHECK((v.notes & PRV_NOTE_SPAM) == 0,
@@ -1519,6 +1575,7 @@ static void test_rival_spam_peak_expires(void)
 
 void test_rival(void)
 {
+    test_rival_a_cafe_is_not_in_use();
     test_rival_spam_peak_expires();
     test_rival_a_crowd_is_not_an_attack();
     test_rival_devboard_access_points();

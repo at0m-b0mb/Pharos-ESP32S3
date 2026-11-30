@@ -321,8 +321,25 @@ static prv_device_t *admit(prv_state_t *s, const uint8_t addr[6],
                 continue;
             }
             if (memcmp(d->addr, addr, 6) != 0) {
-                if (d->addresses < 0xFFFFu) {
-                    d->addresses++;
+                bool seen = false;
+                for (uint8_t k = 0; k < d->recent_n; k++) {
+                    if (memcmp(d->recent[k], addr, 6) == 0) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) {
+                    /* A rotation is an address never heard from this kind,
+                     * not two units of it taking turns. */
+                    if (d->addresses < 0xFFFFu) {
+                        d->addresses++;
+                    }
+                    const uint8_t at = (uint8_t)(d->recent_n < 4u ? d->recent_n
+                                                                 : (d->addresses % 4u));
+                    memcpy(d->recent[at], addr, 6);
+                    if (d->recent_n < 4u) {
+                        d->recent_n++;
+                    }
                 }
                 memcpy(d->addr, addr, 6); /* the one it is using now */
             }
@@ -591,8 +608,28 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
         s->adv_sec = sec;
         s->adv_slot = (uint8_t)((s->adv_slot + 1u) % 8u);
         s->adv_distinct[s->adv_slot] = 0;
+        s->adv_addr_n[s->adv_slot] = 0;
     }
-    s->adv_distinct[s->adv_slot]++;
+    {
+        /* Distinct, as promised: a repeat of an address already counted
+         * this second is not another advertiser. Past the slots the count
+         * keeps rising - a flood draws a new address per frame and is far
+         * past them anyway. */
+        const uint32_t h = addr_hash(addr);
+        bool counted = false;
+        for (uint8_t k = 0; k < s->adv_addr_n[s->adv_slot]; k++) {
+            if (s->adv_addr_h[s->adv_slot][k] == h) {
+                counted = true;
+                break;
+            }
+        }
+        if (!counted) {
+            if (s->adv_addr_n[s->adv_slot] < PRV_ADV_DISTINCT_SLOTS) {
+                s->adv_addr_h[s->adv_slot][s->adv_addr_n[s->adv_slot]++] = h;
+            }
+            s->adv_distinct[s->adv_slot]++;
+        }
+    }
     s->adv_slot_sec[s->adv_slot] = sec; /* so a stale slot can be told apart */
 
     /* Every advertisement feeds the coherence test, whatever it carries. */
@@ -621,7 +658,23 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                 bool known = false;
                 for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
                     if (s->pair_addr_h[k] == h) {
+                        if (t_us > s->pair_addr_us[k]) {
+                            const uint64_t dt = t_us - s->pair_addr_us[k];
+                            /* tenths per second, capped at fifty a second */
+                            uint32_t inst = (dt < 20000ull) ? 500u
+                                          : (uint32_t)(10000000ull / dt);
+                            s->pair_addr_rate[k] =
+                                (uint16_t)((s->pair_addr_rate[k] * 7u + inst) / 8u);
+                        }
                         s->pair_addr_us[k] = t_us;
+                        /* Counted over the window the rate is judged on.
+                         * A lifetime count compared against a 4 s rate put
+                         * one pair of earbuds over the line in 20 s. */
+                        if (t_us < s->pair_addr_win_us[k] ||
+                            t_us - s->pair_addr_win_us[k] > PRV_SPAM_WINDOW_US) {
+                            s->pair_addr_win_us[k] = t_us;
+                            s->pair_addr_cnt[k] = 0;
+                        }
                         if (s->pair_addr_cnt[k] < 0xFFFFu) {
                             s->pair_addr_cnt[k]++;
                         }
@@ -634,6 +687,9 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                         s->pair_addr_cnt[s->pair_n_addrs] = 1;
                         s->pair_addr_h[s->pair_n_addrs] = h;
                         s->pair_addr_us[s->pair_n_addrs] = t_us;
+                        s->pair_addr_first_us[s->pair_n_addrs] = t_us;
+                        s->pair_addr_win_us[s->pair_n_addrs] = t_us;
+                        s->pair_addr_rate[s->pair_n_addrs] = 0;
                         s->pair_n_addrs++;
                     } else {
                         /* Full is itself the finding - a spammer produces far
@@ -648,6 +704,9 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                         s->pair_addr_cnt[oldest] = 1;
                         s->pair_addr_h[oldest] = h;
                         s->pair_addr_us[oldest] = t_us;
+                        s->pair_addr_first_us[oldest] = t_us;
+                        s->pair_addr_win_us[oldest] = t_us;
+                        s->pair_addr_rate[oldest] = 0;
                     }
                 }
             }
@@ -1137,9 +1196,14 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
         }
         /* And how many different addresses carried those payloads, expiring
          * the same way. This is the half that sees single-payload spam. */
+        /* FRESH addresses only: ones first heard inside the window. Real
+         * accessories keep an address for minutes, so after the first few
+         * seconds a crowded office contributes none; a spammer draws a new
+         * one per advertisement and contributes all of them. Sixteen
+         * phones in an office read as address-churn spam before this. */
         for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
-            if (s->pair_addr_h[k] && now_us >= s->pair_addr_us[k] &&
-                now_us - s->pair_addr_us[k] <= PRV_SPAM_WINDOW_US) {
+            if (s->pair_addr_h[k] && now_us >= s->pair_addr_first_us[k] &&
+                now_us - s->pair_addr_first_us[k] <= PRV_SPAM_WINDOW_US) {
                 out->pair_addrs++;
             }
         }
@@ -1165,9 +1229,13 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
     /* The busiest single address inside the window. */
     for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
         if (now_us >= s->pair_addr_us[k] &&
-            now_us - s->pair_addr_us[k] <= PRV_SPAM_WINDOW_US &&
-            s->pair_addr_cnt[k] > out->pair_worst_addr) {
-            out->pair_worst_addr = s->pair_addr_cnt[k];
+            now_us - s->pair_addr_us[k] <= PRV_SPAM_WINDOW_US) {
+            /* Its rate, expressed over the window the threshold names. */
+            const uint32_t per_win = ((uint32_t)s->pair_addr_rate[k] *
+                                      (uint32_t)(PRV_SPAM_WINDOW_US / 1000000ull)) / 10u;
+            if (per_win > out->pair_worst_addr) {
+                out->pair_worst_addr = (uint16_t)(per_win > 0xFFFFu ? 0xFFFFu : per_win);
+            }
         }
     }
 
