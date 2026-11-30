@@ -163,6 +163,7 @@ typedef enum {
  * room with accessories in it. */
 #define PRV_SPAM_ADDRS    8
 #define PRV_PAIR_ADDR_SLOTS 24
+#define PRV_ADV_DISTINCT_SLOTS 32 /* addresses remembered per second */
 
 /* ---- AND THE SPAM THAT VARIES NEITHER PAYLOAD NOR ADDRESS -------------
  *
@@ -363,6 +364,10 @@ typedef struct {
     int8_t best_rssi;
     uint32_t sightings;
     uint16_t addresses; /* distinct addresses this kind was heard from */
+    /* The last few addresses, so two fixed-address units of one kind
+     * alternating in the air do not count as a rotation on every frame. */
+    uint8_t recent[4][6];
+    uint8_t recent_n;
     uint64_t first_us, last_us;
     uint64_t last_listen_us; /* the listen clock when last heard */
     bool ble;      /* seen over Bluetooth rather than Wi-Fi */
@@ -378,6 +383,12 @@ typedef struct {
      * second so a busy room and a spam burst can be told apart. */
     uint32_t adv_sec;
     uint32_t adv_distinct[8]; /* rolling per-second distinct-address counts */
+    /* The addresses behind each second's count, so the count is DISTINCT as
+     * the name says: the radio delivers every repeat, and a room of 26
+     * phones, buds and watches at their own rates was 60-90 "distinct" a
+     * second - a spam flood on 99% of ticks, with no tool in it. */
+    uint32_t adv_addr_h[8][PRV_ADV_DISTINCT_SLOTS];
+    uint8_t adv_addr_n[8];
     /* WHICH SECOND EACH SLOT BELONGS TO.
      *
      * Without this the ring only ever cleared the slot it was moving INTO, and
@@ -415,7 +426,14 @@ typedef struct {
      * storing identifying material for no purpose. */
     uint32_t pair_addr_h[PRV_PAIR_ADDR_SLOTS];
     uint64_t pair_addr_us[PRV_PAIR_ADDR_SLOTS];
-    uint16_t pair_addr_cnt[PRV_PAIR_ADDR_SLOTS]; /* how loud each one is */
+    uint64_t pair_addr_first_us[PRV_PAIR_ADDR_SLOTS]; /* when first heard */
+    uint64_t pair_addr_win_us[PRV_PAIR_ADDR_SLOTS];   /* this count's window */
+    uint16_t pair_addr_cnt[PRV_PAIR_ADDR_SLOTS]; /* ...inside that window  */
+    /* How fast each one is sending, in tenths of a payload per second, as
+     * a running average over its recent intervals. A count over a window
+     * that tumbles reads 1 right after the boundary; a rate does not, and
+     * it is what "sixty in four seconds" was always asking. */
+    uint16_t pair_addr_rate[PRV_PAIR_ADDR_SLOTS];
     uint8_t pair_n_addrs;
 
     /* Payload-independent spam: addresses bucketed by the signal level they
