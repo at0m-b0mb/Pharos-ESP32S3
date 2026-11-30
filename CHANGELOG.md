@@ -1,5 +1,49 @@
 # Changelog
 
+## v4.1.1 - tested on real air
+
+A bug-fix release. Two independent reviews of v4.1.0, then every screen the
+device can show was photographed and its log read: all 21 detectors with
+their advice and numbers pages, 28 inner screens, every action button.
+
+**False alarms that are gone.**
+
+- *Twin* accused ordinary routers of being evil twins. Heard the way the
+  device really hears a router - hopping, five seconds a lap, stamped after
+  the callback - nine of forty steady routers were "swapped", and the finding
+  latched. The clock baseline now waits for a longer span, a rate change has
+  to be seen again on a window that shares no data with the first, and a
+  clone that does not copy the clock is caught by the jump. Zero of forty
+  now, and a clone that does copy the clock is still caught.
+- *Sentinel* reported an ordinary street as changed, five ways: WPS blinked
+  on and off between a router's beacons and probe responses; the receiver's
+  channel was recorded as the router's, so overlap read as MOVED; networks
+  not yet graded were compared as if they were; a hidden network saying its
+  name read as a rename; and REMEMBER HERE froze the first seconds of
+  hopping. It now says NO BASELINE, learns the place for a minute after the
+  press, and compares security only where both sides were graded.
+- *Mirage* learns the room for thirty seconds of listening in total, so a
+  home heard a piece at a time no longer reads SUSPICIOUS - and a screen
+  held open from boot can still raise a real flood. Long sessions no longer
+  water a flood's signals down.
+- *Vigil's* follow check never hides a live FOLLOWING alarm, answers from
+  what it saw during the walk, and its motion gate counts the last thirty
+  minutes instead of "since boot".
+- *Harvest* names what actually scored at the low band, and says ACTIVITY
+  rather than HANDSHAKES when none were seen.
+- An alert picks the most serious finding, not the newest.
+
+**Navigation.** Swiping out of the drawer, closing an alert and leaving the
+guide all land where they should, with the detector stopped and the ring
+running. The away card cannot return to itself. A tap on a What I found row
+opens the row it shows. FIND's NEXT TARGET steps through every network once.
+A detector whose receiver will not restart says RADIO DOWN instead of a
+stale all-clear. Theme and keeper changes no longer stack touch handlers.
+
+**Verified.** 199,559 host checks, with new regressions for each of the
+above; fence, display and lens audits; on the device, zero dropped frames
+and a clean fence.
+
 ## v4.1.0 - easier to live with
 
 Everything in v4.0.0, made easier to carry around and use.
