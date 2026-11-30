@@ -377,7 +377,7 @@ make -C test/host                # 199534 checks, 0 failures
 
 ```bash
 esptool.py --chip esp32s3 erase_flash        # once, when coming from before v4.0.0
-esptool.py --chip esp32s3 write_flash 0x0 pharos-v4.0.0-esp32s3.bin
+esptool.py --chip esp32s3 write_flash 0x0 pharos-v4.1.0-esp32s3.bin
 ```
 
 **Build it yourself**, with [ESP-IDF](https://docs.espressif.com/projects/esp-idf/) 5.5 or newer:
@@ -444,7 +444,7 @@ Full detail in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Status
 
-**v4.0.0 — a face, five places, and claims it can back.** The keeper, the front row, What I found and its technical details; a false flood alarm and a radio the screen had starved, both fixed and measured on the device. See [CHANGELOG.md](CHANGELOG.md).
+**v4.1.0 — easier to live with:** quick settings, a screen saver, the drawer as a list, labelled actions and a guided follow check, on top of **v4.0.0 — a face, five places, and claims it can back.** The keeper, the front row, What I found and its technical details; a false flood alarm and a radio the screen had starved, both fixed and measured on the device. See [CHANGELOG.md](CHANGELOG.md).
 
 | Layer | State | Detail |
 |---|---|---|
