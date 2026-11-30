@@ -416,16 +416,14 @@ static bool k_census_display(struct pharos_lens_display *o)
      * the home ring turned that into a red dot and a screen shouting ALERT,
      * which is the alarm-inventing this project refuses everywhere else.
      *
-     * So the ring is told directly: worth knowing, never an alarm. The one
-     * exception is an OPEN network carrying traffic, which is a live exposure
-     * rather than a weak configuration - and even that is ELEVATED, not an
-     * attack in progress. */
+     * So the ring is told directly: worth knowing, never more. */
     o->has_alert = true;
-    if (v.caps_applied & PC_CAP_OPEN) {
-        /* A network with no key at all is a live exposure rather than a weak
-         * configuration - and still not an attack in progress. */
-        o->alert = 2u;
-    } else if (v.caps_applied) {
+    if (v.caps_applied) {
+        /* Worth knowing, never more: an open network nearby is ordinary in
+         * any cafe, and as ELEVATED it put "something is up" on the home
+         * ring for as long as a neighbour's open Wi-Fi was in range. The
+         * grade and the advice say what it is; the ring says "worth a
+         * look". */
         o->alert = 1u;
     } else {
         /* NOTHING ACTIONABLE FOUND IS NOT "WORTH KNOWING".

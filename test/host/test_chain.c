@@ -243,6 +243,55 @@ static void probe_and_answer(pk_engine_t *e, const uint8_t *bssid, const char *s
     pk_observe_response(e, bssid, ssid, len, -45, 6, prompt ? t + 100000 : t + 5000000);
 }
 
+
+/* A MESH SATELLITE AT THE FRINGE answers probes for the home's two names
+ * (its responses arrive) but its beacons never decode. "Answers for names
+ * it never announces" is the attack's shape - unless we never heard it
+ * announce anything at all. */
+static void test_karma_unheard_satellite_is_not_karma(void)
+{
+    banner("karma: a radio whose beacons never decoded is not 'never announces'");
+    pk_engine_t e;
+    pk_reset(&e);
+    const uint8_t main_ap[6] = { 0x3c, 0x22, 0xfb, 0x00, 0x00, 0x01 };
+    const uint8_t sat[6] = { 0x3c, 0x22, 0xfb, 0x00, 0x00, 0xa4 };
+    uint64_t t = 1000000ull;
+    for (unsigned i = 0; i < 40; i++) {
+        pk_observe_beacon(&e, main_ap, "Home", 4, -50, 1, t);
+        pk_observe_beacon(&e, main_ap, "Home-Guest", 10, -50, 1, t + 1000);
+        t += 500000ull;
+    }
+    for (unsigned i = 0; i < 6; i++) {
+        pk_observe_probe(&e, "Home", 4, t);
+        pk_observe_response(&e, sat, "Home", 4, -87, 11, t + 2000);
+        pk_observe_probe(&e, "Home-Guest", 10, t + 100000);
+        pk_observe_response(&e, sat, "Home-Guest", 10, -87, 11, t + 102000);
+        t += 2000000ull;
+    }
+    pk_context_t hopping = { .dwell_permil = 77, .bus_yield_permil = 1000 };
+    pk_verdict_t v;
+    pk_evaluate(&e, &hopping, &v);
+    CHECK(v.score <= 44, "two real names from an unheard satellite stay BUSY (score %u)",
+          v.score);
+    CHECK(v.notes & PK_NOTE_UNHEARD, "and it says the radio was never heard announcing");
+
+    /* A responder answering for many names it never announces is still the
+     * attack, beacons heard or not. */
+    pk_reset(&e);
+    const uint8_t bad[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    static const char *const names[] = { "attwifi", "xfinitywifi", "Starbucks", "Home", "linksys" };
+    for (unsigned r = 0; r < 6; r++) {
+        for (unsigned k = 0; k < 5; k++) {
+            pk_observe_probe(&e, names[k], (uint8_t)strlen(names[k]), t);
+            pk_observe_response(&e, bad, names[k], (uint8_t)strlen(names[k]), -60, 6, t + 2000);
+            t += 300000ull;
+        }
+    }
+    pk_context_t camped = { .dwell_permil = 1000, .bus_yield_permil = 1000 };
+    pk_evaluate(&e, &camped, &v);
+    CHECK(v.score > 44, "answering for five names is still the attack (score %u)", v.score);
+}
+
 static void test_karma_impostor(void)
 {
     banner("karma: answering for a name somebody else announces");
@@ -306,6 +355,7 @@ static void test_karma_impostor(void)
 
 void test_karma(void)
 {
+    test_karma_unheard_satellite_is_not_karma();
     test_karma_impostor();
     banner("karma: a radio that answers to any name");
     pk_context_t camped = { .dwell_permil = 1000, .bus_yield_permil = 1000 };

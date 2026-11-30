@@ -132,6 +132,22 @@ bool pwps_parse_attrs(const uint8_t *attrs, uint16_t len, pwps_info_t *out)
                 out->has_locked = true;
             }
             break;
+        case PWPS_ATTR_VENDOR_EXT:
+            /* OUI, then (id, len, data) subelements; Version2 is id 0. */
+            if (alen >= 5u && v[0] == 0x00u && v[1] == 0x37u && v[2] == 0x2Au) {
+                uint32_t k = 3;
+                while (k + 2u <= alen) {
+                    const uint8_t sid = v[k], slen = v[k + 1];
+                    if (k + 2u + slen > alen) {
+                        break;
+                    }
+                    if (sid == 0x00u && slen >= 1u) {
+                        out->version2 = v[k + 2];
+                    }
+                    k += 2u + slen;
+                }
+            }
+            break;
         default:
             break;
         }
@@ -189,6 +205,14 @@ bool pwps_pin_exposed(const pwps_info_t *w)
     /* Already locked out: the registrar has stopped answering, which is the
      * defence working. */
     if (w->has_locked && w->locked) {
+        return false;
+    }
+    /* WPS 2.0 mandates a lockout after failed PIN attempts, and every 2.0
+     * device still reports Version 0x10 - 2.0 is said only in the vendor
+     * extension. A stock consumer router listing Display/Keypad methods was
+     * reported "PIN - brute-forceable", which its own header promises not
+     * to claim. */
+    if (w->version2 >= 0x20u) {
         return false;
     }
     return true;

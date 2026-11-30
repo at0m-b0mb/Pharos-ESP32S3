@@ -292,6 +292,33 @@ static void test_watch_one_and_two_family_caps(void)
     CHECK(fams >= 1, "something must have fired");
 }
 
+
+/* A WPA3 ROUTER'S HOUSEKEEPING IS NOT A FORGERY. A phone returns with a
+ * stale association; the AP answers class-3 data with a unicast deauth,
+ * reason 7, which is sent outside any security association and is
+ * therefore unprotected on every network. That read as hard proof. */
+static void test_watch_housekeeping_on_mfp_is_not_proof(void)
+{
+    banner("watch: unicast reason 7 on an 802.11w network is housekeeping");
+    pw_engine_t e;
+    pw_verdict_t v;
+    pw_context_t c = ctx_of(1000, 1000);
+    pw_reset(&e);
+    ap_t ap = mk_ap(0x05, -45,
+                    PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_MFP_CAPABLE |
+                        PHAROS_RSN_F_MFP_REQUIRED, 2);
+    beacons(&e, &ap, 60, T0);
+    static const uint8_t phone[6] = { 0x3c, 0x22, 0xfb, 0x11, 0x22, 0x33 };
+    for (int i = 0; i < 6; i++) {
+        spoofed_deauth(&e, &ap, phone, T0 + 1000000ull + (uint64_t)i * 200000ull,
+                       7, (uint16_t)(100 + i), -45);
+    }
+    pw_evaluate(&e, T0 + 9900000ull, &c, &v);
+    CHECK(!(v.forgery & PW_FORGE_MFP_PROOF), "no contradiction from housekeeping");
+    CHECK(!(v.notes & PW_NOTE_HARD), "and nothing hard");
+    CHECK(v.band < PW_BAND_LIKELY, "not a flood (got %s)", pw_band_name(v.band));
+}
+
 /* ---- forgery: the 802.11w contradiction ------------------------------ */
 
 static void test_watch_mfp_proof(void)
@@ -1068,6 +1095,7 @@ static void test_watch_refusal_to_judge_is_never_silent(void)
 
 void test_watch(void)
 {
+    test_watch_housekeeping_on_mfp_is_not_proof();
     test_watch_two_frames_cannot_silence_the_order_test();
     test_watch_refusal_to_judge_is_never_silent();
     test_watch_bip_broadcast_is_not_forgery();

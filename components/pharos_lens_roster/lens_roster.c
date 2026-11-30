@@ -128,6 +128,11 @@ static void roster_event(const pharos_event_t *ev)
         } else if (is_probe) {
             rd_observe_wifi(&s_roster, d->a2, false, NULL, NULL, d->channel,
                             d->rssi, n ? ssid : NULL, ev->t_us);
+        } else if ((d->flags & PHAROS_DOT11_F_FROM_DS) &&
+                   memcmp(d->a2, d->a3, 6) == 0) {
+            /* The access point transmitting. Its beacons already place it;
+             * feeding it as a client marked every router "fixed MAC -
+             * trackable" after its first data frame. */
         } else {
             /* Any other frame still proves the transmitter is here, which is
              * most of what an inventory needs. */

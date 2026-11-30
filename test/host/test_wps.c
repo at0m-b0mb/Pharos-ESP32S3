@@ -97,6 +97,31 @@ static void test_wps_pin_exposure(void)
 
 /* WPA1 USES THE SAME OUI. Matching on it alone would parse cipher suites as a
  * model name - a confident string of rubbish, which is the worst outcome here. */
+
+/* WPS 2.0 SAYS SO ONLY IN THE VENDOR EXTENSION, and mandates the lockout
+ * that makes the PIN attack fail - so a stock 2.0 router listing Display
+ * and Keypad methods is not "brute-forceable". */
+static void test_wps_two_point_oh_mandates_the_lockout(void)
+{
+    banner("wps: a WPS 2.0 device is not reported as PIN-exposed");
+    uint8_t ie[sizeof(k_archer) + 11];
+    memcpy(ie, k_archer, sizeof(k_archer));
+    /* Append the WFA vendor extension: 0x1049 len 6: OUI 00:37:2A,
+     * subelement 0 (Version2) len 1 value 0x20. */
+    static const uint8_t v2[10] = { 0x10, 0x49, 0x00, 0x06,
+                                    0x00, 0x37, 0x2A, 0x00, 0x01, 0x20 };
+    memcpy(ie + sizeof(k_archer), v2, 10);
+    ie[13] = (uint8_t)(ie[13] + 10u); /* the WPS element grows to hold it */
+    pwps_info_t w;
+    CHECK(pwps_parse(ie, (uint16_t)(sizeof(k_archer) + 10), &w), "parsed with the extension");
+    CHECK_EQ(w.version2, 0x20);
+    CHECK(!pwps_pin_exposed(&w), "WPS 2.0 with keypad methods: the lockout applies");
+    pwps_info_t one;
+    pwps_parse(k_archer, (uint16_t)sizeof(k_archer), &one);
+    CHECK_EQ(one.version2, 0);
+    CHECK(pwps_pin_exposed(&one), "and a 1.0 device still is");
+}
+
 static void test_wps_not_confused_by_wpa1(void)
 {
     banner("wps: a WPA1 element is not mistaken for a WPS one");
@@ -190,6 +215,7 @@ static void test_wps_serial_placeholders(void)
 
 void test_wps(void)
 {
+    test_wps_two_point_oh_mandates_the_lockout();
     test_wps_reads_the_plate();
     test_wps_pin_exposure();
     test_wps_not_confused_by_wpa1();
