@@ -1,6 +1,7 @@
 #include "pharos_lens.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #ifndef PHAROS_MAX_LENSES
@@ -102,4 +103,21 @@ void pharos_lens_reset_for_test(void)
 {
     pharos_lens_deactivate();
     s_count = 0;
+}
+
+void pharos_lens_radio_down(struct pharos_lens_display *o)
+{
+    if (!o) {
+        return;
+    }
+    snprintf(o->big, sizeof(o->big), "--");
+    snprintf(o->band, sizeof(o->band), "RADIO DOWN");
+    snprintf(o->detail, sizeof(o->detail), "the receiver would not restart");
+    snprintf(o->advice, sizeof(o->advice),
+             "I am not hearing anything, so nothing here is a reading. Hold "
+             "to go home, then open this again.");
+    snprintf(o->why, sizeof(o->why), "not listening");
+    o->has_score = false;
+    o->has_alert = true;
+    o->alert = 2;
 }

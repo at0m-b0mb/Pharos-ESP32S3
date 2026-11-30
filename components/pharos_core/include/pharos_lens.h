@@ -387,6 +387,14 @@ pharos_caps_t pharos_lens_active_caps(void);
 /* Test seam: drop every registration. Host tests only. */
 void pharos_lens_reset_for_test(void);
 
+/* THE RECEIVER DID NOT COME BACK. A lens that retunes (camps on a channel,
+ * adopts a target) stops the radio and starts it again; when the start fails
+ * the lens is still "running" with nothing coming in, and its last verdict -
+ * often QUIET or CLEAR - sat on the glass for ever. The most dangerous thing
+ * a guard can say is "all clear" while deaf, so those lenses paint this
+ * instead. */
+void pharos_lens_radio_down(struct pharos_lens_display *out);
+
 #ifdef __cplusplus
 }
 #endif

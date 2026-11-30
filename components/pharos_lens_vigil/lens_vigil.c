@@ -52,10 +52,49 @@ static pharos_bus_t s_ble_bus;
 EXT_RAM_BSS_ATTR static pv_state_t s_engine;
 static pv_verdict_t s_verdict;
 
-/* Steps counted when this lens started looking. Everything Vigil concludes
- * about "travelling with you" is measured from here. */
+/* THE STEP BASELINE ROLLS.
+ *
+ * It was the step count at the first mount, so one walk after boot opened
+ * the motion gate for the rest of the session: walk to a table, sit there
+ * for hours, and routers turning over could still make a tag beside you
+ * "follow" you. Now the baseline is the step count at the oldest locale
+ * sample inside VIGIL_MOVE_WINDOW_MS, so "you moved" means you moved
+ * recently. */
+#define VIGIL_MOVE_WINDOW_US (30ull * 60ull * 1000000ull)
+#define VIGIL_STEP_SAMPLES 24u
 static uint32_t s_step_mark;
+static uint32_t s_stp_steps[VIGIL_STEP_SAMPLES];
+static uint64_t s_stp_t[VIGIL_STEP_SAMPLES];
+static unsigned s_stp_n, s_stp_head;
+
+static void step_sample(uint64_t now)
+{
+    s_stp_steps[s_stp_head] = pharos_sense_steps();
+    s_stp_t[s_stp_head] = now;
+    s_stp_head = (s_stp_head + 1u) % VIGIL_STEP_SAMPLES;
+    if (s_stp_n < VIGIL_STEP_SAMPLES) s_stp_n++;
+    /* The oldest sample still inside the window is the baseline. */
+    uint64_t best_t = 0;
+    bool found = false;
+    for (unsigned i = 0; i < s_stp_n; i++) {
+        if (now - s_stp_t[i] <= VIGIL_MOVE_WINDOW_US &&
+            (!found || s_stp_t[i] < best_t)) {
+            best_t = s_stp_t[i];
+            s_step_mark = s_stp_steps[i];
+            found = true;
+        }
+    }
+}
 static bool s_motion_gated; /* the last verdict was held back by stillness */
+
+/* The guided follow check (see vigil_select). Up here because the tick
+ * records what it sees during one. */
+static uint64_t s_chk_until_us;     /* walking until, or 0             */
+static uint32_t s_chk_steps0;
+static uint8_t s_chk_result;        /* 0 none, 1 clear, 2 followed, 3 too still */
+static uint32_t s_chk_steps, s_chk_found;
+static uint64_t s_chk_show_until_us;
+static uint32_t s_chk_seen;         /* most followers the tick saw     */
 static SemaphoreHandle_t s_lock;
 static pv_band_t s_last_band;
 
@@ -96,6 +135,7 @@ static bool vigil_mount(void)
     if (!s_primed) {
         pv_reset(&s_engine);
         s_step_mark = pharos_sense_steps();
+        step_sample((uint64_t)esp_timer_get_time());
         s_sig_accum = 0;
         s_locale_ms = 0;
         s_primed = true;
@@ -179,7 +219,9 @@ static void vigil_tick(uint32_t dt_ms)
     {
         uint8_t mstate = 0;
         if (pharos_ui_motion(&mstate, NULL, NULL)) {
-            pv_set_moved(&s_engine, pharos_ui_has_travelled(0));
+            /* The same motion engine, and the same rolling baseline, as the
+             * gate below - "since boot" let one early walk count forever. */
+            pv_set_moved(&s_engine, pharos_sense_travelled(s_step_mark));
         }
     }
 
@@ -208,8 +250,12 @@ static void vigil_tick(uint32_t dt_ms)
             if (!pv_tag_at(&s_engine, i, now, &t, &mins)) {
                 break;
             }
+            /* Gated exactly as the lens' own verdict is below, so the
+             * front page never says "following you" while this screen says
+             * "you have not moved". */
             const bool following = (vv.band >= PV_BAND_FOLLOWING) &&
-                                   (t.n_locales >= 2u);
+                                   (t.n_locales >= 2u) &&
+                                   pharos_sense_travelled(s_step_mark);
             pharos_sight_tracker(t.addr, (uint8_t)t.kind, following);
         }
     }
@@ -220,6 +266,7 @@ static void vigil_tick(uint32_t dt_ms)
         if (s_sig_accum) {
             pv_observe_locale(&s_engine, s_sig_accum, now);
         }
+        step_sample(now);
         s_sig_accum = 0; /* start a fresh picture of where we are */
     }
 
@@ -258,6 +305,16 @@ static void vigil_tick(uint32_t dt_ms)
         }
         s_verdict.headline = "seen repeatedly - but you have not moved";
         s_motion_gated = true;
+    }
+
+    /* The follow check's answer comes from what the tick SAW during the
+     * walk, not from whatever s_verdict holds at the instant the clock runs
+     * out - a remount clears that to zero, and "0 following" read straight
+     * after one was a false all-clear. */
+    if (s_chk_until_us && !s_motion_gated &&
+        s_verdict.band >= PV_BAND_FOLLOWING &&
+        s_verdict.n_following > s_chk_seen) {
+        s_chk_seen = s_verdict.n_following;
     }
 
     if (s_verdict.band != s_last_band) {
@@ -370,11 +427,6 @@ static struct pharos_bus *vigil_ingest_ble(void) { return &s_ble_bus; }
  * is a stronger test and a stalker's tag can stay still while you do. */
 #define CHECK_MS (180u * 1000u)
 #define CHECK_MIN_STEPS 100u
-static uint64_t s_chk_until_us;     /* walking until, or 0             */
-static uint32_t s_chk_steps0;
-static uint8_t s_chk_result;        /* 0 none, 1 clear, 2 followed, 3 too still */
-static uint32_t s_chk_steps, s_chk_found;
-static uint64_t s_chk_show_until_us;
 
 static const char *vigil_action(void)
 {
@@ -393,6 +445,7 @@ static void vigil_select(void)
     s_chk_until_us = (uint64_t)esp_timer_get_time() + (uint64_t)CHECK_MS * 1000ull;
     s_chk_steps0 = pharos_sense_steps();
     s_chk_result = 0;
+    s_chk_seen = 0;
     ESP_LOGI(TAG, "follow check started");
 }
 
@@ -402,7 +455,7 @@ static void check_tick(void)
     if (s_chk_until_us && now >= s_chk_until_us) {
         const uint32_t st = pharos_sense_steps();
         s_chk_steps = st > s_chk_steps0 ? st - s_chk_steps0 : 0u;
-        s_chk_found = s_verdict.n_following;
+        s_chk_found = s_chk_seen;
         s_chk_result = (s_chk_steps < CHECK_MIN_STEPS) ? 3u : s_chk_found ? 2u : 1u;
         s_chk_until_us = 0;
         s_chk_show_until_us = now + 120ull * 1000000ull;
@@ -415,11 +468,29 @@ static void check_tick(void)
 }
 
 /* Returns true when the check owns the face. */
+static unsigned live_alert(const pv_verdict_t *v)
+{
+    return (v->band >= PV_BAND_FOLLOWING)  ? 3u
+         : (v->band >= PV_BAND_PERSISTENT) ? 2u
+         : (v->band >= PV_BAND_SEEN)       ? 1u
+                                           : 0u;
+}
+
 static bool check_display(struct pharos_lens_display *o)
 {
     const uint64_t now = (uint64_t)esp_timer_get_time();
+    /* THE CHECK MAY NEVER HIDE A LIVE ALARM. Its face is the answer to a
+     * question the user asked; the ring and the alarm are the answer to the
+     * question they did not have to ask. While the live verdict says
+     * FOLLOWING, the live face wins - and the alert below is never quieter
+     * than the live one, so the radio hold and the alarm still fire. */
+    const unsigned live = live_alert(&s_verdict);
+    if (live >= 3u) {
+        return false;
+    }
     if (s_chk_until_us) {
-        const uint32_t left = (uint32_t)((s_chk_until_us - now) / 1000000ull);
+        const uint64_t until = s_chk_until_us;
+        const uint32_t left = (uint32_t)((until > now ? until - now : 0u) / 1000000ull);
         const uint32_t st = pharos_sense_steps();
         snprintf(o->big, sizeof(o->big), "%u:%02u", (unsigned)(left / 60u),
                  (unsigned)(left % 60u));
@@ -433,7 +504,7 @@ static bool check_display(struct pharos_lens_display *o)
                  (unsigned)(st > s_chk_steps0 ? st - s_chk_steps0 : 0u));
         o->has_score = false;
         o->has_alert = true;
-        o->alert = 0;
+        o->alert = (uint8_t)live;
         return true;
     }
     switch (s_chk_result) {
@@ -463,6 +534,9 @@ static bool check_display(struct pharos_lens_display *o)
         break;
     default:
         return false;
+    }
+    if (o->alert < live) {
+        o->alert = (uint8_t)live;
     }
     o->big[0] = '\0';
     o->has_score = false;
@@ -496,10 +570,7 @@ static bool k_vigil_display(struct pharos_lens_display *o)
      * between something being present and something MOVING WITH YOU, so that
      * is the distinction the ring gets. */
     o->has_alert = true;
-    o->alert = (v.band >= PV_BAND_FOLLOWING)  ? 3u
-             : (v.band >= PV_BAND_PERSISTENT) ? 2u
-             : (v.band >= PV_BAND_SEEN)       ? 1u
-                                              : 0u;
+    o->alert = (uint8_t)live_alert(&v);
     o->has_history = pharos_pulse_fill(&s_pulse, (uint64_t)esp_timer_get_time(), o->history);
     return true;
 }
