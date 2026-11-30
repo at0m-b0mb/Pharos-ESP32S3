@@ -600,6 +600,22 @@ static void apply_channel(uint8_t channel)
  * that is worth enforcing rather than assuming. */
 static volatile bool s_hop_alive;
 
+/* THE DRIVER IS INITIALISED ONCE AND KEPT.
+ *
+ * Every lens switch used to esp_wifi_deinit() and every start to
+ * esp_wifi_init() again - every five seconds in the watchtower. Each init
+ * has to find its ten 1600-byte static receive buffers in internal DMA RAM
+ * all over again, and in between the display's small allocations settle into
+ * the gap they left. On 2026-11-30 that ended with 51 KB free in 13 KB
+ * pieces, `Expected to init 10 rx buffer, actual is 0`, and every watch
+ * "would not start" - while the glass looked perfect.
+ *
+ * So the driver is brought up once and only stopped and started after that:
+ * its buffers are allocated while memory is whole and never handed back.
+ * A start that fails still tears everything down (see `fail:`), so a broken
+ * driver is never left half-alive. */
+static bool s_wifi_up;
+
 static void hop_task(void *arg)
 {
     (void)arg;
@@ -671,10 +687,13 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
      * not. */
     esp_err_t err;
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    err = esp_wifi_init(&cfg);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "esp_wifi_init failed: %s", esp_err_to_name(err));
-        goto fail;
+    if (!s_wifi_up) {
+        err = esp_wifi_init(&cfg);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "esp_wifi_init failed: %s", esp_err_to_name(err));
+            goto fail;
+        }
+        s_wifi_up = true;
     }
     /* STA + NULL only. The fence traps AP modes; we never ask for one. */
     err = esp_wifi_set_mode(WIFI_MODE_NULL);
@@ -725,6 +744,7 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
         esp_wifi_set_promiscuous(false);
         esp_wifi_stop();
         esp_wifi_deinit();
+        s_wifi_up = false;
         return false;
     }
     ESP_LOGI(TAG, "rx started: %u channels, %u ms dwell, %s",
@@ -739,6 +759,7 @@ fail:
     esp_wifi_set_promiscuous(false);
     esp_wifi_stop();
     esp_wifi_deinit();
+    s_wifi_up = false;
     return false;
 }
 
@@ -763,7 +784,7 @@ void pharos_radio_rx_stop(void)
     esp_wifi_set_promiscuous(false);
     esp_wifi_set_promiscuous_rx_cb(NULL);
     esp_wifi_stop();
-    esp_wifi_deinit();
+    /* Stopped, not deinitialised: see s_wifi_up. */
     s.bus = NULL;
     ESP_LOGI(TAG, "rx stopped");
 }

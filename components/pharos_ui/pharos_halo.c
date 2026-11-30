@@ -1037,6 +1037,31 @@ const char *ph_cat_kicker(int cat)
     }
 }
 
+static bool possible_attack(int cat, int conf)
+{
+    return cat == (int)PCAT_ATTACK && conf < (int)PH_CONF_HIGH;
+}
+
+uint8_t ph_item_level(int cat, int conf)
+{
+    return possible_attack(cat, conf) ? 2u : ph_cat_level(cat);
+}
+
+const char *ph_item_kicker(int cat, int conf)
+{
+    return possible_attack(cat, conf) ? "POSSIBLE ATTACK" : ph_cat_kicker(cat);
+}
+
+const char *ph_item_explain(int cat, int conf)
+{
+    if (possible_attack(cat, conf)) {
+        /* Four lines of 26, like the rest. */
+        return "This may be an attack, but the evidence is not "
+               "conclusive. Avoid typing passwords here.";
+    }
+    return ph_explain_for(cat);
+}
+
 void ph_cat_count(int cat, unsigned n, char *buf, unsigned cap)
 {
     static const char *const k_one[PCAT_N] = {

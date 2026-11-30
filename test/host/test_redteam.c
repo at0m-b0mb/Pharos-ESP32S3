@@ -378,10 +378,71 @@ static void test_flood_the_urban_guard_is_load_bearing(void)
           "an operator must be told it is a busy place, got \"%s\"", v.headline);
 }
 
+
+/* THE BENCH THAT CRIED FLOOD (2026-11-30).
+ *
+ * In the watchtower Mirage gets about five seconds of every thirty-second
+ * lap. It used to be reset at the start of each one, so an ordinary home -
+ * thirteen networks, two of them mesh/guest on software addresses - met
+ * every name afresh every lap: "1300 new names a minute", most heard once or
+ * twice, SUSPICIOUS, and an ATTACK alert with a chime. This replays that
+ * home through turns, and then a real flood through the same rotation. */
+static void test_flood_a_home_in_the_rotation_is_not_a_flood(void)
+{
+    banner("flood: a home, heard five seconds a lap, is not a flood");
+    pf_engine_t e;
+    pf_verdict_t v;
+    pf_context_t hop = fctx(77);
+    pf_reset(&e);
+    uint64_t t = 0;
+    for (unsigned lap = 0; lap < 12; lap++) {
+        pf_turn_begin(&e);
+        /* Five seconds on the air: ~2 sweeps of 13 channels at 150 ms, so
+         * each network is heard once or twice a turn. */
+        for (unsigned sweep = 0; sweep < 2; sweep++) {
+            for (unsigned i = 0; i < 13; i++) {
+                uint8_t b[6];
+                real_bssid(b, i, 1);
+                if (i == 3 || i == 7) b[0] |= 0x02; /* mesh / guest: software */
+                char name[16];
+                snprintf(name, sizeof(name), "Home-%u", i);
+                pf_observe(&e, b, name, (uint8_t)strlen(name), t);
+                t += 190000ull;
+            }
+        }
+        pf_evaluate(&e, &hop, &v);
+        if (lap == 0) {
+            CHECK((v.notes & PF_NOTE_LEARNING) != 0, "the first turn is learning");
+        }
+        CHECK(v.band <= PF_BAND_BUSY,
+              "lap %u: an ordinary home read %s (%u new/min)", lap,
+              pf_band_name(v.band), v.new_per_min_x10 / 10u);
+        t += 25000000ull; /* the other watches' turns */
+    }
+    CHECK(v.new_per_min_x10 < 300, "settled, no new names: %u.%u/min",
+          v.new_per_min_x10 / 10u, v.new_per_min_x10 % 10u);
+
+    /* ...and a real flood, arriving in the middle of that rotation, is still
+     * a flood: two hundred names nobody has heard, in one five-second turn. */
+    pf_turn_begin(&e);
+    for (unsigned i = 0; i < 200; i++) {
+        uint8_t b[6] = { 0x02, 0x11, 0x22, (uint8_t)(i >> 8), (uint8_t)i, 0x01 };
+        char name[16];
+        snprintf(name, sizeof(name), "FreeWiFi-%u", i);
+        pf_observe(&e, b, name, (uint8_t)strlen(name), t);
+        t += 25000ull;
+    }
+    pf_evaluate(&e, &hop, &v);
+    CHECK(v.band >= PF_BAND_SUSPICIOUS,
+          "a real flood in the rotation still alarms (got %s, %u new/min)",
+          pf_band_name(v.band), v.new_per_min_x10 / 10u);
+}
+
 void test_flood(void)
 {
     test_flood_a_rate_falls_as_the_span_grows();
     test_flood_the_urban_guard_is_load_bearing();
+    test_flood_a_home_in_the_rotation_is_not_a_flood();
     test_flood_unmeasured_window_is_not_a_rate();
     test_flood_beacon_poverty();
     test_flood_rate_needs_a_real_denominator();

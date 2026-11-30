@@ -700,9 +700,12 @@ const char *ph_mood_name(ph_mood_t m);
 
 /* THE LIVE FACE's lower half: what the face is for, small, under the
  * reading; then up to three rows of what it found and what to do. */
-#define PH_LIVE_PURPOSE_Y   82
-#define PH_LIVE_SAY_Y      106
-#define PH_LIVE_SAY_STEP    23
+#define PH_LIVE_PURPOSE_Y   90
+#define PH_LIVE_SAY_Y      112
+#define PH_LIVE_SAY_STEP    22
+/* The keeper on a sensor face: 0.4 scale (46 x 61), where the number was. */
+#define PH_LIVE_KEEPER_Y    48
+#define PH_LIVE_KEEPER_SCALE 102
 
 /* The guide's narrator, between the title and the two lines. */
 #define PH_GUIDE_KEEPER_Y  (-20)
@@ -747,6 +750,15 @@ uint8_t ph_cat_level(int cat);
 
 /* "ATTACK", "TRACKER", "HACKING TOOL"... for the card's kicker. */
 const char *ph_cat_kicker(int cat);
+
+/* THE SAME, FOR ONE SIGHTING, WHICH KNOWS HOW SURE IT IS.
+ *
+ * An attack below HIGH confidence is a POSSIBLE attack: level 2 (orange),
+ * kicker "POSSIBLE ATTACK", and advice that says the evidence is not
+ * conclusive. Everything else is its category. `conf` is a ph_conf_t. */
+uint8_t ph_item_level(int cat, int conf);
+const char *ph_item_kicker(int cat, int conf);
+const char *ph_item_explain(int cat, int conf);
 
 /* "1 attack", "3 cameras" - a count in words, into buf. */
 void ph_cat_count(int cat, unsigned n, char *buf, unsigned cap);

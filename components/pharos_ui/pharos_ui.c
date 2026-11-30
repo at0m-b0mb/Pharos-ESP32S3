@@ -162,6 +162,7 @@ typedef enum { VIEW_HOME = 0, VIEW_BROWSE, VIEW_LIVE, VIEW_ADVICE, VIEW_DETAIL,
                VIEW_STORY,  /* WHAT I FOUND: every sighting, newest first   */
                VIEW_ITEM,   /* one of them, explained on the card          */
                VIEW_ALERT,  /* a new attack or tracker, pushed to the front */
+               VIEW_TECH,   /* one find's technical details, as rows      */
 } view_t;
 
 static const pharos_lens_t *s_order[PHAROS_MAX_LENSES];
@@ -229,6 +230,16 @@ static int s_stop;
 static unsigned s_story_page;
 static int s_item = -1;               /* index into s_sight.it, or -1     */
 static view_t s_card_back = VIEW_HOME; /* where leaving the card returns  */
+static unsigned s_tech_page;
+
+/* WHO SAW IT. The sightings book records what and when; the technical page
+ * also needs which detector, and every psg_note() below runs while one
+ * particular lens holds the radio - so the UI notes it beside the book,
+ * index for index (the book never reorders or evicts). */
+static const char *s_item_src[PSG_MAX];
+#define STORY_MAX (PSG_MAX + PTW_MAX_WATCHES)
+static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
+                       const uint8_t addr[6], uint64_t now, const char *src);
 
 /* THE ALERT.
  *
@@ -581,6 +592,10 @@ static void home_open(unsigned i)
             }
         }
         ESP_LOGI(TAG, "watchtower: opened %s (rotation paused)", l->id);
+    } else if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        /* A press that silently does nothing reads as a dead screen. */
+        pharos_hud_toast("would not start - try again");
+        pharos_bsp_display_unlock();
     }
 }
 
@@ -1001,8 +1016,18 @@ static void paint_home(void)
          * arriving by a different road. Census, Spectrum, Survey and the
          * rest describe a place; only the detectors in the table above are
          * reporting something being DONE. No entry, no sighting. */
+        /* GRADED BY HOW SURE THE WATCH IS, NOT ASSERTED.
+         *
+         * This filed every ELEVATED latch as a HIGH-confidence attack - so a
+         * Mirage reading of SUSPICIOUS, the band its own header defines as
+         * "churny names, evidence thin", became ACT ON THIS, an alert and a
+         * chime. Only a watch at ALARM is sure; ELEVATED is a possible
+         * attack, filed at MEDIUM, which the front page shows as worth a
+         * look and which does not interrupt. */
         if (say) {
-            psg_note(&s_sight, PCAT_ATTACK, PH_CONF_HIGH, say, NULL, now);
+            const ph_conf_t c = (sum.latched_state >= PTW_ALARM) ? PH_CONF_HIGH
+                                                                 : PH_CONF_MED;
+            sight_note(PCAT_ATTACK, c, say, NULL, now, s_tower.w[sum.latched_index].id);
         }
     }
 
@@ -1045,9 +1070,17 @@ static void paint_home(void)
         if (worst) {
             switch ((pcat_cat_t)worst->cat) {
             case PCAT_ATTACK:
-                h.headline = "ACT ON THIS";
-                if (h.worst_state < 3u) {
-                    h.worst_state = 3u;
+                if (worst->conf >= PH_CONF_HIGH) {
+                    h.headline = "ACT ON THIS";
+                    if (h.worst_state < 3u) {
+                        h.worst_state = 3u;
+                    }
+                } else {
+                    /* A possible attack: orange, not red. */
+                    h.headline = "WORTH A LOOK";
+                    if (h.worst_state < 2u) {
+                        h.worst_state = 2u;
+                    }
                 }
                 break;
             default:
@@ -1068,6 +1101,18 @@ static void paint_home(void)
             h.headline = "NOT WATCHING";
             h.worst_state = 2u;
         }
+    }
+
+    /* THE COLOUR FOLLOWS THE WORD.
+     *
+     * A watch outside the attack table can latch ALARM - and rightly does
+     * not make an ATTACK sighting (see "A WATCH THAT IS NOT IN THAT TABLE IS
+     * NOT AN ATTACK" above) - but its 3 stayed in worst_state, so the glass
+     * read "WORTH A LOOK" in red over an alarmed keeper (photographed
+     * 2026-11-30). The headline is the sentence somebody reads; the colour,
+     * the aura, the beam and the keeper may not say more than it does. */
+    if (strcmp(h.headline, "WORTH A LOOK") == 0 && h.worst_state > 2u) {
+        h.worst_state = 2u;
     }
 
     /* THE KEEPER'S FACE, DERIVED FROM THE VERDICT JUST SETTLED ABOVE.
@@ -1279,19 +1324,19 @@ static void home_apply(void)
     home_open(s_home_map[want]);
 }
 
-static unsigned story_order(uint8_t *idx, unsigned cap);
-static void open_card(int item, view_t back);
+static unsigned story_order(int16_t *idx, unsigned cap);
+static void open_entry(int entry, view_t back);
 
 static void row_apply(void)
 {
     const int want = s_row_pending;
     s_row_pending = -1;
     if (want >= 0 && s_view == VIEW_STORY) {
-        uint8_t idx[PSG_MAX];
-        const unsigned n = story_order(idx, PSG_MAX);
+        int16_t idx[STORY_MAX];
+        const unsigned n = story_order(idx, STORY_MAX);
         const unsigned at = s_story_page * PHAROS_HUD_ROWS + (unsigned)want;
         if (at < n) {
-            open_card(idx[at], VIEW_STORY);
+            open_entry(idx[at], VIEW_STORY);
         }
         return;
     }
@@ -1519,24 +1564,80 @@ static void go_stop(int to, int dir)
     }
 }
 
-/* WHAT I FOUND's order: the most serious kind first, then the newest. Newest
- * alone put a hacking tool seen a few seconds later above an attack - the
- * one row on the page somebody has to act on. Returns how many. */
-static unsigned story_order(uint8_t *idx, unsigned cap)
+#define ITEM_LEVEL(it) ph_item_level((it).cat, (it).conf)
+
+/* WHAT I FOUND IS EVERYTHING THE HOME SCREEN COUNTED.
+ *
+ * It listed only the sightings book - things with a NAME - while the home
+ * verdict also counts a watch that is worried without naming anything:
+ * Census grading a neighbour's weak router, Mirage seeing churn. So the
+ * front page said "worth a look" and the list it opened said "Nothing yet",
+ * which is the one contradiction a monitor must never show (reported from
+ * the bench, 2026-11-30).
+ *
+ * An entry is a sighting (its index, >= 0) or a watch with something to
+ * report (-(tower index + 1)). A watch whose finding is already a named
+ * sighting is not listed twice. Most serious first, then newest. */
+static uint8_t watch_level(const ptw_watch_t *w)
+{
+    const ptw_state_t st = (w->peak_state > w->state) ? w->peak_state : w->state;
+    switch (st) {
+    case PTW_ALARM:    return 3u;
+    case PTW_ELEVATED: return 2u;
+    case PTW_NOTED:    return 1u;
+    default:           return 0u;
+    }
+}
+
+static uint8_t entry_level(int e)
+{
+    return (e >= 0) ? ITEM_LEVEL(s_sight.it[e])
+                    : watch_level(&s_tower.w[-e - 1]);
+}
+
+static uint64_t entry_last(int e)
+{
+    if (e >= 0) return s_sight.it[e].last_us;
+    const ptw_watch_t *w = &s_tower.w[-e - 1];
+    return w->peak_us ? w->peak_us : w->seen_us;
+}
+
+static unsigned story_order(int16_t *idx, unsigned cap)
 {
     unsigned n = 0;
     for (unsigned i = 0; i < s_sight.n && n < cap; i++) {
         if (!ph_alert_passes((ph_conf_t)s_sight.it[i].conf, PH_FILTER_DEFAULT)) {
             continue;
         }
-        idx[n++] = (uint8_t)i;
+        idx[n++] = (int16_t)i;
+    }
+    for (unsigned t = 0; t < s_tower.n && n < cap; t++) {
+        const ptw_watch_t *w = &s_tower.w[t];
+        /* Exactly what the home verdict counts: a watch at ELEVATED or
+         * worse. NOTED is "worth knowing" - Mirage's "a lot of networks, but
+         * they persist" - and the front page calls a room of those quiet, so
+         * listing them here would be the contradiction the other way round. */
+        if (!w->armed || watch_level(w) < 2u) {
+            continue;
+        }
+        bool named = false;
+        for (unsigned i = 0; i < s_sight.n; i++) {
+            if (s_item_src[i] && strcmp(s_item_src[i], w->id) == 0 &&
+                ph_alert_passes((ph_conf_t)s_sight.it[i].conf, PH_FILTER_DEFAULT)) {
+                named = true;
+                break;
+            }
+        }
+        if (!named) {
+            idx[n++] = (int16_t)(-(int)t - 1);
+        }
     }
     for (unsigned i = 1; i < n; i++) {
-        const uint8_t v = idx[i];
+        const int16_t v = idx[i];
         unsigned j = i;
-        while (j && (ph_cat_level(s_sight.it[idx[j - 1]].cat) < ph_cat_level(s_sight.it[v].cat) ||
-                     (ph_cat_level(s_sight.it[idx[j - 1]].cat) == ph_cat_level(s_sight.it[v].cat) &&
-                      s_sight.it[idx[j - 1]].last_us < s_sight.it[v].last_us))) {
+        while (j && (entry_level(idx[j - 1]) < entry_level(v) ||
+                     (entry_level(idx[j - 1]) == entry_level(v) &&
+                      entry_last(idx[j - 1]) < entry_last(v)))) {
             idx[j] = idx[j - 1];
             j--;
         }
@@ -1553,6 +1654,42 @@ static void open_card(int item, view_t back)
     s_item = item;
     s_card_back = back;
     s_view = VIEW_ITEM;
+}
+
+static void home_open(unsigned i);
+
+/* A sighting opens its card; a watch opens the watch itself, whose own face
+ * and detail pages ARE its technical information. */
+static void open_entry(int e, view_t back)
+{
+    if (e >= 0) {
+        open_card(e, back);
+    } else {
+        s_stop = -1;
+        home_open((unsigned)(-e - 1));
+    }
+}
+
+/* psg_note, remembering which lens heard it. */
+static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
+                       const uint8_t addr[6], uint64_t now, const char *src)
+{
+    psg_note(&s_sight, cat, conf, name, addr, now);
+    for (unsigned i = 0; i < s_sight.n; i++) {
+        const psg_item_t *it = &s_sight.it[i];
+        const bool same = addr ? (it->has_addr && memcmp(it->addr, addr, 6) == 0)
+                               : (!it->has_addr && strncmp(it->name, name, PSG_NAME) == 0);
+        if (same) {
+            if (!s_item_src[i]) s_item_src[i] = src;
+            break;
+        }
+    }
+}
+
+static const char *active_src(void)
+{
+    const pharos_lens_t *l = pharos_lens_active();
+    return l ? l->id : NULL;
 }
 
 /* Leaving an alert or a card: back where the operator was. */
@@ -1591,7 +1728,12 @@ static void alert_check(uint64_t now)
             !ph_alert_passes((ph_conf_t)it->conf, PH_FILTER_DEFAULT)) {
             continue;
         }
-        if (best < 0 || ph_cat_level(it->cat) > ph_cat_level(s_sight.it[best].cat) ||
+        /* Interrupting somebody is a claim of its own: only an attack the
+         * watch is SURE of does it. A possible one waits on the front page. */
+        if (it->cat == PCAT_ATTACK && it->conf < PH_CONF_HIGH) {
+            continue;
+        }
+        if (best < 0 || ITEM_LEVEL(*it) > ITEM_LEVEL(s_sight.it[best]) ||
             it->first_us > s_sight.it[best].first_us) {
             best = (int)i;
         }
@@ -1640,6 +1782,12 @@ static void nav_apply(void)
      * swipe, puts the operator back where they were. */
     if (s_view == VIEW_ALERT || s_view == VIEW_ITEM) {
         if (nav == PHAROS_NAV_DETAIL || nav == PHAROS_NAV_SELECT) {
+            if (s_view == VIEW_ITEM) {
+                /* The card's press goes one level deeper: the numbers. */
+                s_tech_page = 0;
+                s_view = VIEW_TECH;
+                return;
+            }
             s_story_page = 0;
             s_view = VIEW_STORY;
             return;
@@ -1647,11 +1795,27 @@ static void nav_apply(void)
         close_card();
         return;
     }
+    /* TECHNICAL DETAILS: the edges and the strips turn pages; a hold, or a
+     * press past the last page, goes back to the card. */
+    if (s_view == VIEW_TECH) {
+        switch (nav) {
+        case PHAROS_NAV_NEXT:
+        case PHAROS_NAV_SELECT:
+            s_tech_page++;   /* clamped, or wrapped back, at paint */
+            return;
+        case PHAROS_NAV_PREV:
+            if (s_tech_page) s_tech_page--;
+            return;
+        default:
+            s_view = VIEW_ITEM;
+            return;
+        }
+    }
     /* WHAT I FOUND: the edges turn pages, a row opens its card, a hold goes
      * home. */
     if (s_view == VIEW_STORY) {
-        uint8_t idx[PSG_MAX];
-        const unsigned n = story_order(idx, PSG_MAX);
+        int16_t idx[STORY_MAX];
+        const unsigned n = story_order(idx, STORY_MAX);
         const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
         switch (nav) {
         case PHAROS_NAV_NEXT:
@@ -1668,7 +1832,7 @@ static void nav_apply(void)
              * nothing is the one thing this device has learned not to do. */
             const unsigned at = s_story_page * PHAROS_HUD_ROWS;
             if (at < n) {
-                open_card(idx[at], VIEW_STORY);
+                open_entry(idx[at], VIEW_STORY);
             }
             return;
         }
@@ -2256,8 +2420,8 @@ static void catalogue_offer(const uint8_t mac[6], uint64_t now)
     if (!sig) {
         return;
     }
-    psg_note(&s_sight, (pcat_cat_t)sig->cat, (ph_conf_t)sig->conf,
-             sig->name, mac, now);
+    sight_note((pcat_cat_t)sig->cat, (ph_conf_t)sig->conf, sig->name, mac, now,
+               active_src());
 }
 
 void pharos_survey_network(const uint8_t bssid[6], uint8_t grade, uint32_t flags)
@@ -2293,8 +2457,8 @@ void pharos_survey_device(const uint8_t mac[6], uint8_t names, bool randomised)
          * character had nowhere to go. 23 characters at the worst case. */
         snprintf(what, sizeof(what), "leaks %u network name%s",
                  (unsigned)names, names == 1u ? "" : "s");
-        psg_note(&s_sight, PCAT_LEAK,
-                 randomised ? PH_CONF_HIGH : PH_CONF_MED, what, mac, now);
+        sight_note(PCAT_LEAK, randomised ? PH_CONF_HIGH : PH_CONF_MED, what, mac,
+                   now, active_src());
     }
 }
 
@@ -2319,9 +2483,8 @@ void pharos_sight_tracker(const uint8_t addr[6], uint8_t kind, bool following)
     } else {
         snprintf(what, sizeof(what), "%s nearby", nm);
     }
-    psg_note(&s_sight, PCAT_TRACKER,
-             following ? PH_CONF_HIGH : PH_CONF_LOW, what, addr,
-             (uint64_t)esp_timer_get_time());
+    sight_note(PCAT_TRACKER, following ? PH_CONF_HIGH : PH_CONF_LOW, what, addr,
+               (uint64_t)esp_timer_get_time(), "ble.vigil");
 }
 
 void pharos_survey_tool(uint8_t kind, bool present)
@@ -2343,8 +2506,23 @@ void pharos_survey_tool(uint8_t kind, bool present)
      * are one answer to "is there Flipper hardware here". */
     if (present) {
         const char *nm = prv_kind_name((prv_kind_t)kind);
+        /* NOT EVERY KIND IS HACKING GEAR.
+         *
+         * A Flipper, a Pwnagotchi, a deauther, a rogue-AP box and a cable
+         * implant are attack hardware. A BLE serial bridge, a bare dev board
+         * and an open development AP are the parts inside hobby projects,
+         * door locks and the operator's own bench - and filing them as
+         * "HACKING TOOL" with "someone nearby carries hacking gear" told
+         * somebody that about their own ESP32. Those are kept at LOW, which
+         * the default filter does not show: still in the Rival lens, never
+         * an accusation on the front page. */
+        const prv_kind_t k = (prv_kind_t)kind;
+        const bool gear = (k == PRV_KIND_FLIPPER || k == PRV_KIND_PWNAGOTCHI ||
+                           k == PRV_KIND_DEAUTHER || k == PRV_KIND_PINEAPPLE ||
+                           k == PRV_KIND_IMPLANT);
         if (nm && *nm) {
-            psg_note(&s_sight, PCAT_TOOL, PH_CONF_MED, nm, NULL, now);
+            sight_note(PCAT_TOOL, gear ? PH_CONF_MED : PH_CONF_LOW, nm, NULL, now,
+                       "rf.rival");
         }
     }
 }
@@ -2817,8 +2995,8 @@ static void paint_story(void)
     theme_sync();
     batt_apply();
     const uint64_t now = (uint64_t)esp_timer_get_time();
-    uint8_t idx[PSG_MAX];
-    const unsigned n = story_order(idx, PSG_MAX);
+    int16_t idx[STORY_MAX];
+    const unsigned n = story_order(idx, STORY_MAX);
     const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
     if (s_story_page >= pages) {
         s_story_page = pages - 1u;
@@ -2832,12 +3010,42 @@ static void paint_story(void)
         if (at >= n) {
             break;
         }
-        const psg_item_t *it = &s_sight.it[idx[at]];
-        age_str(now, it->last_us, ages[k], sizeof(ages[k]));
-        rows[k].kicker = ph_cat_kicker(it->cat);
-        rows[k].name = it->name;
+        const int e = idx[at];
+        age_str(now, entry_last(e), ages[k], sizeof(ages[k]));
         rows[k].age = ages[k];
-        rows[k].rgb = k_rgb[ph_cat_level(it->cat) & 3u];
+        rows[k].rgb = k_rgb[entry_level(e) & 3u];
+        if (e >= 0) {
+            const psg_item_t *it = &s_sight.it[e];
+            rows[k].kicker = ph_item_kicker(it->cat, it->conf);
+            rows[k].name = it->name;
+        } else {
+            /* A WATCH SAYS WHAT IT CONCLUDED, NOT WHAT IT IS ABOUT.
+             *
+             * The first draft used the lens purpose, and "VIGIL NOTICED /
+             * trackers following you" read as an accusation when Vigil's own
+             * verdict was "Trackers nearby - ordinary in a public place". The
+             * row quotes the watch's last plain sentence instead. */
+            const ptw_watch_t *w = &s_tower.w[-e - 1];
+            const pharos_lens_t *l = pharos_lens_find(w->id);
+            static char kick[PHAROS_HUD_ROWS][24];
+            static char said[PHAROS_HUD_ROWS][48];
+            snprintf(kick[k], sizeof(kick[k]), "%s SAYS", w->name);
+            rows[k].kicker = kick[k];
+            struct pharos_lens_display d;
+            memset(&d, 0, sizeof(d));
+            /* The specific finding first; the advice is a next step, and on
+             * some faces ends in "tap for details", which means nothing here. */
+            if (l && l->display && l->display(&d) && d.why[0]) {
+                snprintf(said[k], sizeof(said[k]), "%.47s", d.why);
+            } else if (d.advice[0]) {
+                snprintf(said[k], sizeof(said[k]), "%.47s", d.advice);
+            } else if (l && l->display && d.band[0]) {
+                snprintf(said[k], sizeof(said[k]), "%.47s", d.band);
+            } else {
+                snprintf(said[k], sizeof(said[k]), "%s", ptw_state_name(w->peak_state));
+            }
+            rows[k].name = said[k];
+        }
     }
     /* The summary: how many, and how fresh the newest is. */
     static char sum[48];
@@ -2846,7 +3054,7 @@ static void paint_story(void)
          * here: "2 things so far - newest 17s ago" was cut on the glass. */
         uint64_t last = 0;
         for (unsigned i = 0; i < n; i++) {
-            if (s_sight.it[idx[i]].last_us > last) last = s_sight.it[idx[i]].last_us;
+            if (entry_last(idx[i]) > last) last = entry_last(idx[i]);
         }
         char newest[16];
         age_str(now, last, newest, sizeof(newest));
@@ -2878,12 +3086,12 @@ static void paint_card(void)
     batt_apply();
     const uint64_t now = (uint64_t)esp_timer_get_time();
     const psg_item_t *it = &s_sight.it[s_item];
-    const uint8_t lv = ph_cat_level(it->cat);
+    const uint8_t lv = ITEM_LEVEL(*it);
     static const uint32_t k_rgb[4] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
 
     static char kicker[32], when[64], a1[16], a2[16];
     snprintf(kicker, sizeof(kicker), "%s%s",
-             (s_view == VIEW_ALERT) ? "NEW " : "", ph_cat_kicker(it->cat));
+             (s_view == VIEW_ALERT) ? "NEW " : "", ph_item_kicker(it->cat, it->conf));
     age_str(now, it->first_us, a1, sizeof(a1));
     age_str(now, it->last_us, a2, sizeof(a2));
     /* When it started, when it was last heard, and how sure - the three
@@ -2901,9 +3109,9 @@ static void paint_card(void)
         .rgb = k_rgb[lv & 3u],
         .title = it->name,
         .when = when,
-        .explain = ph_explain_for(it->cat),
+        .explain = ph_item_explain(it->cat, it->conf),
         .hint = (s_view == VIEW_ALERT) ? "tap: everything I found"
-                                       : "hold to go back",
+                                       : "tap for technical details",
         .mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, lv, UINT32_MAX),
                                        (uint32_t)(now / 1000ull)),
     };
@@ -2955,8 +3163,115 @@ static const char *place_id(const pharos_lens_t *active)
     return id;
 }
 
+/* TECHNICAL DETAILS: one find, as rows of what is actually known.
+ *
+ * The card says what it means for a person; this says what the radio saw,
+ * for the person who wants to check. Value on the left (it is the long
+ * part), label on the right. Nothing here is estimated: a field the device
+ * does not have is simply not a row. */
+static unsigned tech_rows(const psg_item_t *it, int item, uint64_t now,
+                          struct pharos_lens_row *out, unsigned cap)
+{
+    unsigned n = 0;
+#define TROW(L, R, T)                                                    \
+    do {                                                                 \
+        if (n < cap) {                                                   \
+            memset(&out[n], 0, sizeof(out[n]));                          \
+            snprintf(out[n].left, sizeof(out[n].left), "%.25s", (L));    \
+            snprintf(out[n].right, sizeof(out[n].right), "%.11s", (R));  \
+            out[n].tone = (T);                                           \
+            n++;                                                         \
+        }                                                                \
+    } while (0)
+    char b[32];
+    TROW(it->name, "what", PHAROS_TONE_NEUTRAL);
+    TROW(ph_item_kicker(it->cat, it->conf), "kind",
+         ph_item_level(it->cat, it->conf) >= 3u ? PHAROS_TONE_BAD : PHAROS_TONE_WARN);
+    TROW(ph_conf_name((ph_conf_t)it->conf), "how sure", PHAROS_TONE_NEUTRAL);
+    {
+        const char *src = (item >= 0 && item < PSG_MAX) ? s_item_src[item] : NULL;
+        const pharos_lens_t *l = src ? pharos_lens_find(src) : NULL;
+        TROW(l ? l->name : (src ? src : "the watchtower"), "seen by",
+             PHAROS_TONE_NEUTRAL);
+        /* For a watch's finding, the watch's own numbers. */
+        for (unsigned t = 0; src && t < s_tower.n; t++) {
+            const ptw_watch_t *w = &s_tower.w[t];
+            if (strcmp(w->id, src) != 0) continue;
+            snprintf(b, sizeof(b), "peak %u of %u", (unsigned)w->peak_score,
+                     (unsigned)w->ceiling);
+            TROW(b, "score", PHAROS_TONE_NEUTRAL);
+            TROW(ptw_state_name(w->peak_state), "worst state",
+                 w->peak_state >= PTW_ALARM ? PHAROS_TONE_BAD : PHAROS_TONE_WARN);
+            snprintf(b, sizeof(b), "%u turns", (unsigned)w->visits);
+            TROW(b, "listened", PHAROS_TONE_DIM);
+            break;
+        }
+    }
+    if (it->has_addr) {
+        const uint8_t *a = it->addr;
+        snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 a[0], a[1], a[2], a[3], a[4], a[5]);
+        TROW(b, "address", PHAROS_TONE_NEUTRAL);
+        const pcat_sig_t *sig = pcat_lookup(a);
+        if (a[0] & 0x02u) {
+            /* A locally-administered address names no maker: saying so is
+             * the honest row, not a guess. */
+            TROW("private (randomised)", "maker", PHAROS_TONE_DIM);
+        } else if (sig && sig->registrant) {
+            TROW(sig->registrant, "maker", PHAROS_TONE_NEUTRAL);
+        } else {
+            snprintf(b, sizeof(b), "%02X:%02X:%02X, unlisted", a[0], a[1], a[2]);
+            TROW(b, "maker", PHAROS_TONE_DIM);
+        }
+    } else {
+        /* An attack is something happening, not a device; a named tool is
+         * a device whose address this book did not keep. Say which. */
+        TROW(it->cat == PCAT_ATTACK ? "an event, not a radio" : "not recorded",
+             "address", PHAROS_TONE_DIM);
+    }
+    age_str(now, it->first_us, b, sizeof(b));
+    TROW(b, "first seen", PHAROS_TONE_NEUTRAL);
+    age_str(now, it->last_us, b, sizeof(b));
+    TROW(b, "last seen", PHAROS_TONE_NEUTRAL);
+#undef TROW
+    return n;
+}
+
+static void paint_tech(void)
+{
+    if (s_item < 0 || (unsigned)s_item >= s_sight.n) {
+        s_view = VIEW_STORY;
+        return;
+    }
+    if (!pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        s_paint_misses++;
+        return;
+    }
+    s_paints++;
+    pharos_hud_create();
+    theme_sync();
+    batt_apply();
+    struct pharos_lens_row all[16];
+    const unsigned n = tech_rows(&s_sight.it[s_item], s_item,
+                                 (uint64_t)esp_timer_get_time(), all, 16);
+    const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
+    if (s_tech_page >= pages) {
+        s_tech_page = 0; /* a press past the end goes round, never nowhere */
+    }
+    const unsigned base = s_tech_page * PHAROS_HUD_ROWS;
+    const unsigned k = (n - base < PHAROS_HUD_ROWS) ? n - base : PHAROS_HUD_ROWS;
+    pharos_hud_detail("DETAILS", "VALUE", "FIELD", &all[base], k,
+                      s_tech_page, pages, -1, false);
+    pharos_hud_pager(-1);
+    pharos_bsp_display_unlock();
+}
+
 static void paint(const pharos_lens_t *active)
 {
+    if (s_view == VIEW_TECH) {
+        paint_tech();
+        return;
+    }
     if (s_view == VIEW_STORY) {
         paint_story();
         return;

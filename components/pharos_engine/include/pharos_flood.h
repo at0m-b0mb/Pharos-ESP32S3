@@ -83,6 +83,7 @@ typedef enum {
 #define PF_NOTE_TABLE_FULL (1u << 1) /* more names than we can track    */
 #define PF_NOTE_URBAN      (1u << 2) /* many names, but they persist    */
 #define PF_NOTE_SHORT      (1u << 3) /* window too short to judge rate  */
+#define PF_NOTE_LEARNING   (1u << 4) /* first turn: nothing to compare  */
 
 /* Floors on the rate's denominator. See the comment at the arithmetic in
  * pf_evaluate(): every one of these exists because without it a thin sample
@@ -130,6 +131,23 @@ typedef struct {
     bool overflow;
     uint32_t ie_measured; /* beacons whose elements we counted    */
     uint32_t ie_poor;     /* ...of which were bare-minimum frames */
+
+    /* TURNS. In the watchtower Mirage holds the radio for a few seconds of
+     * every lap, and it used to be reset at the start of each one - so every
+     * network in an ordinary home was "brand new" every five seconds, twelve
+     * names in five seconds became 1300 new names a minute, a hopping
+     * receiver heard most of them only once or twice, and the device
+     * announced a beacon flood on a quiet street. Photographed on a real
+     * bench on 2026-11-30, with a chime.
+     *
+     * Now the table persists across turns and a turn is marked instead
+     * (pf_turn_begin). VOLUME is measured over the CURRENT turn against the
+     * names the table already knew, and the first turn is LEARNING: it has
+     * nothing to compare against, so it may not pass BUSY. A caller that
+     * never marks a turn gets the old lifetime behaviour. */
+    uint16_t turns;
+    uint32_t turn_created;
+    uint64_t turn_first_us, turn_last_us;
 } pf_engine_t;
 
 typedef struct {
@@ -154,6 +172,10 @@ typedef struct {
 } pf_verdict_t;
 
 void pf_reset(pf_engine_t *e);
+
+/* The receiver has just been handed to this engine again. Keeps everything
+ * learned; starts a fresh count of names never heard before. */
+void pf_turn_begin(pf_engine_t *e);
 
 /* One beacon: a network name announced by a BSSID. */
 void pf_observe(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,

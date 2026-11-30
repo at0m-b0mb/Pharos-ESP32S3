@@ -1,18 +1,19 @@
 <p align="center">
-  <img src="assets/branding/banner.png" alt="Pharos — Defensive RF Observatory" width="100%">
+  <img src="assets/branding/banner.png" alt="Pharos — the lighthouse that listens" width="100%">
 </p>
 
 <h1 align="center">Pharos</h1>
 
 <p align="center">
   <b>A defensive, receive-only RF observatory for the Waveshare ESP32-S3-Touch-AMOLED-1.75C.</b><br>
-  A lighthouse that listens: it watches the 2.4&nbsp;GHz air, grades what it hears, and is honest about what it cannot.
+  A lighthouse that listens: it watches the 2.4&nbsp;GHz air, tells you what is happening in plain words,<br>
+  shows its working when you ask - and is honest about what it cannot hear.
 </p>
 
 <p align="center">
   <a href="https://at0m-b0mb.github.io/Pharos-ESP32S3/"><img alt="flash from browser" src="https://img.shields.io/badge/⚡_flash-from_your_browser-1FB6C9"></a>
   <a href="#the-transmit-fence"><img alt="posture: receive-only" src="https://img.shields.io/badge/posture-receive--only-3DDC84"></a>
-  <img alt="host checks" src="https://img.shields.io/badge/host_checks-15227_passing-1FB6C9">
+  <img alt="host checks" src="https://img.shields.io/badge/host_checks-199534_passing-C9973F">
   <img alt="platform" src="https://img.shields.io/badge/platform-ESP32--S3-2A6C82">
   <img alt="idf" src="https://img.shields.io/badge/ESP--IDF-5.5%20%7C%206.0-444">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
@@ -32,6 +33,40 @@ It is inspired by the usability and extensibility of the Evil-M5Project, and del
 > [!IMPORTANT]
 > **Authorisation first.** Even passive monitoring is regulated in some places, and *acting* on what you find is your responsibility. Use Pharos only on networks and in engagements you are authorised to assess. Read [docs/SAFETY.md](docs/SAFETY.md) before you switch it on.
 
+## Meet the keeper
+
+<p align="center">
+  <img src="assets/screens/keeper_tour.png" width="100%" alt="Five screens photographed off the device: home, What I found, one finding, its technical details, a sensor face">
+</p>
+
+Pharos has a face. **The keeper** is a small lighthouse who lives on the glass and wears the room's verdict: calm when the air is quiet, curious when something is worth a look, worried at a real finding, alarmed - lamp flaring red - when something is being done to the air, asleep when nothing is listening. Every screenshot above was **photographed off a running device**, not drawn.
+
+<p align="center">
+  <img src="assets/branding/keeper_moods.png" width="88%" alt="The keeper's five moods">
+</p>
+
+**The face can never say more than the words.** The mood is not picked anywhere near the drawing code - it is derived from the same verdict the headline uses, and the host suite walks every combination: the keeper is never calmer than the word under it, and every animation frame keeps the level of the mood it came from. A smiling keeper over *act on this* would be a lie, so it cannot be drawn.
+
+When the room is quiet it gets on with its day - it listens on headphones, has a cup of tea, reads, sweeps its beam, sends out a radar pulse - and it celebrates for a moment when a finding clears:
+
+<p align="center">
+  <img src="assets/branding/keeper_scenes.png" width="88%" alt="Idle scenes: listening, tea, reading, sweeping, radar, all clear">
+</p>
+
+### Using it
+
+| Do this | And you get |
+|---|---|
+| **Look at it** | The keeper, one word (*all quiet* / *worth a look* / *act on this*), what is happening and what to do about it |
+| **Swipe, or tap an edge** | The five places in a row - **The Room, Watch, Follow, Find**, and the drawer of every detector - with dots on the rim to say where you are |
+| **Tap the keeper** | **What I found**: every finding by name, most serious first, and every detector that has something to say |
+| **Tap a finding** | Its card - what it is, how long, how sure, what to do - and tap again for **technical details**: which detector saw it, its address and maker, score against ceiling, first and last seen |
+| **Press and hold anywhere** | Home |
+
+If something is being **done** to the air - a deauthentication flood, an evil twin - or a tracker has stayed with you, the keeper comes to the front on its own and the speaker sounds. Only for findings the detector is *sure* of: a possible attack is shown as one, in orange, and waits on the front page instead of interrupting.
+
+The keeper is built in Blender from source ([`tools/avatar/`](tools/avatar)): every mood and scene is rendered from the same script and converted to flash images, so `make -C tools/avatar` re-renders the lot after a change. It costs flash, not RAM - the radio's memory is the one budget the screen may never outbid.
+
 ## Why it is different
 
 Most hobby RF tools answer "is there an attack?" with a confident yes/no. Pharos will not, because the hardware will not let it be honest that way:
@@ -42,7 +77,7 @@ So every verdict Pharos produces carries a **confidence ceiling** derived from h
 
 But the ceiling has to punish the **right** thing, and that distinction is the heart of the Watch engine. Hopping weakens an *extrapolated rate* — you heard 7% of a second and multiplied by fourteen. It does not weaken a **contradiction**. If a network advertises that its management frames are cryptographically protected (802.11w), then an *unprotected* deauthentication frame claiming to come from it is forged, and hearing it during a 200 ms visit makes it no less forged. Evidence like that is dwell-independent, and Pharos says so: such a verdict raises its own ceiling to 88 and may alarm while hopping. Nothing ever reaches 100.
 
-This honesty is not a disclaimer bolted on. It is arithmetic, and it is [tested](test/host): 15,227 host checks assert, among much else, that volume and targeting shape **together** can never reach the alarm band — a busy network is not an attack — and that every forgery test has a benign twin it must refuse to fire on.
+This honesty is not a disclaimer bolted on. It is arithmetic, and it is [tested](test/host): 199,534 host checks assert, among much else, that volume and targeting shape **together** can never reach the alarm band — a busy network is not an attack — and that every forgery test has a benign twin it must refuse to fire on.
 
 ## What it looks like
 
@@ -322,7 +357,7 @@ the honest version of the guarantee, and it is the one Pharos makes.
 **The engines and UI geometry build and test with no board at all** — do this first, it is fast and catches the most:
 
 ```bash
-make -C test/host                # 15227 checks, 0 failures
+make -C test/host                # 199534 checks, 0 failures
 ```
 
 > [!TIP]
@@ -402,7 +437,7 @@ Full detail in [docs/DESIGN.md](docs/DESIGN.md).
 
 | Layer | State | Detail |
 |---|---|---|
-| **Detection & evidence engines** | ✅ complete, **15,227 host checks, 0 failures** | 30 engines, every one pure C11 with no ESP-IDF, no float and no allocation, so the whole analysis surface runs and is tested on a laptop |
+| **Detection & evidence engines** | ✅ complete, **199,534 host checks, 0 failures** | 30 engines, every one pure C11 with no ESP-IDF, no float and no allocation, so the whole analysis surface runs and is tested on a laptop |
 | **Hostile-input fuzzing** | ✅ **515,084,483 parser post-conditions**, **50,704,513 verdict invariants** | two seeded harnesses under ASan + UBSan, in CI on every push; the second drives the scoring engines with time deliberately out of order |
 | **Round-screen geometry & HUD** | ✅ complete & tested | layout maths host-tested; all 21 lenses photographed off the real panel each release, checked for anything outside the glass |
 | **Transmit fence** | ✅ enforced & audited | 4 mechanisms, verified against the linked ELF on every build — receive-only is enforced at link time, not promised in a comment |
