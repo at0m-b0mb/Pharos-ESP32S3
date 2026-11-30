@@ -27,6 +27,7 @@
 #include "pharos_watch.h"
 
 static const char *TAG = "lens.watch";
+static bool s_radio_down; /* a retune failed: see pharos_lens_radio_down */
 
 #define WATCH_RING 1024 /* a flood is exactly when the ring matters */
 
@@ -106,6 +107,7 @@ static uint32_t s_log_accum_ms;
 
 static bool watch_mount(void)
 {
+    s_radio_down = false; /* a fresh start gets a fresh chance */
     pw_reset(&s_engine);
     pat_reset(&s_attrib);
     memset(&s_verdict, 0, sizeof(s_verdict));
@@ -209,6 +211,7 @@ static void watch_event(const pharos_event_t *ev)
 static bool watch_retune(void)
 {
     pharos_radio_rx_stop();
+    s_radio_down = false;
     if (watch_start()) {
         return true;
     }
@@ -218,6 +221,7 @@ static bool watch_retune(void)
         return true;
     }
     ESP_LOGE(TAG, "the receiver is down; this lens is not hearing anything");
+    s_radio_down = true;
     return false;
 }
 
@@ -482,6 +486,10 @@ static bool k_watch_stage(uint8_t *stage, uint8_t *score, uint8_t *ceiling)
 
 static bool k_watch_display(struct pharos_lens_display *o)
 {
+    if (s_radio_down) {
+        pharos_lens_radio_down(o);
+        return true;
+    }
     pw_verdict_t v;
     if (!pharos_lens_watch_snapshot(&v)) {
         return false;

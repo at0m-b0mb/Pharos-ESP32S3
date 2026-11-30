@@ -95,6 +95,31 @@ extern "C" {
  * two independent parts. */
 #define PSK_CHANGE_PPM 25
 
+/* THE BASELINE IS THE MOST PRECISE READING, NOT THE FIRST ONE.
+ *
+ * It used to be fixed by the first fit that cleared PSK_MIN_SPAN_US - twenty
+ * seconds, the noisiest reading the engine will ever accept - and every later
+ * reading was compared against it. On the device, hopping and in the
+ * watchtower, a router is heard a couple of times per sweep and stamped
+ * after the callback, so a single late beacon at either end moved that first
+ * slope by tens of ppm. 9 of 40 steady routers in the host replay were
+ * accused of being swapped within fifteen minutes, and the accusation
+ * latches. So the baseline waits for a longer span... */
+#define PSK_BASE_SPAN_US 36000000ull
+
+/* ...and a change has to be seen AGAIN on a window that shares no data with
+ * the one that first showed it. One unlucky bucket sits at the end of every
+ * fit for a minute; a different crystal is still different a minute later. */
+
+/* A DIFFERENT RADIO ALSO HAS A DIFFERENT UPTIME. A clone that does not
+ * synchronise to the real AP's TSF starts from its own boot, so the offset
+ * jumps by seconds or days - not by the milliseconds reception delay can
+ * add. A jump this large is a different clock outright: the samples before
+ * it are dropped (they describe the other radio) and the next fit names the
+ * new rate. An AP that reboots looks the same, and the row says only that
+ * the clock behind the name changed. */
+#define PSK_JUMP_US 250000ll
+
 /* THE TSF IS A NUMBER A STRANGER CHOSE, AND IT IS SIXTY-FOUR BITS WIDE.
  *
  * The offset this engine stores is (the AP's timestamp) minus (our uptime),
@@ -133,6 +158,12 @@ typedef struct {
 
     int32_t last_ppm;
     bool have_last;
+
+    /* A change seen once, waiting for an independent window to agree. */
+    bool jumped;            /* the clock jumped: the next fit is the finding */
+    bool cand;
+    uint64_t cand_after_us; /* the newest sample that showed it */
+    int32_t cand_to;
 
     /* Set once and never cleared: a radio swap is a fact about the session,
      * not a condition that goes away when the impostor stops beaconing. */

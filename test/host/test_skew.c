@@ -240,6 +240,76 @@ static void test_skew_survives_a_hostile_tsf(void)
           "a plausible access point must still be measurable");
 }
 
+
+/* THE BENCH THAT CRIED TWIN (2026-11-30). On the device, Twin's first row
+ * read "clock behind name -9>-38" in red over an ordinary home router, and
+ * the finding latches for the session. The fixtures above hear ten beacons a
+ * second with one clean one in each; the device hears an access point a
+ * couple of times per channel sweep, stamps it with esp_timer after the
+ * callback (while the panel is being painted), and in the watchtower gets
+ * five seconds of every thirty. This is that, for a steady crystal. */
+static uint32_t s_lcg = 12345u;
+static uint32_t lcg(void) { s_lcg = s_lcg * 1103515245u + 12345u; return s_lcg >> 8; }
+
+static void test_skew_a_hopping_rotation_is_not_a_twin(void)
+{
+    banner("skew: a steady router, heard the way the device hears it");
+    unsigned false_alarms = 0;
+    for (unsigned trial = 0; trial < 40; trial++) {
+        psk_engine_t e;
+        psk_reset(&e);
+        uint8_t ap[6];
+        mk(ap, (uint8_t)(0x40 + trial));
+        const int ppm = (int)(lcg() % 41u) - 20;      /* -20..+20 ppm */
+        uint64_t tsf0 = 777000000ull + lcg();
+        const uint64_t t0 = 30 * SEC;
+        /* Fifteen minutes. */
+        for (uint64_t t = t0; t < t0 + 900 * SEC; t += 102400ull) {
+            /* The watchtower: this watch holds the radio 5 s of every 30. */
+            if (((t - t0) / SEC) % 30u >= 5u) continue;
+            /* Hopping 13 channels at ~200 ms: on this AP's channel about
+             * one visit in thirteen. */
+            if (((t / 200000ull) % 13u) != 3u) continue;
+            /* Most beacons on the right channel are still missed or late. */
+            if (lcg() % 3u == 0u) continue;
+            const uint64_t tsf = tsf0 + (t - t0) +
+                (uint64_t)((int64_t)(t - t0) * ppm / 1000000);
+            /* Delivery delay: 0.2-4 ms, never zero. */
+            const uint64_t seen = t + 200u + lcg() % 3800u;
+            psk_observe(&e, ap, tsf, seen);
+        }
+        psk_verdict_t v;
+        psk_evaluate(&e, ap, &v);
+        if (v.changed) {
+            false_alarms++;
+        }
+    }
+    CHECK(false_alarms == 0, "%u of 40 steady routers accused of being swapped",
+          false_alarms);
+}
+
+
+/* ...and the confirmation rule must still catch the clone that is careful
+ * about its uptime: it carries on from the real AP's TSF, so nothing jumps,
+ * but its crystal is its own. */
+static void test_skew_a_synchronised_clone_is_still_caught(void)
+{
+    banner("skew: a clone that copies the clock but not the crystal");
+    psk_engine_t e;
+    psk_reset(&e);
+    uint8_t ap[6];
+    mk(ap, 0x77);
+    uint64_t tsf = 5000000ull;
+    uint64_t t = feed(&e, ap, 10 * SEC, 60, 8, &tsf, 300);
+    psk_verdict_t v;
+    psk_evaluate(&e, ap, &v);
+    CHECK(v.have_skew && !v.changed, "the real AP, measured, is not accused");
+    /* The clone picks up exactly where the real one left off. */
+    feed(&e, ap, t, 180, 70, &tsf, 300);
+    psk_evaluate(&e, ap, &v);
+    CHECK(v.changed, "a second crystal under the same clock is still found");
+}
+
 void test_skew(void)
 {
     test_skew_survives_a_hostile_tsf();
@@ -249,4 +319,6 @@ void test_skew(void)
     test_skew_thermal_drift_is_not_an_attack();
     test_skew_unknown_and_empty();
     test_skew_table_is_bounded();
+    test_skew_a_hopping_rotation_is_not_a_twin();
+    test_skew_a_synchronised_clone_is_still_caught();
 }

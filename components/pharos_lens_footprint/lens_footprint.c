@@ -313,8 +313,14 @@ static bool k_footprint_display(struct pharos_lens_display *o)
         snprintf(o->why, sizeof(o->why), "%u frames so far", (unsigned)frames);
     } else {
         snprintf(o->detail, sizeof(o->detail), "%s", "to a defender who camps");
-        snprintf(o->why, sizeof(o->why), "a hopper scores %u of %u",
-                 r.hopping_score, r.camped_score);
+        /* "a hopper scores 0 of 0" read as a broken sum. Said as the
+         * comparison it is, and not at all when there is nothing to see. */
+        if (r.camped_score) {
+            snprintf(o->why, sizeof(o->why), "a hopping defender: %u of %u",
+                     r.hopping_score, r.camped_score);
+        } else {
+            snprintf(o->why, sizeof(o->why), "%s", "nothing a defender could see");
+        }
     }
 
     snprintf(o->advice, sizeof(o->advice), "%s",

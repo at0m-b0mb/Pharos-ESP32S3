@@ -40,8 +40,95 @@ static const ps_finding_t *find_change(const ps_verdict_t *v, ps_change_t c)
     return NULL;
 }
 
+
+/* REMEMBER HERE, then the rest of the place arrives. A hopping receiver has
+ * heard part of the estate when the button is pressed; the rest must be
+ * learned into the baseline, not reported as new, and learning must never
+ * change or drop what was already remembered. */
+static void test_sentinel_learns_the_rest_of_the_place(void)
+{
+    banner("sentinel: the minute after REMEMBER HERE");
+    ps_baseline_t base;
+    ps_verdict_t v;
+    ps_context_t camped = ctx_of(1000);
+    pc_ap_t est[3] = {
+        ap_make("Acme-Staff", 0x01, 1, true, true, false),
+        ap_make("Acme-Guest", 0x02, 6, true, true, false),
+        ap_make("Acme-IoT",   0x03, 11, true, true, false),
+    };
+    memset(&base, 0, sizeof(base));
+    CHECK(ps_learn(&base, est, 3) == 0 && !base.adopted,
+          "learning never adopts on its own");
+    ps_adopt(&base, est, 1, 0);            /* only Staff heard so far */
+    CHECK(ps_learn(&base, est, 3) == 2, "the two heard later are learned");
+    CHECK(ps_learn(&base, est, 3) == 0, "and only once");
+    ps_compare(&base, est, 3, &camped, &v);
+    CHECK(v.n_new == 0 && v.band == PS_BAND_UNCHANGED,
+          "the place it was asked to remember is unchanged (new %u)", v.n_new);
+}
+
+
+/* THE FINDINGS A HOME INVENTED (2026-11-30, on the bench). Logged against a
+ * baseline of an ordinary street: a hidden network adopted before it could
+ * be graded read "was protected, now open" at severity 90 once it was; an
+ * AP the lens had only just started hearing read as a downgrade because its
+ * not-yet-graded 0 was compared as a grade; and a hidden network that later
+ * said its name read as RENAMED. None of them is a change to the place. */
+static void test_sentinel_unknown_is_not_a_change(void)
+{
+    banner("sentinel: not yet known is not changed");
+    ps_baseline_t base;
+    ps_verdict_t v;
+    ps_context_t camped = ctx_of(1000);
+
+    /* Adopted after a single beacon: ungraded. Later, graded open. */
+    pc_ap_t hidden = ap_make("", 0x21, 6, false, false, true);
+    hidden.hidden = true;
+    hidden.beacons = 1;
+    ps_adopt(&base, &hidden, 1, 0);
+    hidden.beacons = 30;
+    ps_compare(&base, &hidden, 1, &camped, &v);
+    CHECK(v.n_downgrade == 0, "an ungraded baseline entry is never 'downgraded' (%u)",
+          v.n_downgrade);
+    CHECK(v.band == PS_BAND_UNCHANGED, "and the place reads unchanged");
+
+    /* Graded at adoption; this sweep has heard it only once so far. */
+    pc_ap_t wpa3 = ap_make("Acme-Staff", 0x22, 1, true, true, false);
+    ps_adopt(&base, &wpa3, 1, 0);
+    wpa3.beacons = 1;
+    ps_compare(&base, &wpa3, 1, &camped, &v);
+    CHECK(v.n_downgrade == 0, "a network heard once this sweep is not 'downgraded'");
+
+    /* Hidden at adoption; its name arrives later in a probe response. */
+    pc_ap_t named = ap_make("", 0x23, 11, true, true, false);
+    named.hidden = true;
+    ps_adopt(&base, &named, 1, 0);
+    memcpy(named.ssid, "Acme-IoT", 8);
+    named.ssid_len = 8;
+    ps_compare(&base, &named, 1, &camped, &v);
+    CHECK(v.n_renamed == 0, "a hidden network saying its name is not a rename");
+
+    /* ...and a real downgrade is still one. */
+    pc_ap_t real = ap_make("Acme-Guest", 0x24, 6, true, true, false);
+    ps_adopt(&base, &real, 1, 0);
+    pc_ap_t worse = ap_make("Acme-Guest", 0x24, 6, false, false, true);
+    ps_compare(&base, &worse, 1, &camped, &v);
+    CHECK(v.n_downgrade == 1 && v.band >= PS_BAND_NOTABLE,
+          "a graded network that really dropped its protection is still caught");
+
+    /* ps_learn refines an entry remembered before it could be graded. */
+    hidden.beacons = 1;
+    ps_adopt(&base, &hidden, 1, 0);
+    CHECK(!base.aps[0].graded, "remembered ungraded");
+    hidden.beacons = 30;
+    ps_learn(&base, &hidden, 1);
+    CHECK(base.aps[0].graded, "and graded once it can be");
+}
+
 void test_sentinel(void)
 {
+    test_sentinel_learns_the_rest_of_the_place();
+    test_sentinel_unknown_is_not_a_change();
     banner("sentinel: what changed since the baseline");
     ps_baseline_t base;
     ps_verdict_t v;

@@ -238,8 +238,14 @@ static bool k_squall_row(unsigned index, struct pharos_lens_row *out)
     switch (index) {
     case 0:
         snprintf(out->left, sizeof(out->left), "worst channel");
-        snprintf(out->right, sizeof(out->right), "ch %u", (unsigned)v.worst_channel);
-        out->tone = PHAROS_TONE_WARN;
+        /* No channel graded yet is not "channel 0". */
+        if (v.n_graded && v.worst_channel) {
+            snprintf(out->right, sizeof(out->right), "ch %u", (unsigned)v.worst_channel);
+            out->tone = PHAROS_TONE_WARN;
+        } else {
+            snprintf(out->right, sizeof(out->right), "--");
+            out->tone = PHAROS_TONE_DIM;
+        }
         return true;
     case 1:
         snprintf(out->left, sizeof(out->left), "channels graded");

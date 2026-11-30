@@ -438,11 +438,146 @@ static void test_flood_a_home_in_the_rotation_is_not_a_flood(void)
           pf_band_name(v.band), v.new_per_min_x10 / 10u);
 }
 
+
+/* A HOPPING RECEIVER DOES NOT HEAR THE WHOLE HOME IN ONE TURN. Five seconds
+ * over thirteen channels catches some networks and misses others, so the
+ * second and third turns still meet names the table has never seen - and a
+ * mesh router announcing a dozen names off one software prefix is an
+ * ordinary home, not a flood tool. */
+static void test_flood_partial_discovery_is_not_a_flood(void)
+{
+    banner("flood: a home heard a piece at a time is not a flood");
+    pf_engine_t e;
+    pf_verdict_t v;
+    pf_context_t hop = fctx(77);
+    pf_reset(&e);
+    uint64_t t = 0;
+    unsigned worst = 0;
+    for (unsigned lap = 0; lap < 12; lap++) {
+        pf_turn_begin(&e);
+        for (unsigned i = 0; i < 24; i++) {
+            /* Each lap hears a different third of the home at first. */
+            if (lap < 3 && (i % 3u) != lap) continue;
+            uint8_t b[6] = { 0xBA, 0x5E, 0x71, 0xF5, 0x0F, (uint8_t)(0x30 + i) };
+            if (i >= 12) real_bssid(b, i, 1);
+            char name[20];
+            snprintf(name, sizeof(name), "Home-%u", i);
+            for (unsigned r = 0; r < 2; r++) {
+                pf_observe(&e, b, name, (uint8_t)strlen(name), t);
+                t += 100000ull;
+            }
+        }
+        t += 3000000ull;
+        pf_evaluate(&e, &hop, &v);
+        if (v.band > worst) worst = v.band;
+        t += 25000000ull;
+    }
+    CHECK(worst <= PF_BAND_BUSY, "a home met a third at a time peaked at %s",
+          pf_band_name((pf_band_t)worst));
+}
+
+/* MIRAGE OPENED FROM BOOT (review, 2026-11-30). The engine is reset on the
+ * first mount only, and a lens held open is ONE turn - so a first turn that
+ * stayed LEARNING for as long as it lasted capped a flood the user was
+ * standing in at BUSY, on the very screen whose advice says "stay here to
+ * confirm". Learning now ends with time too. */
+static void test_flood_held_open_from_boot_can_still_alarm(void)
+{
+    banner("flood: Mirage held open from boot learns, then judges");
+    pf_engine_t e;
+    pf_verdict_t v;
+    pf_context_t hop = fctx(77);
+    pf_reset(&e);
+    pf_turn_begin(&e);
+    uint64_t t = 0;
+    /* Forty seconds of an ordinary home, nothing else. */
+    while (t < 40000000ull) {
+        for (unsigned i = 0; i < 13; i++) {
+            uint8_t b[6];
+            real_bssid(b, i, 1);
+            char name[16];
+            snprintf(name, sizeof(name), "Home-%u", i);
+            pf_observe(&e, b, name, (uint8_t)strlen(name), t);
+            t += 150000ull;
+        }
+    }
+    pf_evaluate(&e, &hop, &v);
+    CHECK((v.notes & PF_NOTE_LEARNING) == 0, "forty seconds in, it has learned");
+    CHECK(v.band <= PF_BAND_BUSY, "and the home alone is not a flood (%s)",
+          pf_band_name(v.band));
+    /* ...then a flood starts while the user watches. */
+    for (unsigned k = 0; k < 3; k++) {
+        for (unsigned i = 0; i < 200; i++) {
+            uint8_t b[6] = { 0x02, 0x11, 0x22, (uint8_t)k, (uint8_t)i, 0x01 };
+            char name[20];
+            snprintf(name, sizeof(name), "FreeWiFi-%u-%u", k, i);
+            pf_observe(&e, b, name, (uint8_t)strlen(name), t);
+            t += 25000ull;
+        }
+    }
+    pf_evaluate(&e, &hop, &v);
+    CHECK(v.band >= PF_BAND_SUSPICIOUS,
+          "a flood on the screen held open from boot alarms (got %s, score %u)",
+          pf_band_name(v.band), v.score);
+}
+
+/* HOURS IN THE ROTATION (review, 2026-11-30). With the table persisting,
+ * the composition families were ratios over LIFETIME totals and the prefix
+ * table never let anything go: a long day on a busy street filled all 32
+ * prefixes and diluted a flood's software addresses to nothing. */
+static void test_flood_hours_in_the_rotation_do_not_blunt_it(void)
+{
+    banner("flood: a long day on a busy street does not blunt the flood");
+    pf_engine_t e;
+    pf_verdict_t v;
+    pf_context_t hop = fctx(77);
+    pf_reset(&e);
+    uint64_t t = 0;
+    /* 600 laps (five hours) of a street whose phones and cars bring a few
+     * new names from ever-new vendors each lap. */
+    for (unsigned lap = 0; lap < 600; lap++) {
+        pf_turn_begin(&e);
+        for (unsigned i = 0; i < 4; i++) {
+            const unsigned id = lap * 4u + i;
+            uint8_t b[6] = { (uint8_t)(0x10 + (id % 40u) * 4u), 0x50,
+                             (uint8_t)(id >> 8), (uint8_t)id, 0x33, 0x01 };
+            char name[20];
+            snprintf(name, sizeof(name), "Street-%u", id);
+            for (unsigned r = 0; r < 4; r++) {
+                pf_observe(&e, b, name, (uint8_t)strlen(name), t);
+                t += 300000ull;
+            }
+        }
+        pf_evaluate(&e, &hop, &v);
+        t += 25000000ull;
+    }
+    CHECK(e.n_ouis < PF_MAX_OUI, "the prefix table makes room (%u in use)",
+          e.n_ouis);
+    pf_turn_begin(&e);
+    for (unsigned i = 0; i < 200; i++) {
+        uint8_t b[6] = { 0x02, 0x11, 0x22, (uint8_t)(i >> 8), (uint8_t)i, 0x01 };
+        char name[16];
+        snprintf(name, sizeof(name), "FreeWiFi-%u", i);
+        pf_observe(&e, b, name, (uint8_t)strlen(name), t);
+        t += 25000ull;
+    }
+    pf_evaluate(&e, &hop, &v);
+    CHECK((v.families & PF_FAM_SYNTHETIC) != 0,
+          "the flood's software prefix still counts (synthetic %u permil)",
+          v.synthetic_permil);
+    CHECK(v.band >= PF_BAND_SUSPICIOUS, "and it still alarms (got %s)",
+          pf_band_name(v.band));
+}
+
+
 void test_flood(void)
 {
     test_flood_a_rate_falls_as_the_span_grows();
     test_flood_the_urban_guard_is_load_bearing();
     test_flood_a_home_in_the_rotation_is_not_a_flood();
+    test_flood_held_open_from_boot_can_still_alarm();
+    test_flood_partial_discovery_is_not_a_flood();
+    test_flood_hours_in_the_rotation_do_not_blunt_it();
     test_flood_unmeasured_window_is_not_a_rate();
     test_flood_beacon_poverty();
     test_flood_rate_needs_a_real_denominator();

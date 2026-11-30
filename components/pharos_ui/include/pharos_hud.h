@@ -411,6 +411,9 @@ void pharos_hud_advice_page(const char *lens, const char *advice);
 /* The boot splash and the `screen test` command. */
 void pharos_hud_splash(const char *version, bool fence_clean);
 void pharos_hud_toast(const char *msg);
+/* Housekeeping for a page nobody is repainting (the drawer): times out the
+ * toast. Call with the display lock held. */
+void pharos_hud_tick(void);
 
 /* Paint six full-screen colour patches with their names.
  *

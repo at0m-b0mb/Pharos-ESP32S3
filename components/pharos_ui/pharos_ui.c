@@ -297,7 +297,11 @@ static void screen_wake(void)
         if (was_dark && s_dark_since_us && away_count(s_dark_since_us) &&
             s_view != VIEW_ALERT && s_view != VIEW_GUIDE) {
             s_away_from_us = s_dark_since_us;
-            s_away_back = s_view;
+            /* Never back to itself: waking onto an untouched away card made
+             * every way out of it lead straight back in. */
+            if (s_view != VIEW_AWAY) {
+                s_away_back = s_view;
+            }
             s_view = VIEW_AWAY;
         }
     }
@@ -1274,11 +1278,21 @@ static void paint_home(void)
 }
 
 /* Paint the browse card for wherever the cursor is. */
+/* Set when a drawer paint could not get the display; the next frame retries,
+ * so the glass never keeps an old page while touches act on the new one. */
+static bool s_browse_dirty;
+
 static void paint_browse(void)
 {
-    if (!s_order_n || !pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+    if (!s_order_n) {
         return;
     }
+    if (!pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        s_browse_dirty = true;
+        s_paint_misses++;
+        return;
+    }
+    s_browse_dirty = false;
     pharos_hud_create();
     pharos_hud_pager(pager_at());
     if (!s_browse_tools) {
@@ -1388,6 +1402,8 @@ static void request_apply(void)
         s_tower_on = false;
         s_tower_pending = NULL;
         s_view = VIEW_LIVE;
+        s_stop = -1;             /* not a place: no borrowed caption  */
+        s_browse_tools = false;
         for (unsigned i = 0; i < s_order_n; i++) {
             if (s_order[i] && strcmp(s_order[i]->id, id) == 0) {
                 s_cursor = i;
@@ -1454,6 +1470,25 @@ static void home_apply(void)
 static unsigned story_order(int16_t *idx, unsigned cap);
 static void open_entry(int entry, view_t back);
 
+/* WHAT THE GLASS SHOWS IS WHAT A TAP OPENS. The list is ordered by when each
+ * entry was last heard, which changes all the time; re-sorting separately
+ * for the paint and for the tap let two entries swap in between, and a tap
+ * on a row opened its neighbour. The tap now reads the order the last paint
+ * actually drew. */
+static int16_t s_story_drawn[STORY_MAX];
+static unsigned s_story_drawn_n;
+static bool s_story_drawn_ok;
+
+static unsigned story_shown(int16_t *idx, unsigned cap)
+{
+    if (!s_story_drawn_ok) {
+        return story_order(idx, cap);
+    }
+    const unsigned n = s_story_drawn_n < cap ? s_story_drawn_n : cap;
+    memcpy(idx, s_story_drawn, n * sizeof(idx[0]));
+    return n;
+}
+
 static void row_apply(void)
 {
     const int want = s_row_pending;
@@ -1488,7 +1523,7 @@ static void row_apply(void)
     }
     if (want >= 0 && s_view == VIEW_STORY) {
         int16_t idx[STORY_MAX];
-        const unsigned n = story_order(idx, STORY_MAX);
+        const unsigned n = story_shown(idx, STORY_MAX);
         const unsigned at = s_story_page * PHAROS_HUD_ROWS + (unsigned)want;
         if (at < n) {
             open_entry(idx[at], VIEW_STORY);
@@ -1649,6 +1684,18 @@ void pharos_ui_guide_start(void)
     s_view = VIEW_GUIDE;
 }
 
+/* HOME, PROPERLY. Setting VIEW_HOME alone left whatever lens was running
+ * still holding the radio under a ring that said "not watching", and the
+ * row position pointing at the place it came from. */
+static void go_home(void)
+{
+    lens_halt();
+    s_tower_on = true;
+    s_browse_tools = false;
+    s_view = VIEW_HOME;
+    s_stop = 0;
+}
+
 /* Left/right walk it, the centre finishes it. Returns true when the guide
  * consumed the press, which keeps every other view's handling untouched. */
 static bool guide_nav(pharos_nav_t what)
@@ -1662,7 +1709,7 @@ static bool guide_nav(pharos_nav_t what)
             s_guide_step++;
         } else {
             guide_mark_seen();
-            s_view = VIEW_HOME;
+            go_home();
         }
         return true;
     case PHAROS_NAV_PREV:
@@ -1677,7 +1724,7 @@ static bool guide_nav(pharos_nav_t what)
         /* Anything else leaves. Somebody who already knows the device should
          * not have to walk nine screens to get out of the tutorial. */
         guide_mark_seen();
-        s_view = VIEW_HOME;
+        go_home();
         return true;
     }
 }
@@ -1833,7 +1880,7 @@ static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
     for (unsigned i = 0; i < s_sight.n; i++) {
         const psg_item_t *it = &s_sight.it[i];
         const bool same = addr ? (it->has_addr && memcmp(it->addr, addr, 6) == 0)
-                               : (!it->has_addr && strncmp(it->name, name, PSG_NAME) == 0);
+                               : (!it->has_addr && strncmp(it->name, name, PSG_NAME - 1) == 0); /* as the book stores it */
         if (same) {
             if (!s_item_src[i]) s_item_src[i] = src;
             break;
@@ -1865,7 +1912,28 @@ static void close_card(void)
         paint_browse();
         return;
     }
-    s_view = VIEW_HOME;
+    /* The other places an alert can interrupt. A lens page goes back to its
+     * lens if it is still running; the technical page belonged to the card
+     * that just closed, so it goes to the list; the rest are views with
+     * their own way back. Anything else goes home - properly. */
+    if ((back == VIEW_ADVICE || back == VIEW_DETAIL || back == VIEW_OPENED) &&
+        pharos_lens_active()) {
+        s_view = back;
+        return;
+    }
+    if (back == VIEW_TECH) {
+        s_view = VIEW_STORY;
+        return;
+    }
+    if (back == VIEW_QUICK || back == VIEW_AWAY) {
+        s_view = back;
+        return;
+    }
+    if (back == VIEW_HOME) {
+        s_view = VIEW_HOME; /* the ring, running or paused, as it was */
+        return;
+    }
+    go_home();
 }
 
 static void alert_check(uint64_t now)
@@ -1888,8 +1956,12 @@ static void alert_check(uint64_t now)
         if (it->cat == PCAT_ATTACK && it->conf < PH_CONF_HIGH) {
             continue;
         }
+        /* The most serious first, and only among equals the newest: a newer
+         * tracker must not displace an attack, which the mark below would
+         * then record as announced without it ever having interrupted. */
         if (best < 0 || ITEM_LEVEL(*it) > ITEM_LEVEL(s_sight.it[best]) ||
-            it->first_us > s_sight.it[best].first_us) {
+            (ITEM_LEVEL(*it) == ITEM_LEVEL(s_sight.it[best]) &&
+             it->first_us > s_sight.it[best].first_us)) {
             best = (int)i;
         }
     }
@@ -2002,7 +2074,7 @@ static void nav_apply(void)
      * home. */
     if (s_view == VIEW_STORY) {
         int16_t idx[STORY_MAX];
-        const unsigned n = story_order(idx, STORY_MAX);
+        const unsigned n = story_shown(idx, STORY_MAX);
         const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
         switch (nav) {
         case PHAROS_NAV_NEXT:
@@ -2038,8 +2110,13 @@ static void nav_apply(void)
          (s_view == VIEW_LIVE && s_stop != -2) ||
          (s_view == VIEW_BROWSE && s_browse_tools && swipe))) {
         const int dir = (nav == PHAROS_NAV_NEXT) ? 1 : -1;
-        /* A watch opened from a ring dot sits beside home in the row. */
-        go_stop((s_stop < 0 ? 0 : s_stop) + dir, dir);
+        /* A watch opened from a ring dot sits beside home in the row. The
+         * drawer is always TOOLS, however it was reached: an edge back out
+         * of a detector left s_stop at -2 and a swipe then went to the
+         * wrong place, or back into the drawer and appeared to do nothing. */
+        const int at = (s_view == VIEW_BROWSE) ? (int)UI_MODE_TOOLS
+                     : (s_stop < 0 ? 0 : s_stop);
+        go_stop(at + dir, dir);
         return;
     }
 
@@ -3204,6 +3281,9 @@ static void paint_story(void)
     const uint64_t now = (uint64_t)esp_timer_get_time();
     int16_t idx[STORY_MAX];
     const unsigned n = story_order(idx, STORY_MAX);
+    memcpy(s_story_drawn, idx, n * sizeof(idx[0]));
+    s_story_drawn_n = n;
+    s_story_drawn_ok = true;
     const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
     if (s_story_page >= pages) {
         s_story_page = pages - 1u;
@@ -3557,7 +3637,8 @@ static void paint_quick(void)
     if (!pharos_audio_present()) {
         snprintf(v_sound, sizeof v_sound, "no speaker");
     } else if (quiet_now()) {
-        const uint64_t left = (s_quiet_until_us - (uint64_t)esp_timer_get_time()) / 60000000ull;
+        const uint64_t t = (uint64_t)esp_timer_get_time();
+        const uint64_t left = (s_quiet_until_us > t ? s_quiet_until_us - t : 0u) / 60000000ull;
         snprintf(v_sound, sizeof v_sound, "quiet, %um left", (unsigned)left + 1u);
     } else {
         snprintf(v_sound, sizeof v_sound, "on");
@@ -3615,7 +3696,16 @@ static void paint(const pharos_lens_t *active)
         return;
     }
     if (s_view == VIEW_BROWSE) {
-        return; /* the browse card is painted when the cursor moves */
+        /* The drawer is painted when the cursor moves - but a paint that
+         * missed the lock is retried, and the toasts still time out here (a
+         * "radio locked" or a hint used to stay up until you left). */
+        if (s_browse_dirty) {
+            paint_browse();
+        } else if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+            pharos_hud_tick();
+            pharos_bsp_display_unlock();
+        }
+        return;
     }
     if (s_view == VIEW_ADVICE) {
         if (!pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
