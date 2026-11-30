@@ -157,6 +157,9 @@ static lv_obj_t *s_l_why, *s_l_action, *s_l_action2;
  * face keeps its number: there the number IS the answer. */
 static lv_obj_t *s_l_keeper;
 static ph_mood_t s_l_mood = PH_MOOD_N;
+/* The action button, its touch target, and what it says. */
+static lv_obj_t *s_l_act, *s_l_act_txt, *s_zone_act;
+static const char *s_l_act_label;
 static lv_obj_t *s_l_say[LIVE_SAY_N];
 static lv_obj_t *s_l_purpose;
 static const char *s_l_purpose_txt;
@@ -1116,6 +1119,7 @@ static void page_show(hud_page_t want)
     batt_place(want);
     zones_mode(want == PAGE_DETAIL || want == PAGE_STORY);
     show(s_zone_start, want == PAGE_BROWSE);
+    if (want != PAGE_LIVE) show(s_zone_act, false);
     s_current = want;
 
     /* Whichever labels carry this page's meaning. Deliberately few. */
@@ -1262,15 +1266,18 @@ static void gesture_event(lv_event_t *e)
     if (!indev || !s_nav_cb) return;
     const lv_dir_t d = lv_indev_get_gesture_dir(indev);
     /* The finger travels LEFT to bring the NEXT page in from the right. */
-    if (d == LV_DIR_LEFT) {
-        log_touch("swipe", (unsigned)PHAROS_NAV_SWIPE_NEXT);
-        s_nav_cb(PHAROS_NAV_SWIPE_NEXT);
-    } else if (d == LV_DIR_RIGHT) {
-        log_touch("swipe", (unsigned)PHAROS_NAV_SWIPE_PREV);
-        s_nav_cb(PHAROS_NAV_SWIPE_PREV);
-    } else {
-        return;
+    pharos_nav_t n;
+    switch (d) {
+    case LV_DIR_LEFT:   n = PHAROS_NAV_SWIPE_NEXT; break;
+    case LV_DIR_RIGHT:  n = PHAROS_NAV_SWIPE_PREV; break;
+    /* Down pulls the quick settings in from the top, like a phone's shade;
+     * up puts them away. */
+    case LV_DIR_BOTTOM: n = PHAROS_NAV_PULL_DOWN; break;
+    case LV_DIR_TOP:    n = PHAROS_NAV_PUSH_UP; break;
+    default: return;
     }
+    log_touch("swipe", (unsigned)n);
+    s_nav_cb(n);
     /* Without this the release after a swipe ALSO lands as a tap on
      * whichever zone the finger lifted from: one gesture, two actions. */
     lv_indev_wait_release(indev);
@@ -1784,6 +1791,10 @@ bool pharos_hud_create(void)
         float_start(s_l_keeper);
         show(s_l_keeper, false);
         s_l_purpose = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_LIVE_PURPOSE_Y, "");
+        s_l_act = mk_surface(p, 180, 36, 0, PH_LIVE_ACT_Y, C_ACCENT, LV_OPA_COVER, 18);
+        s_l_act_txt = mk_label(p, PS_TYPE_LABEL, PS_VOID, 0, PH_LIVE_ACT_Y, "");
+        show(s_l_act, false);
+        show(s_l_act_txt, false);
         for (unsigned i = 0; i < LIVE_SAY_N; i++) {
             s_l_say[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0,
                                   PH_LIVE_SAY_Y + (int)i * PH_LIVE_SAY_STEP, "");
@@ -2184,6 +2195,9 @@ bool pharos_hud_create(void)
      * matters. */
     s_zone_start = mk_zone(scr, 210, 72, 0, 130, nav_event, PHAROS_NAV_SELECT);
     show(s_zone_start, false);
+    /* The live face's action button - above the bottom strip's zone. */
+    s_zone_act = mk_zone(scr, 220, 52, 0, PH_LIVE_ACT_Y, nav_event, PHAROS_NAV_ACTION);
+    show(s_zone_act, false);
 
     long_press_time_apply();
 
@@ -2687,6 +2701,11 @@ void pharos_hud_live_purpose(const char *purpose)
     s_l_purpose_txt = purpose;
 }
 
+void pharos_hud_live_action(const char *label)
+{
+    s_l_act_label = label;
+}
+
 void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
                      uint32_t rgb_override)
 {
@@ -2883,8 +2902,17 @@ void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
             set_fg(s_l_say[0], C_TEXT);
             row = 1;
         }
+        /* A button takes the third row. */
+        const unsigned say_n = s_l_act_label ? LIVE_SAY_N - 1u : LIVE_SAY_N;
+        show(s_l_act, s_l_act_label != NULL);
+        show(s_l_act_txt, s_l_act_label != NULL);
+        show(s_zone_act, s_l_act_label != NULL);
+        if (s_l_act_label) {
+            set_text(s_l_act_txt, s_l_act_label);
+            set_bg(s_l_act, C_ACCENT);
+        }
         unsigned cap = 99;
-        for (unsigned i = row; i < LIVE_SAY_N; i++) {
+        for (unsigned i = row; i < say_n; i++) {
             const int16_t dy = (int16_t)(PH_LIVE_SAY_Y + (int)i * PH_LIVE_SAY_STEP);
             const int16_t hw = ph_band_halfwidth(dy, PS_TYPE_PX[PS_TYPE_LABEL]);
             const unsigned c = (unsigned)(2 * hw) / PS_EM_W(PS_TYPE_PX[PS_TYPE_LABEL]);
@@ -2897,14 +2925,18 @@ void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
          * cutting a word in half with dots - the full text is one tap away
          * on the advice page. */
         char lines[LIVE_SAY_N + 1][34];
-        const unsigned want = LIVE_SAY_N - row;
+        const unsigned want = (say_n > row) ? say_n - row : 0u;
         const unsigned n = ps_wrap(d->advice, cap, &lines[0][0], want + 1u,
                                    (unsigned)sizeof lines[0]);
         const bool more = (n > want);
         for (unsigned i = row; i < LIVE_SAY_N; i++) {
+            if (i >= say_n) {
+                set_text(s_l_say[i], "");
+                continue;
+            }
             const unsigned k = i - row;
             const int16_t dy = (int16_t)(PH_LIVE_SAY_Y + (int)i * PH_LIVE_SAY_STEP);
-            const bool last = (i == LIVE_SAY_N - 1u);
+            const bool last = (i == say_n - 1u);
             const char *t = (more && last) ? "tap to read the rest"
                           : (k < n) ? lines[k] : "";
             set_line_fit(s_l_say[i], dy, PS_TYPE_LABEL, PS_TYPE_MICRO, t);
@@ -2956,14 +2988,20 @@ void pharos_hud_advice_page(const char *lens, const char *advice)
 
 /* ---- STORY ------------------------------------------------------------ */
 
-void pharos_hud_story(const char *summary, const struct pharos_hud_story_row *rows,
-                      unsigned n, unsigned page, unsigned pages, uint8_t mood)
+void pharos_hud_story(const char *title, const char *summary,
+                      const struct pharos_hud_story_row *rows, unsigned n,
+                      unsigned page, unsigned pages, uint8_t mood,
+                      const char *hint)
 {
     if (!s_built) return;
     page_show(PAGE_STORY);
     toast_tick();
     if (n > PHAROS_HUD_ROWS) n = PHAROS_HUD_ROWS;
     const bool empty = (n == 0 && page == 0);
+    /* The same page serves WHAT I FOUND, the quick settings and the
+     * detector list - one card design, one set of touch targets. */
+    set_line_fit(s_st_title, PH_STORY_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
+                 title ? title : "What I found");
 
     set_line_fit(s_st_sum, PH_STORY_SUM_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
                  summary ? summary : "");
@@ -2987,7 +3025,8 @@ void pharos_hud_story(const char *summary, const struct pharos_hud_story_row *ro
         foot[0] = '\0';
     }
     set_text(s_st_foot, foot);
-    set_text(s_st_hint, empty ? "hold to go back" : "tap one for the full story");
+    set_text(s_st_hint, hint ? hint
+                        : empty ? "hold to go back" : "tap one for the full story");
     lv_obj_align(s_st_hint, LV_ALIGN_CENTER, 0,
                  empty ? PH_STORY_HINT_Y : PH_STORY_HINT_Y);
 
@@ -3489,9 +3528,11 @@ void pharos_hud_guide(const struct pharos_hud_guide *g) { (void)g; }
 void pharos_hud_card(const struct pharos_hud_card *c) { (void)c; }
 void pharos_hud_pager(int at) { (void)at; }
 void pharos_hud_browse_family(int dom) { (void)dom; }
-void pharos_hud_story(const char *s, const struct pharos_hud_story_row *r,
-                      unsigned n, unsigned p, unsigned ps, uint8_t m)
-{ (void)s; (void)r; (void)n; (void)p; (void)ps; (void)m; }
+void pharos_hud_story(const char *t, const char *s,
+                      const struct pharos_hud_story_row *r, unsigned n,
+                      unsigned p, unsigned ps, uint8_t m, const char *h)
+{ (void)t; (void)s; (void)r; (void)n; (void)p; (void)ps; (void)m; (void)h; }
 void pharos_hud_live_purpose(const char *p) { (void)p; }
+void pharos_hud_live_action(const char *l) { (void)l; }
 
 #endif /* ESP_PLATFORM */

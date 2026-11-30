@@ -245,6 +245,11 @@ void pharos_lens_footprint_live(void)
 
 /* The centre tap: drill off, drill on. Somebody who wants to see what a known
  * attack shape looks like can still have it - explicitly, and labelled. */
+static const char *footprint_action(void)
+{
+    return s_drill ? "GO LIVE" : "NEXT DRILL";
+}
+
 static void footprint_select(void)
 {
     if (s_drill) {
@@ -401,6 +406,7 @@ static const pharos_lens_t k_footprint = {
     .on_event = footprint_event,
     .ingest = footprint_ingest,
     .on_select = footprint_select,
+    .action = footprint_action,
     .on_tick = footprint_tick,
     .display = k_footprint_display,
     .row = k_footprint_row,

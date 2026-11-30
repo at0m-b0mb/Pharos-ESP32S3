@@ -357,8 +357,126 @@ static bool k_vigil_stage(uint8_t *stage, uint8_t *score, uint8_t *ceiling)
 static struct pharos_bus *vigil_ingest(void) { return &s_bus; }
 static struct pharos_bus *vigil_ingest_ble(void) { return &s_ble_bus; }
 
+/* ---- AM I BEING FOLLOWED? - THE GUIDED CHECK -------------------------
+ *
+ * The question this lens exists for, asked on purpose instead of waited on:
+ * press CHECK ME, walk normally for three minutes, and at the end it says
+ * whether any tracker moved with you. It uses only what Vigil already
+ * measures - the step counter and the engine's own "following" judgement -
+ * so the answer is the engine's, with the walk made deliberate.
+ *
+ * And it says what it cannot know: a walk too short to tell is reported as
+ * that, and "nothing followed you" is "on this walk", because a longer walk
+ * is a stronger test and a stalker's tag can stay still while you do. */
+#define CHECK_MS (180u * 1000u)
+#define CHECK_MIN_STEPS 100u
+static uint64_t s_chk_until_us;     /* walking until, or 0             */
+static uint32_t s_chk_steps0;
+static uint8_t s_chk_result;        /* 0 none, 1 clear, 2 followed, 3 too still */
+static uint32_t s_chk_steps, s_chk_found;
+static uint64_t s_chk_show_until_us;
+
+static const char *vigil_action(void)
+{
+    if (s_chk_until_us) return "STOP CHECK";
+    return s_chk_result ? "CHECK AGAIN" : "CHECK ME";
+}
+
+static void vigil_select(void)
+{
+    if (s_chk_until_us) {
+        s_chk_until_us = 0;
+        s_chk_result = 0;
+        ESP_LOGI(TAG, "follow check stopped");
+        return;
+    }
+    s_chk_until_us = (uint64_t)esp_timer_get_time() + (uint64_t)CHECK_MS * 1000ull;
+    s_chk_steps0 = pharos_sense_steps();
+    s_chk_result = 0;
+    ESP_LOGI(TAG, "follow check started");
+}
+
+static void check_tick(void)
+{
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    if (s_chk_until_us && now >= s_chk_until_us) {
+        const uint32_t st = pharos_sense_steps();
+        s_chk_steps = st > s_chk_steps0 ? st - s_chk_steps0 : 0u;
+        s_chk_found = s_verdict.n_following;
+        s_chk_result = (s_chk_steps < CHECK_MIN_STEPS) ? 3u : s_chk_found ? 2u : 1u;
+        s_chk_until_us = 0;
+        s_chk_show_until_us = now + 120ull * 1000000ull;
+        ESP_LOGI(TAG, "follow check: %u steps, %u following -> %u",
+                 (unsigned)s_chk_steps, (unsigned)s_chk_found, s_chk_result);
+    }
+    if (s_chk_result && now > s_chk_show_until_us) {
+        s_chk_result = 0;
+    }
+}
+
+/* Returns true when the check owns the face. */
+static bool check_display(struct pharos_lens_display *o)
+{
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    if (s_chk_until_us) {
+        const uint32_t left = (uint32_t)((s_chk_until_us - now) / 1000000ull);
+        const uint32_t st = pharos_sense_steps();
+        snprintf(o->big, sizeof(o->big), "%u:%02u", (unsigned)(left / 60u),
+                 (unsigned)(left % 60u));
+        snprintf(o->band, sizeof(o->band), "WALK WITH ME");
+        /* The clock first: with the button in its row the face shows two
+         * lines, and the countdown is what somebody walking glances for. */
+        snprintf(o->advice, sizeof(o->advice),
+                 "%u:%02u left, %u steps. Walk as you normally would; "
+                 "I'm watching what moves with you.",
+                 (unsigned)(left / 60u), (unsigned)(left % 60u),
+                 (unsigned)(st > s_chk_steps0 ? st - s_chk_steps0 : 0u));
+        o->has_score = false;
+        o->has_alert = true;
+        o->alert = 0;
+        return true;
+    }
+    switch (s_chk_result) {
+    case 1:
+        snprintf(o->band, sizeof(o->band), "NOT FOLLOWED");
+        snprintf(o->advice, sizeof(o->advice),
+                 "Nothing moved with you over %u steps. A longer walk is a "
+                 "stronger test.", (unsigned)s_chk_steps);
+        o->has_alert = true;
+        o->alert = 0;
+        break;
+    case 2:
+        snprintf(o->band, sizeof(o->band), "FOLLOWED?");
+        snprintf(o->advice, sizeof(o->advice),
+                 "%u tracker%s moved with you. Check bags, pockets, coat and car.",
+                 (unsigned)s_chk_found, s_chk_found == 1u ? "" : "s");
+        o->has_alert = true;
+        o->alert = 3;
+        break;
+    case 3:
+        snprintf(o->band, sizeof(o->band), "TOO STILL");
+        snprintf(o->advice, sizeof(o->advice),
+                 "Only %u steps - walk at least %u so I can tell what moves "
+                 "with you.", (unsigned)s_chk_steps, CHECK_MIN_STEPS);
+        o->has_alert = true;
+        o->alert = 1;
+        break;
+    default:
+        return false;
+    }
+    o->big[0] = '\0';
+    o->has_score = false;
+    return true;
+}
+
 static bool k_vigil_display(struct pharos_lens_display *o)
 {
+    check_tick();
+    if (check_display(o)) {
+        o->has_history = pharos_pulse_fill(&s_pulse, (uint64_t)esp_timer_get_time(),
+                                           o->history);
+        return true;
+    }
     pv_verdict_t v = s_verdict;
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pv_band_name(v.band));
@@ -510,6 +628,8 @@ static const pharos_lens_t k_vigil = {
     .on_stop = vigil_stop,
     .on_tick = vigil_tick,
     .on_event = vigil_event,
+    .on_select = vigil_select,
+    .action = vigil_action,
     .ingest = vigil_ingest,
     .ingest_aux = vigil_ingest_ble,
     .stage_report = k_vigil_stage,

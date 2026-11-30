@@ -253,6 +253,11 @@ unsigned pharos_lens_sentinel_adopt(void)
  * console half was ever built, so on the device Sentinel said "no baseline
  * yet - console: sentinel adopt" to somebody with no console. A tap adopts
  * now, and a tap later re-adopts: "this is how the place is, remember it". */
+static const char *sentinel_action(void)
+{
+    return "REMEMBER HERE";
+}
+
 static void sentinel_select(void)
 {
     (void)pharos_lens_sentinel_adopt();
@@ -327,7 +332,7 @@ static bool k_sentinel_display(struct pharos_lens_display *o)
              v.n_new, v.n_downgrade, v.n_missing);
     snprintf(o->advice, sizeof(o->advice), "%s",
              s_baseline.adopted ? v.headline
-                                : "Tap the middle to remember this place as it is now.");
+                                : "Press REMEMBER HERE to remember this place as it is now.");
     o->score = v.score; o->ceiling = v.ceiling; o->has_score = true;
 
     /* THE ESTATE CHANGING IS NOT THE ESTATE BEING ATTACKED.
@@ -400,6 +405,7 @@ static const pharos_lens_t k_sentinel = {
     .on_tick = sentinel_tick,
     .on_event = sentinel_event,
     .on_select = sentinel_select,
+    .action = sentinel_action,
     .ingest = sentinel_ingest,
     .stage_report = k_sentinel_stage,
     .display = k_sentinel_display,

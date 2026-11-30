@@ -296,6 +296,13 @@ typedef struct pharos_lens {
      * Called on the UI task, never on LVGL's, so it may do real work. NULL
      * means the centre stays inert for this lens. */
     void (*on_select)(void);
+    /* THE BUTTON THAT RUNS on_select. The centre tap used to run on_select
+     * where a lens had one and open the advice where it did not, so the same
+     * gesture camped a channel on one face and turned a page on the next.
+     * The centre now always opens what the lens found; on_select gets a
+     * labelled button instead, and this says what it says right now
+     * ("CAMP HERE", "STOP CAMPING"). NULL with an on_select = no button. */
+    const char *(*action)(void);
 
     /* The detail page: this lens' own evidence, one row at a time.
      *

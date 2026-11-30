@@ -87,6 +87,9 @@ typedef enum {
     PHAROS_NAV_DETAIL, /* the bottom strip: "show me what you actually found" */
     PHAROS_NAV_SWIPE_PREV, /* a swipe to the right: the place before this  */
     PHAROS_NAV_SWIPE_NEXT, /* a swipe to the left: the place after this    */
+    PHAROS_NAV_PULL_DOWN,  /* a swipe down: quick settings                  */
+    PHAROS_NAV_PUSH_UP,    /* a swipe up: put quick settings away           */
+    PHAROS_NAV_ACTION,     /* the labelled button on a sensor face          */
 } pharos_nav_t;
 
 /* The callback is invoked from LVGL's task, so implementations MUST only
@@ -348,8 +351,10 @@ struct pharos_hud_story_row {
 };
 /* One page of finds, newest first, on the detail page's row zones. With
  * nothing found (n 0 on page 0) the keeper reads, wearing `mood`. */
-void pharos_hud_story(const char *summary, const struct pharos_hud_story_row *rows,
-                      unsigned n, unsigned page, unsigned pages, uint8_t mood);
+void pharos_hud_story(const char *title, const char *summary,
+                      const struct pharos_hud_story_row *rows, unsigned n,
+                      unsigned page, unsigned pages, uint8_t mood,
+                      const char *hint);
 
 /* The drawer card's picture: the detector's family (ph_domain_t). Set before
  * pharos_hud_browse(). */
@@ -359,6 +364,10 @@ void pharos_hud_browse_family(int dom);
  * attacking"), shown small under the reading. Set before pharos_hud_live();
  * the string must outlive the paint (a lens's own const string). */
 void pharos_hud_live_purpose(const char *purpose);
+
+/* The face's action button ("CAMP HERE"), or NULL for none. Set before
+ * pharos_hud_live(); a press raises PHAROS_NAV_ACTION. */
+void pharos_hud_live_action(const char *label);
 
 /* Charge, drawn on the rim above every page. `present` false hides it, which
  * is the honest answer on a board running from USB with no pack fitted. */
