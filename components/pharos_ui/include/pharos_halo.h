@@ -700,12 +700,13 @@ const char *ph_mood_name(ph_mood_t m);
 
 /* THE LIVE FACE's lower half: what the face is for, small, under the
  * reading; then up to three rows of what it found and what to do. */
-#define PH_LIVE_PURPOSE_Y   90
-#define PH_LIVE_SAY_Y      112
+#define PH_LIVE_PURPOSE_Y  100
+#define PH_LIVE_SAY_Y      122
 #define PH_LIVE_SAY_STEP    22
-/* The keeper on a sensor face: 0.4 scale (46 x 61), where the number was. */
-#define PH_LIVE_KEEPER_Y    48
-#define PH_LIVE_KEEPER_SCALE 102
+/* The keeper on a sensor face: half scale (58 x 76), where the number was.
+ * At 0.4 it read as an afterthought squeezed between the word and the text. */
+#define PH_LIVE_KEEPER_Y    53
+#define PH_LIVE_KEEPER_SCALE 128
 
 /* The guide's narrator, between the title and the two lines. */
 #define PH_GUIDE_KEEPER_Y  (-20)

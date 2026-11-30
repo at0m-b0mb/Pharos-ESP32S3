@@ -31,8 +31,13 @@ from mathutils import Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
-OUT_DIR = os.path.join(ROOT, "assets", "avatar", "render")
-BLEND = os.path.join(ROOT, "assets", "avatar", "pharos_keeper.blend")
+# v1 is the lantern on a stub; v2 is a whole chibi lighthouse with arms.
+# KEEPER_STYLE=v2 renders v2 to its own folder, so trying it never
+# overwrites the keeper the firmware is built from.
+STYLE = os.environ.get("KEEPER_STYLE", "v1")
+_SUFFIX = "" if STYLE == "v1" else "_" + STYLE
+OUT_DIR = os.path.join(ROOT, "assets", "avatar", "render" + _SUFFIX)
+BLEND = os.path.join(ROOT, "assets", "avatar", "pharos_keeper%s.blend" % _SUFFIX)
 
 RES = 768
 SAMPLES = 96
@@ -318,8 +323,10 @@ def build_camera():
     cam = bpy.data.cameras.new("cam")
     cam.lens = 70
     o = bpy.data.objects.new("cam", cam)
-    target = Vector((0, 0, 1.36))
-    o.location = target + Vector((0, -6.4, 1.05))
+    # v2 is a whole lighthouse, taller than the v1 lantern: frame it wider.
+    target = Vector((0, 0, 1.36)) if STYLE == "v1" else Vector((0, 0, 1.42))
+    o.location = target + (Vector((0, -6.4, 1.05)) if STYLE == "v1"
+                           else Vector((0, -6.9, 1.10)))
     o.rotation_mode = "QUATERNION"
     o.rotation_quaternion = (target - o.location).to_track_quat("-Z", "Y")
     bpy.context.scene.collection.objects.link(o)
@@ -864,7 +871,355 @@ def build_props(coll, mood):
             coll.objects.link(st)
 
 
+
+# =================================================================== v2 ===
+#
+# A CHIBI LIGHTHOUSE. The v1 keeper was a lantern on a stub and read as a jar.
+# v2 is the whole building, cute-proportioned: a short tapered tower in ivory
+# and brass stripes with a little door, a gallery with a railing, the lantern
+# room as a big head (the face lives on its glass), a pointed brass roof with
+# the lamp on top - and arms, which is what lets it DO things: wave, point,
+# hold a cup, cheer, panic.
+#
+# The face is built by the v1 face code at v1 size and then scaled onto the
+# smaller v2 head about its centre, so every expression carries over exactly.
+
+# Chibi proportions: the head is the face, and the face has to read at
+# 152 px tall on the glass. At 0.66 it halved the expressions; 0.82 on a
+# shorter tower keeps the lighthouse and the face both.
+S2 = 0.82                 # head scale relative to the v1 globe
+TOWER_TOP = 0.94
+ZC2 = TOWER_TOP + 0.72    # head centre height
+_TF = TOWER_TOP / 1.16    # the tower's details were laid out on 1.16
+
+# Arm poses: (right, left) as (outward degrees from hanging, forward degrees).
+POSES = {
+    "rest":    ((22, 8), (22, 8)),
+    # Raised arms come out and FORWARD of the gallery deck - straight up,
+    # they pass behind it and only the hands show.
+    "wave":    ((122, 30), (22, 8)),
+    "point":   ((95, 25), (22, 8)),
+    "cheer":   ((118, 32), (118, 32)),
+    "panic":   ((128, 35), (128, 35)),
+    "hold":    ((28, 78), (28, 78)),
+    "sip":     ((38, 100), (22, 8)),
+    "limp":    ((10, 0), (10, 0)),
+    "fidget":  ((40, 60), (40, 60)),
+}
+POSE_OF = {
+    "happy": "wave", "sparkle": "wave", "curious": "point", "curious_b": "point",
+    "wary": "fidget", "wary_b": "fidget", "alarm": "panic", "alarm_flash": "panic",
+    "sleepy": "limp", "sleepy_z1": "limp", "sleepy_z2": "limp", "wake": "limp",
+    "cheer_a": "cheer", "cheer_b": "cheer", "tea_a": "sip", "tea_b": "sip",
+    "read_a": "hold", "read_b": "hold", "dom_wifi": "point",
+}
+
+
+def tower_r(z):
+    """Radius of the tapered tower at height z."""
+    return 0.66 - (0.66 - 0.46) * (z / TOWER_TOP)
+
+
+def build_body_v2(coll, mood):
+    lamp, lamp_w, glow_w, *_ = MOODS[mood]
+    tint = lamp or "#8A847C"
+    urgent = lamp == PS_BAD
+    inner = mix_hex("#FFD9A0", tint, 0.75 if urgent else 0.30) if lamp else None
+    glass = principled("glass", mix_hex(IVORY, tint, 0.14 if urgent else 0.04)
+                       if lamp else "#D8D2C8",
+                       rough=0.38, sss=0.25, coat=0.6, emit=inner, emit_w=glow_w)
+    brass = principled("brass", BRASS, metallic=1.0, rough=0.28)
+    brass_dark = principled("brass_dark", "#9C7230", metallic=1.0, rough=0.35)
+    paint = principled("paint", "#F1E8D6", rough=0.45, coat=0.3)
+    stripe = principled("stripe", "#C89A48", metallic=0.6, rough=0.32, coat=0.4)
+    ink = principled("door", "#3B2F28", rough=0.5, coat=0.3)
+
+    # The tower: five stacked bands, ivory and brass, tapering upward.
+    bands = [(0.00, 0.26 * _TF, paint), (0.26 * _TF, 0.42 * _TF, stripe),
+             (0.42 * _TF, 0.72 * _TF, paint), (0.72 * _TF, 0.88 * _TF, stripe),
+             (0.88 * _TF, TOWER_TOP, paint)]
+    for z0, z1, mat in bands:
+        bpy.ops.mesh.primitive_cone_add(vertices=96, radius1=tower_r(z0),
+                                        radius2=tower_r(z1), depth=z1 - z0,
+                                        location=(0, 0, (z0 + z1) / 2))
+        t = bpy.context.active_object
+        t.data.materials.append(mat)
+        smooth(t, subdiv=0)
+        link(t, coll)
+    # A soft foot so it sits on something.
+    torus("foot", 0.02, tower_r(0.02) + 0.01, 0.05, brass_dark, coll, sy=1.0)
+    # The door: a dark arch at the front of the bottom band.
+    zr = tower_r(0.15)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.11, depth=0.06,
+                                        location=(0, -zr + 0.01, 0.24),
+                                        rotation=(math.radians(90), 0, 0))
+    link(bpy.context.active_object, coll).data.materials.append(ink)
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, -zr + 0.01, 0.12))
+    dr = bpy.context.active_object
+    dr.scale = (0.22, 0.06, 0.24)
+    dr.data.materials.append(ink)
+    link(dr, coll)
+    # A little round window halfway up.
+    zw = 0.57 * _TF
+    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.07, depth=0.05,
+                                        location=(0, -tower_r(zw) + 0.01, zw),
+                                        rotation=(math.radians(90), 0, 0))
+    link(bpy.context.active_object, coll).data.materials.append(ink)
+    t = torus("window_rim", 0, 0.075, 0.014, brass, coll, sy=1.0)
+    t.location = (0, -tower_r(zw) - 0.012, zw)
+    t.rotation_euler = (math.radians(90), 0, 0)
+
+    # The gallery: a brass deck with posts and a rail - the balcony round a
+    # real lighthouse's lamp room.
+    bpy.ops.mesh.primitive_cylinder_add(vertices=96, radius=0.72, depth=0.07,
+                                        location=(0, 0, TOWER_TOP + 0.03))
+    deck = bpy.context.active_object
+    deck.data.materials.append(brass)
+    bev = deck.modifiers.new("bevel", "BEVEL")
+    bev.width = 0.02
+    bev.segments = 3
+    smooth(deck, subdiv=0)
+    link(deck, coll)
+    rail_z = TOWER_TOP + 0.21
+    torus("rail", rail_z, 0.70, 0.018, brass, coll, sy=1.0)
+    for i in range(18):
+        a = math.radians(i * 20.0)
+        bpy.ops.mesh.primitive_cylinder_add(
+            vertices=12, radius=0.014, depth=0.18,
+            location=(0.70 * math.cos(a), 0.70 * math.sin(a), TOWER_TOP + 0.12))
+        link(bpy.context.active_object, coll).data.materials.append(brass)
+
+    # The lantern room - the head.
+    uv_sphere("glass", (0, 0, ZC2), (A * S2, B * S2, C * S2), glass, coll,
+              seg=96, rings=48)
+
+    # The roof: a pointed brass cap with a brim.
+    z_roof = ZC2 + 0.58
+    torus("brim", z_roof, 0.64, 0.05, brass, coll, sy=1.0)
+    bpy.ops.mesh.primitive_cone_add(vertices=96, radius1=0.66, radius2=0.05,
+                                    depth=0.46, location=(0, 0, z_roof + 0.23))
+    roof = bpy.context.active_object
+    roof.data.materials.append(brass)
+    smooth(roof, subdiv=1)
+    link(roof, coll)
+
+    zl = z_roof + 0.58
+    lamp_mat = (emissive("lamp", lamp, lamp_w) if lamp else
+                principled("lamp_off", "#6E675E", rough=0.25, coat=1.0))
+    uv_sphere("lamp", (0, 0, zl), (0.11, 0.11, 0.11), lamp_mat, coll)
+    if lamp:
+        h = bpy.data.materials.new("halo")
+        h.use_nodes = True
+        nt = h.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        mix = nt.nodes.new("ShaderNodeMixShader")
+        tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+        em = nt.nodes.new("ShaderNodeEmission")
+        em.inputs["Color"].default_value = (*hex_rgb(lamp), 1.0)
+        em.inputs["Strength"].default_value = lamp_w * 0.8
+        lw = nt.nodes.new("ShaderNodeLayerWeight")
+        lw.inputs["Blend"].default_value = 0.5
+        inv = nt.nodes.new("ShaderNodeMath")
+        inv.operation = "SUBTRACT"
+        inv.inputs[0].default_value = 1.0
+        pw = nt.nodes.new("ShaderNodeMath")
+        pw.operation = "POWER"
+        pw.inputs[1].default_value = 3.0
+        scn = nt.nodes.new("ShaderNodeMath")
+        scn.operation = "MULTIPLY"
+        scn.inputs[1].default_value = 0.55
+        nt.links.new(lw.outputs["Facing"], inv.inputs[1])
+        nt.links.new(inv.outputs[0], pw.inputs[0])
+        nt.links.new(pw.outputs[0], scn.inputs[0])
+        nt.links.new(scn.outputs[0], mix.inputs[0])
+        nt.links.new(tr.outputs[0], mix.inputs[1])
+        nt.links.new(em.outputs[0], mix.inputs[2])
+        nt.links.new(mix.outputs[0], out.inputs[0])
+        uv_sphere("lamp_halo", (0, 0, zl), (0.24, 0.24, 0.24), h, coll)
+        d = bpy.data.lights.new("lamp_light", "POINT")
+        d.energy = 6.0 * lamp_w
+        d.color = hex_rgb(lamp)
+        d.shadow_soft_size = 0.1
+        o = bpy.data.objects.new("lamp_light", d)
+        o.location = (0, -0.05, zl)
+        coll.objects.link(o)
+    uv_sphere("lamp_cap", (0, 0, zl + 0.13), (0.05, 0.05, 0.045), brass, coll)
+
+
+def build_face_v2(coll, mood):
+    """The v1 face, built at v1 size, then scaled onto the v2 head."""
+    tmp = bpy.data.collections.new("face_tmp")
+    bpy.context.scene.collection.children.link(tmp)
+    build_face(tmp, mood)
+    # The lantern's window frames: brass mullions either side of the face,
+    # drawn on the glass with the same pen as the face so they wrap it.
+    brass = principled("mullion", BRASS, metallic=1.0, rough=0.3)
+    for side in (-1, 1):
+        pts = [(side * 0.86, ZC + (i - 8) * 0.06) for i in range(17)]
+        stroke("mullion", pts, 0.016, brass, tmp, lift=0.01)
+    _onto_head(tmp, coll)
+
+
+def _onto_head(tmp, coll):
+    """Move everything in tmp, built about the v1 globe, onto the v2 head."""
+    piv = bpy.data.objects.new("head_pivot", None)
+    piv.location = (0, 0, ZC)
+    tmp.objects.link(piv)
+    bpy.context.view_layer.update()
+    for o in list(tmp.objects):
+        if o is piv or o.parent is not None:
+            continue
+        mw = o.matrix_world.copy()
+        o.parent = piv
+        o.matrix_parent_inverse = piv.matrix_world.inverted()
+        o.matrix_world = mw
+    piv.location = (0, 0, ZC2)
+    piv.scale = (S2, S2, S2)
+    for o in list(tmp.objects):
+        tmp.objects.unlink(o)
+        coll.objects.link(o)
+    bpy.data.collections.remove(tmp)
+
+
+# Where each prop belongs on the lighthouse.
+HEAD_PROPS = {"phones", "beam_l", "beam_r", "sparkle", "z_one", "z_two",
+              "question", "wifi", "dish", "trumpet", "orbit", "propeller",
+              "mortarboard", "gear"}
+FOOT_PROPS = {"radar_small", "radar_big", "confetti_1", "confetti_2"}
+
+
+def build_props_v2(coll, mood):
+    kind = PROPS.get(mood)
+    if not kind:
+        return
+    if kind in FOOT_PROPS:
+        build_props(coll, mood)
+        return
+    if kind in HEAD_PROPS:
+        tmp = bpy.data.collections.new("prop_tmp")
+        bpy.context.scene.collection.children.link(tmp)
+        build_props(tmp, mood)
+        _onto_head(tmp, coll)
+        return
+    # Held props.
+    if kind in ("tea_up", "tea_down"):
+        h = HANDS.get(1)
+        cup_m = principled("cup", IVORY, rough=0.3, coat=0.8)
+        brass = principled("cup_brass", BRASS, metallic=1.0, rough=0.3)
+        tea = principled("tea", "#8A4B22", rough=0.15, coat=1.0)
+        R, D = 0.15, 0.20
+        c = h + Vector((-0.06, -0.10, 0.10))
+        bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=R, depth=D,
+                                            location=tuple(c))
+        o = bpy.context.active_object
+        o.data.materials.append(cup_m)
+        smooth(o, subdiv=0)
+        link(o, coll)
+        torus("cup_rim", 0, R, 0.02, brass, coll, sy=1.0).location = tuple(c + Vector((0, 0, D / 2)))
+        bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=R - 0.02, depth=0.01,
+                                            location=tuple(c + Vector((0, 0, D / 2 - 0.02))))
+        o = bpy.context.active_object
+        o.data.materials.append(tea)
+        link(o, coll)
+        steam = emissive("steam", "#FFF6E6", 1.6)
+        for k, dx in enumerate((-0.04, 0.05)):
+            pts = [(c.x + dx + 0.03 * math.sin(i * 0.9 + k), c.z + D / 2 + 0.06 + i * 0.04)
+                   for i in range(8)]
+            cu = bpy.data.curves.new("steam", "CURVE")
+            cu.dimensions = "3D"
+            cu.bevel_depth = 0.01
+            sp = cu.splines.new("POLY")
+            sp.points.add(len(pts) - 1)
+            for i, (px, pz) in enumerate(pts):
+                sp.points[i].co = (px, c.y - 0.03, pz, 1.0)
+            so = bpy.data.objects.new("steam", cu)
+            so.data.materials.append(steam)
+            coll.objects.link(so)
+    elif kind == "book":
+        a, b = HANDS.get(1), HANDS.get(-1)
+        mid = (a + b) / 2 + Vector((0, -0.10, 0.12))
+        cover = principled("cover", "#7A2E2A", rough=0.5, coat=0.4)
+        pages = principled("pages", "#FBF5E8", rough=0.7)
+        ink_m = principled("book_ink", "#9A9086", rough=0.8)
+        for side in (-1, 1):
+            for (mat, sx, sz, th, off) in ((cover, 0.22, 0.30, 0.02, 0.0),
+                                           (pages, 0.19, 0.26, 0.03, 0.02)):
+                bpy.ops.mesh.primitive_cube_add(size=1.0)
+                bk = bpy.context.active_object
+                bk.scale = (sx, th, sz)
+                bk.rotation_euler = (math.radians(-30), 0, math.radians(side * 20))
+                bk.location = tuple(mid + Vector((side * 0.11, -off, 0)))
+                bk.data.materials.append(mat)
+                link(bk, coll)
+            for k in range(4):
+                bpy.ops.mesh.primitive_cube_add(size=1.0)
+                ln = bpy.context.active_object
+                ln.scale = (0.12, 0.005, 0.01)
+                ln.rotation_euler = (math.radians(-30), 0, math.radians(side * 20))
+                ln.location = tuple(mid + Vector((side * 0.11, -0.05, 0.08 - k * 0.045)))
+                ln.data.materials.append(ink_m)
+                link(ln, coll)
+
+
+HANDS = {}   # side -> hand centre, filled by build_arms_v2 for hand props
+
+
+def build_arms_v2(coll, mood):
+    from mathutils import Euler
+    pose = POSES[POSE_OF.get(mood, "rest")]
+    skin = principled("arm", "#F1E8D6", rough=0.45, coat=0.3)
+    cuff = principled("cuff", BRASS, metallic=1.0, rough=0.3)
+    L = 0.46
+    for side, (out_deg, fwd_deg) in zip((1, -1), pose):
+        zs = TOWER_TOP - 0.20   # below the deck, or the deck hides the arm
+        sh = Vector((side * (tower_r(zs) - 0.03), -0.04, zs))
+        rot = Euler((math.radians(-fwd_deg), math.radians(-side * out_deg), 0),
+                    "XYZ").to_matrix()
+        tip = sh + rot @ Vector((0, 0, -L))
+        mid = (sh + tip) / 2
+        d = (tip - sh).normalized()
+        bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.088,
+                                            depth=L, location=mid)
+        arm = bpy.context.active_object
+        arm.rotation_mode = "QUATERNION"
+        arm.rotation_quaternion = d.to_track_quat("Z", "Y")
+        arm.data.materials.append(skin)
+        smooth(arm, subdiv=0)
+        link(arm, coll)
+        uv_sphere("shoulder", tuple(sh), (0.098,) * 3, skin, coll, 24, 12)
+        HANDS[side] = tip + d * 0.03
+        uv_sphere("hand", tuple(HANDS[side]), (0.12,) * 3, skin, coll, 32, 16)
+        t = torus("cuff", 0, 0.092, 0.022, cuff, coll, sy=1.0)
+        t.location = tuple(tip - d * 0.06)
+        t.rotation_mode = "QUATERNION"
+        t.rotation_quaternion = d.to_track_quat("Z", "Y")
+
+
+def render_v2(mood, path):
+    sc = bpy.context.scene
+    coll = bpy.data.collections.new("keeper_" + mood)
+    sc.collection.children.link(coll)
+    build_body_v2(coll, mood)
+    build_face_v2(coll, mood)
+    build_arms_v2(coll, mood)
+    build_props_v2(coll, mood)
+    tilt = MOODS[mood][6]
+    if tilt:
+        piv = bpy.data.objects.new("pivot", None)
+        coll.objects.link(piv)
+        for o in list(coll.objects):
+            if o is not piv and o.parent is None:
+                o.parent = piv
+        piv.rotation_euler = (0, math.radians(tilt), 0)
+    sc.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    return coll
+
+
 def render(mood, path):
+    if STYLE == "v2":
+        return render_v2(mood, path)
     sc = bpy.context.scene
     coll = bpy.data.collections.new("keeper_" + mood)
     sc.collection.children.link(coll)
@@ -929,8 +1284,13 @@ def main():
     # The saved .blend opens on the calm keeper, ready to orbit and render.
     coll = bpy.data.collections.new("keeper_calm")
     bpy.context.scene.collection.children.link(coll)
-    build_body(coll, "calm")
-    build_face(coll, "calm")
+    if STYLE == "v2":
+        build_body_v2(coll, "calm")
+        build_face_v2(coll, "calm")
+        build_arms_v2(coll, "calm")
+    else:
+        build_body(coll, "calm")
+        build_face(coll, "calm")
     bpy.context.scene.render.filepath = os.path.join(OUT_DIR, "")
     bpy.ops.wm.save_as_mainfile(filepath=BLEND, compress=True)
     print("keeper: saved", BLEND)

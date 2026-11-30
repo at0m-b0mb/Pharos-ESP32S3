@@ -227,8 +227,10 @@ static bool k_roster_display(struct pharos_lens_display *o)
                         : (worst.exposure & RD_EXP_WEP) ? "move it to WPA2 or WPA3"
                         : (worst.exposure & RD_EXP_WPS_PIN) ? "turn WPS off"
                         : "check its settings";
+        /* "Worst:", not "Worst is a" - the name may be a vendor or a class
+         * ("access pt"), and an article cannot be right for both. */
         snprintf(o->advice, sizeof(o->advice),
-                 "Worst is a %.32s. If it is yours, %s.", who, fix);
+                 "Worst: %.32s. If it is yours, %s.", who, fix);
     } else {
         snprintf(o->advice, sizeof(o->advice), "%s",
                  "Nothing here is advertising a weakness.");
