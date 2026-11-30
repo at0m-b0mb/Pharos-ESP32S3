@@ -195,7 +195,11 @@ static bool k_harvest_display(struct pharos_lens_display *o)
 {
     ph_verdict_t v = s_verdict;
     snprintf(o->big, sizeof(o->big), "%u", v.score);
-    snprintf(o->band, sizeof(o->band), "%s", ph_band_name(v.band));
+    /* The band's name claims handshakes; when none were seen and the score
+     * came from another lead, the face must not say so. */
+    snprintf(o->band, sizeof(o->band), "%s",
+             (v.band == PH_BAND_HANDSHAKES && v.handshakes == 0u)
+                 ? "ACTIVITY" : ph_band_name(v.band));
     /* THE NUMBERS THAT FIRED, NOT A FIXED THREE.
      *
      * This read "forced 0  pmkid 0  ceil 96" during a live attack that had

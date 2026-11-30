@@ -438,6 +438,44 @@ static void test_flood_a_home_in_the_rotation_is_not_a_flood(void)
           pf_band_name(v.band), v.new_per_min_x10 / 10u);
 }
 
+
+/* A HOPPING RECEIVER DOES NOT HEAR THE WHOLE HOME IN ONE TURN. Five seconds
+ * over thirteen channels catches some networks and misses others, so the
+ * second and third turns still meet names the table has never seen - and a
+ * mesh router announcing a dozen names off one software prefix is an
+ * ordinary home, not a flood tool. */
+static void test_flood_partial_discovery_is_not_a_flood(void)
+{
+    banner("flood: a home heard a piece at a time is not a flood");
+    pf_engine_t e;
+    pf_verdict_t v;
+    pf_context_t hop = fctx(77);
+    pf_reset(&e);
+    uint64_t t = 0;
+    unsigned worst = 0;
+    for (unsigned lap = 0; lap < 12; lap++) {
+        pf_turn_begin(&e);
+        for (unsigned i = 0; i < 24; i++) {
+            /* Each lap hears a different third of the home at first. */
+            if (lap < 3 && (i % 3u) != lap) continue;
+            uint8_t b[6] = { 0xBA, 0x5E, 0x71, 0xF5, 0x0F, (uint8_t)(0x30 + i) };
+            if (i >= 12) real_bssid(b, i, 1);
+            char name[20];
+            snprintf(name, sizeof(name), "Home-%u", i);
+            for (unsigned r = 0; r < 2; r++) {
+                pf_observe(&e, b, name, (uint8_t)strlen(name), t);
+                t += 100000ull;
+            }
+        }
+        t += 3000000ull;
+        pf_evaluate(&e, &hop, &v);
+        if (v.band > worst) worst = v.band;
+        t += 25000000ull;
+    }
+    CHECK(worst <= PF_BAND_BUSY, "a home met a third at a time peaked at %s",
+          pf_band_name((pf_band_t)worst));
+}
+
 /* MIRAGE OPENED FROM BOOT (review, 2026-11-30). The engine is reset on the
  * first mount only, and a lens held open is ONE turn - so a first turn that
  * stayed LEARNING for as long as it lasted capped a flood the user was
@@ -538,6 +576,7 @@ void test_flood(void)
     test_flood_the_urban_guard_is_load_bearing();
     test_flood_a_home_in_the_rotation_is_not_a_flood();
     test_flood_held_open_from_boot_can_still_alarm();
+    test_flood_partial_discovery_is_not_a_flood();
     test_flood_hours_in_the_rotation_do_not_blunt_it();
     test_flood_unmeasured_window_is_not_a_rate();
     test_flood_beacon_poverty();

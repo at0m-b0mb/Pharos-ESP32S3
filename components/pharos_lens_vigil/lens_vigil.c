@@ -599,7 +599,7 @@ static bool k_vigil_row(unsigned index, struct pharos_lens_row *out)
         return true;
     }
     if (index == 1) {
-        snprintf(out->left, sizeof(out->left), "steps since opened");
+        snprintf(out->left, sizeof(out->left), "steps, last 30 min"); /* the rolling baseline */
         const uint32_t now_steps = pharos_sense_steps();
         snprintf(out->right, sizeof(out->right), "%u",
                  (unsigned)(now_steps > s_step_mark ? now_steps - s_step_mark : 0u));

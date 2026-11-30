@@ -141,7 +141,7 @@ static void ward_note_network(const pharos_ev_dot11_t *d)
              * and one weak sample of a close AP should not demote it. */
             if (d->rssi > s_seen[i].rssi) {
                 s_seen[i].rssi = d->rssi;
-                s_seen[i].channel = d->channel;
+                s_seen[i].channel = d->ap_channel ? d->ap_channel : d->channel; /* the AP's own */
             }
             return;
         }
@@ -176,7 +176,7 @@ static void ward_note_network(const pharos_ev_dot11_t *d)
     const uint8_t n = d->ssid_len > 32 ? 32 : d->ssid_len;
     memcpy(e->ssid, d->ssid, n);
     e->ssid[n] = '\0';
-    e->channel = d->channel;
+    e->channel = d->ap_channel ? d->ap_channel : d->channel; /* the AP's own */
     e->rssi = d->rssi;
     e->in_use = true;
 }
@@ -308,7 +308,7 @@ static void ward_note_group(const pharos_ev_dot11_t *d)
     if (ap->beacons < 0xFFFFu) {
         ap->beacons++;
     }
-    ap->channel = d->channel;
+    ap->channel = d->ap_channel ? d->ap_channel : d->channel; /* the AP's own */
     ap->rssi = d->rssi;
     ap->ie_count = d->ie_count;
     ap->privacy = (d->flags & PHAROS_DOT11_F_PROTECTED) != 0;
@@ -321,7 +321,12 @@ static void ward_note_group(const pharos_ev_dot11_t *d)
         ap->rsn.has_owe = (d->rsn_flags & PHAROS_RSN_F_OWE) != 0;
         ap->ccmp_pairwise = true;
     }
-    ap->wps_present = (d->rsn_flags & PHAROS_RSN_F_WPS) != 0;
+    /* Sticky: some routers put WPS in their probe responses and not their
+     * beacons (or the reverse), and re-reading it per frame swung the grade
+     * seven points back and forth - Sentinel called that a downgrade. */
+    if (d->rsn_flags & PHAROS_RSN_F_WPS) {
+        ap->wps_present = true;
+    }
     if (d->flags & PHAROS_DOT11_F_MFP_SEEN) {
         ap->rsn.mfp_capable = true;
     }

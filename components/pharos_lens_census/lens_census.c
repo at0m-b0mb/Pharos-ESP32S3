@@ -136,7 +136,7 @@ static void census_event(const pharos_event_t *ev)
     }
     ap->beacons++;
     ap->rssi = f->rssi;
-    ap->channel = f->channel;
+    ap->channel = f->ap_channel ? f->ap_channel : f->channel; /* the AP's own */
     if (f->ie_count) {
         ap->ie_count = f->ie_count;
     }
@@ -166,7 +166,12 @@ static void census_event(const pharos_event_t *ev)
          * to prove, so this is left as CCMP rather than guessed at. */
         ap->ccmp_pairwise = true;
     }
-    ap->wps_present = (f->rsn_flags & PHAROS_RSN_F_WPS) != 0;
+    /* Sticky: some routers put WPS in their probe responses and not their
+     * beacons (or the reverse), and re-reading it per frame swung the grade
+     * seven points back and forth - Sentinel called that a downgrade. */
+    if (f->rsn_flags & PHAROS_RSN_F_WPS) {
+        ap->wps_present = true;
+    }
     if (f->flags & PHAROS_DOT11_F_MFP_SEEN) {
         ap->rsn.mfp_capable = true;
     }
