@@ -61,6 +61,7 @@
 #include "pharos_watch.h"
 
 static const char *TAG = "lens.ward";
+static bool s_radio_down; /* a retune failed: see pharos_lens_radio_down */
 
 #define WARD_RING 512
 
@@ -140,7 +141,7 @@ static void ward_note_network(const pharos_ev_dot11_t *d)
              * and one weak sample of a close AP should not demote it. */
             if (d->rssi > s_seen[i].rssi) {
                 s_seen[i].rssi = d->rssi;
-                s_seen[i].channel = d->channel;
+                s_seen[i].channel = d->ap_channel ? d->ap_channel : d->channel; /* the AP's own */
             }
             return;
         }
@@ -175,7 +176,7 @@ static void ward_note_network(const pharos_ev_dot11_t *d)
     const uint8_t n = d->ssid_len > 32 ? 32 : d->ssid_len;
     memcpy(e->ssid, d->ssid, n);
     e->ssid[n] = '\0';
-    e->channel = d->channel;
+    e->channel = d->ap_channel ? d->ap_channel : d->channel; /* the AP's own */
     e->rssi = d->rssi;
     e->in_use = true;
 }
@@ -199,6 +200,7 @@ static uint64_t s_last_mine_us;
 
 static bool ward_mount(void)
 {
+    s_radio_down = false; /* a fresh start gets a fresh chance */
     if (!s_lock) {
         s_lock = xSemaphoreCreateMutex();
     }
@@ -233,9 +235,11 @@ static bool ward_retune(void)
 {
     pharos_radio_rx_stop();
     if (ward_start()) {
+        s_radio_down = false;
         return true;
     }
     ESP_LOGE(TAG, "the receiver would not restart; Ward is not hearing anything");
+    s_radio_down = true;
     return false;
 }
 
@@ -304,7 +308,7 @@ static void ward_note_group(const pharos_ev_dot11_t *d)
     if (ap->beacons < 0xFFFFu) {
         ap->beacons++;
     }
-    ap->channel = d->channel;
+    ap->channel = d->ap_channel ? d->ap_channel : d->channel; /* the AP's own */
     ap->rssi = d->rssi;
     ap->ie_count = d->ie_count;
     ap->privacy = (d->flags & PHAROS_DOT11_F_PROTECTED) != 0;
@@ -317,7 +321,12 @@ static void ward_note_group(const pharos_ev_dot11_t *d)
         ap->rsn.has_owe = (d->rsn_flags & PHAROS_RSN_F_OWE) != 0;
         ap->ccmp_pairwise = true;
     }
-    ap->wps_present = (d->rsn_flags & PHAROS_RSN_F_WPS) != 0;
+    /* Sticky: some routers put WPS in their probe responses and not their
+     * beacons (or the reverse), and re-reading it per frame swung the grade
+     * seven points back and forth - Sentinel called that a downgrade. */
+    if (d->rsn_flags & PHAROS_RSN_F_WPS) {
+        ap->wps_present = true;
+    }
     if (d->flags & PHAROS_DOT11_F_MFP_SEEN) {
         ap->rsn.mfp_capable = true;
     }
@@ -558,6 +567,10 @@ static void ward_select(void)
 
 static bool k_ward_display(struct pharos_lens_display *o)
 {
+    if (s_radio_down) {
+        pharos_lens_radio_down(o);
+        return true;
+    }
     pw_verdict_t v;
     if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
         return false;

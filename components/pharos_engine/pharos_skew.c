@@ -53,8 +53,9 @@ static const psk_ap_t *find_const(const psk_engine_t *e, const uint8_t bssid[6])
  * buys the resolution, so the two furthest-apart points are exactly the ones
  * worth using.
  */
-static bool fit_ppm(const psk_ap_t *a, int32_t *ppm, uint64_t *span_us,
-                    unsigned *samples)
+static bool fit_ppm_ex(const psk_ap_t *a, int32_t *ppm, uint64_t *span_us,
+                       unsigned *samples, uint64_t *old_local,
+                       uint64_t *new_local)
 {
     int oldest = -1, newest = -1;
     unsigned n = 0;
@@ -80,6 +81,12 @@ static bool fit_ppm(const psk_ap_t *a, int32_t *ppm, uint64_t *span_us,
     const uint64_t span = a->slot_local[newest] - a->slot_local[oldest];
     if (span_us) {
         *span_us = span;
+    }
+    if (old_local) {
+        *old_local = a->slot_local[oldest];
+    }
+    if (new_local) {
+        *new_local = a->slot_local[newest];
     }
     if (n < PSK_MIN_SAMPLES || span < PSK_MIN_SPAN_US) {
         return false;
@@ -116,6 +123,12 @@ static bool fit_ppm(const psk_ap_t *a, int32_t *ppm, uint64_t *span_us,
         *ppm = (int32_t)c;
     }
     return true;
+}
+
+static bool fit_ppm(const psk_ap_t *a, int32_t *ppm, uint64_t *span_us,
+                    unsigned *samples)
+{
+    return fit_ppm_ex(a, ppm, span_us, samples, 0, 0);
 }
 
 void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
@@ -158,6 +171,30 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
         off = -(int64_t)d;
     }
 
+    /* A different clock outright: see PSK_JUMP_US. Compared against the
+     * newest sample held, so drift over the ring (well under 10 ms at any
+     * crystal's rate) never comes near the threshold. */
+    {
+        int newest = -1;
+        for (unsigned i = 0; i < PSK_SLOTS; i++) {
+            if (a->slot_used[i] &&
+                (newest < 0 || a->slot_local[i] > a->slot_local[newest])) {
+                newest = (int)i;
+            }
+        }
+        if (newest >= 0) {
+            const int64_t jump = off - a->min_off[newest];
+            if (jump > PSK_JUMP_US || jump < -PSK_JUMP_US) {
+                memset(a->slot_used, 0, sizeof(a->slot_used));
+                a->slot_n = 0;
+                a->cand = false;
+                /* With no baseline there is nothing to accuse: just measure
+                 * the clock that is there now. */
+                a->jumped = a->have_base && !a->changed;
+            }
+        }
+    }
+
     /* A new bucket takes the slot over; within one bucket the smallest offset
      * wins. See the note in the header on why the minimum. */
     const uint64_t held = a->slot_local[idx] / (1000000ull * PSK_BUCKET_S);
@@ -174,16 +211,30 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
     }
 
     int32_t ppm = 0;
-    uint64_t span = 0;
-    if (!fit_ppm(a, &ppm, &span, 0)) {
+    uint64_t span = 0, old_local = 0, new_local = 0;
+    if (!fit_ppm_ex(a, &ppm, &span, 0, &old_local, &new_local)) {
         return;
     }
     a->last_ppm = ppm;
     a->have_last = true;
 
     if (!a->have_base) {
-        a->base_ppm = ppm;
-        a->have_base = true;
+        /* See PSK_BASE_SPAN_US: the first reading is the noisiest. */
+        if (span >= PSK_BASE_SPAN_US) {
+            a->base_ppm = ppm;
+            a->have_base = true;
+        }
+        return;
+    }
+    if (a->changed) {
+        return;
+    }
+    if (a->jumped) {
+        /* THE FINDING, the plain way: another clock entirely. */
+        a->changed = true;
+        a->jumped = false;
+        a->change_from = a->base_ppm;
+        a->change_to = ppm;
         return;
     }
 
@@ -191,11 +242,25 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
     if (d < 0) {
         d = -d;
     }
-    if (d >= PSK_CHANGE_PPM && !a->changed) {
+    if (d < PSK_CHANGE_PPM) {
+        /* Back within the crystal's own rate: whatever the candidate was,
+         * it did not persist. */
+        a->cand = false;
+        return;
+    }
+    if (!a->cand) {
+        a->cand = true;
+        a->cand_after_us = new_local;
+        a->cand_to = ppm;
+        return;
+    }
+    /* Confirmed only by a window that begins after the one that raised it,
+     * so not one sample is shared between the two readings. */
+    if (old_local > a->cand_after_us) {
         /* THE FINDING. A crystal does not change rate; a radio does. */
         a->changed = true;
         a->change_from = a->base_ppm;
-        a->change_to = ppm;
+        a->change_to = a->cand_to;
     }
 }
 

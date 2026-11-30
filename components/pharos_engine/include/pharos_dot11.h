@@ -86,6 +86,15 @@ typedef struct {
  * stops the walk instead of reading past the buffer. */
 bool pharos_dot11_rsn(const uint8_t *body, size_t len, pharos_rsn_t *out);
 
+/* Is there a vendor-specific element (221) with this OUI and type ANYWHERE
+ * in the chain from `start`? Not just the first one: an access point carries
+ * several (WMM, Microsoft, WPS...) in an order that differs between its
+ * beacons and its probe responses, and checking only the first made WPS
+ * blink in and out frame by frame - which Sentinel then read as the network's
+ * security dropping. */
+bool pharos_dot11_has_vendor_ie(const uint8_t *body, size_t len, size_t start,
+                                const uint8_t oui[3], uint8_t type);
+
 /* Locates one information element in a beacon/probe-response body. Returns a
  * pointer to the element payload and sets *out_len, or NULL. */
 const uint8_t *pharos_dot11_find_ie(const uint8_t *body, size_t len, uint8_t id,

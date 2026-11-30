@@ -114,7 +114,13 @@ typedef struct {
      * See pharos_skew.h. */
     uint64_t tsf;
     int8_t rssi;
-    uint8_t channel;
+    uint8_t channel;    /* where the RECEIVER was tuned when it heard this */
+    /* WHERE THE ACCESS POINT IS, from a beacon's or probe response's DS
+     * Parameter Set; 0 when the frame does not say. Not the same thing as
+     * `channel`: 2.4 GHz channels overlap, so a router on 6 is heard with
+     * the receiver on 5 or 7, and recording that as its channel made
+     * Sentinel report ordinary routers as having MOVED. */
+    uint8_t ap_channel;
     uint8_t type;    /* PHAROS_FT_*  */
     uint8_t subtype; /* PHAROS_ST_*  */
     uint8_t flags;   /* PHAROS_DOT11_F_* */

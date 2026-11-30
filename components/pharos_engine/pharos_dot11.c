@@ -192,6 +192,28 @@ const uint8_t *pharos_dot11_find_ie_from(const uint8_t *body, size_t len,
     return NULL;
 }
 
+bool pharos_dot11_has_vendor_ie(const uint8_t *body, size_t len, size_t start,
+                                const uint8_t oui[3], uint8_t type)
+{
+    if (!body || !oui) {
+        return false;
+    }
+    size_t off = start;
+    for (;;) {
+        uint8_t vlen = 0;
+        const uint8_t *v = pharos_dot11_find_ie_from(body, len, off, 221u, &vlen);
+        if (!v) {
+            return false;
+        }
+        if (vlen >= 4u && v[0] == oui[0] && v[1] == oui[1] && v[2] == oui[2] &&
+            v[3] == type) {
+            return true;
+        }
+        /* Carry on after this element: its payload ends vlen bytes on. */
+        off = (size_t)(v - body) + vlen;
+    }
+}
+
 bool pharos_dot11_rsn(const uint8_t *body, size_t len, pharos_rsn_t *out)
 {
     if (!out) {

@@ -292,6 +292,7 @@ static const uint8_t k_beam_opa[HOME_BEAM_BANDS] = { 7, 18, 45, 115 };
 #define HOME_BEAM_R1 196
 static lv_obj_t *s_h_beam[HOME_BEAM_BANDS];
 static int s_h_beam_at = -1;
+static unsigned s_h_beam_n; /* the ring size the beam was aimed for */
 
 /* The tally: three plain counts, and the sentence above them. */
 /* ONE LABEL PER CELL, NOT TWO.
@@ -2229,6 +2230,12 @@ void pharos_hud_rebuild(void)
     lv_obj_t *scr = lv_screen_active();
     if (!scr) return;
     const hud_page_t was = s_current;
+    /* lv_obj_clean deletes the screen's children but not the screen's own
+     * callbacks, and pharos_hud_create adds them again - so every theme or
+     * keeper change stacked one more pair, and a hold's "already handled"
+     * flag was cleared by one copy and acted on by the next. */
+    lv_obj_remove_event_cb(scr, gesture_event);
+    lv_obj_remove_event_cb(scr, nav_event);
     lv_obj_clean(scr);
     s_built = false;
     s_aura_rgb = 0xFFFFFFFFu;
@@ -2253,6 +2260,7 @@ void pharos_hud_rebuild(void)
     s_batt_last = -2;
     s_g_step = -1;
     s_h_n = 0;
+    s_h_beam_at = -2; /* the new arcs start hidden: re-aim on the next paint */
     for (unsigned i = 0; i < PHAROS_DISP_HISTORY; i++) {
         s_ribbon_level[i] = 0xFFu;
     }
@@ -2283,6 +2291,11 @@ static void toast_tick(void)
         show(s_toast, false);
         s_toast_until_ms = 0;
     }
+}
+
+void pharos_hud_tick(void)
+{
+    toast_tick();
 }
 
 /* ---- SPLASH ----------------------------------------------------------- */
@@ -2516,8 +2529,11 @@ void pharos_hud_home(const struct pharos_hud_home *h)
      * them and lit every watch it crossed, which reads as six detectors
      * reporting at once - the exact claim the faded-dot scheme exists to
      * avoid making. */
-    if (h->active != s_h_beam_at) {
+    /* The bearing depends on how many dots share the ring as well as which
+     * one is active: arming a watch moves every dot, and the beam with it. */
+    if (h->active != s_h_beam_at || n != s_h_beam_n) {
         s_h_beam_at = h->active;
+        s_h_beam_n = n;
         const bool on = (h->active >= 0 && n > 0);
         for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
             show(s_h_beam[i], on);
@@ -3491,6 +3507,7 @@ void pharos_hud_set_nav_cb(pharos_hud_nav_cb_t cb) { (void)cb; }
 void pharos_hud_set_row_cb(pharos_hud_row_cb_t cb) { (void)cb; }
 void pharos_hud_set_home_cb(pharos_hud_home_cb_t cb) { (void)cb; }
 void pharos_hud_toast(const char *msg) { (void)msg; }
+void pharos_hud_tick(void) {}
 void pharos_hud_home(const struct pharos_hud_home *h) { (void)h; }
 int pharos_hud_home_hit(int16_t x, int16_t y) { (void)x; (void)y; return -1; }
 void pharos_hud_browse(const char *name, const char *summary, const char *team,
