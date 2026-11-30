@@ -162,7 +162,7 @@ static bool k_system_display(struct pharos_lens_display *o)
     }
 
     snprintf(o->advice, sizeof(o->advice), "%s",
-             s.fence_ok ? "Tap centre to change the alarm."
+             s.fence_ok ? "Press ALARM SOUND to change the alarm."
                         : "Fence not clean - do not deploy.");
 
     /* The four things that are either true or not. Pips, not prose. */
@@ -213,6 +213,11 @@ static bool k_system_display(struct pharos_lens_display *o)
  * zones and no keyboard, and because "make it stop" is overwhelmingly the
  * setting somebody needs in a hurry. Everything else is on the console, where
  * there is room to be precise. */
+static const char *system_action(void)
+{
+    return pharos_audio_present() ? "ALARM SOUND" : NULL;
+}
+
 static void system_select(void)
 {
     if (!pharos_audio_present()) {
@@ -800,6 +805,7 @@ static const pharos_lens_t k_system = {
     .on_tick = system_tick,
     .display = k_system_display,
     .on_select = system_select,
+    .action = system_action,
     .row = k_system_row,
     .row_head_left = "SETTING",
     .row_head_right = "STATE",
