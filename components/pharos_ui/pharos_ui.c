@@ -1519,7 +1519,9 @@ static void go_stop(int to, int dir)
     }
 }
 
-/* Sightings, newest first: WHAT I FOUND's order. Returns how many. */
+/* WHAT I FOUND's order: the most serious kind first, then the newest. Newest
+ * alone put a hacking tool seen a few seconds later above an attack - the
+ * one row on the page somebody has to act on. Returns how many. */
 static unsigned story_order(uint8_t *idx, unsigned cap)
 {
     unsigned n = 0;
@@ -1532,7 +1534,9 @@ static unsigned story_order(uint8_t *idx, unsigned cap)
     for (unsigned i = 1; i < n; i++) {
         const uint8_t v = idx[i];
         unsigned j = i;
-        while (j && s_sight.it[idx[j - 1]].last_us < s_sight.it[v].last_us) {
+        while (j && (ph_cat_level(s_sight.it[idx[j - 1]].cat) < ph_cat_level(s_sight.it[v].cat) ||
+                     (ph_cat_level(s_sight.it[idx[j - 1]].cat) == ph_cat_level(s_sight.it[v].cat) &&
+                      s_sight.it[idx[j - 1]].last_us < s_sight.it[v].last_us))) {
             idx[j] = idx[j - 1];
             j--;
         }
@@ -2819,7 +2823,9 @@ static void paint_story(void)
     if (s_story_page >= pages) {
         s_story_page = pages - 1u;
     }
-    struct pharos_lens_row rows[PHAROS_HUD_ROWS];
+    static const uint32_t k_rgb[4] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
+    struct pharos_hud_story_row rows[PHAROS_HUD_ROWS];
+    static char ages[PHAROS_HUD_ROWS][16];
     unsigned k = 0;
     for (; k < PHAROS_HUD_ROWS; k++) {
         const unsigned at = s_story_page * PHAROS_HUD_ROWS + k;
@@ -2827,17 +2833,31 @@ static void paint_story(void)
             break;
         }
         const psg_item_t *it = &s_sight.it[idx[at]];
-        memset(&rows[k], 0, sizeof(rows[k]));
-        snprintf(rows[k].left, sizeof(rows[k].left), "%s", it->name);
-        age_str(now, it->last_us, rows[k].right, sizeof(rows[k].right));
-        const uint8_t lv = ph_cat_level(it->cat);
-        rows[k].tone = (lv >= 3u) ? PHAROS_TONE_BAD
-                     : (lv >= 1u) ? PHAROS_TONE_WARN : PHAROS_TONE_NEUTRAL;
-        rows[k].tappable = true;
+        age_str(now, it->last_us, ages[k], sizeof(ages[k]));
+        rows[k].kicker = ph_cat_kicker(it->cat);
+        rows[k].name = it->name;
+        rows[k].age = ages[k];
+        rows[k].rgb = k_rgb[ph_cat_level(it->cat) & 3u];
     }
-    pharos_hud_detail("WHAT I FOUND", n ? "WHAT" : "nothing yet",
-                      n ? "LAST SEEN" : "", rows, k, s_story_page, pages, -1,
-                      true);
+    /* The summary: how many, and how fresh the newest is. */
+    static char sum[48];
+    if (n) {
+        /* Sized for the top of the circle, which holds about 25 characters
+         * here: "2 things so far - newest 17s ago" was cut on the glass. */
+        uint64_t last = 0;
+        for (unsigned i = 0; i < n; i++) {
+            if (s_sight.it[idx[i]].last_us > last) last = s_sight.it[idx[i]].last_us;
+        }
+        char newest[16];
+        age_str(now, last, newest, sizeof(newest));
+        snprintf(sum, sizeof(sum), "%u found - newest %s", n, newest);
+    } else {
+        sum[0] = '\0';
+    }
+    pharos_hud_story(sum, rows, k, s_story_page, pages,
+                     (uint8_t)ph_mood_frame(PH_MOOD_CALM,
+                                            (uint32_t)(now / 1000ull)) ==
+                             PH_MOOD_BLINK ? PH_MOOD_READ_B : PH_MOOD_READ_A);
     pharos_hud_pager(-1);
     pharos_bsp_display_unlock();
 }
@@ -2890,6 +2910,26 @@ static void paint_card(void)
     pharos_hud_card(&c);
     pharos_hud_pager(-1);
     pharos_bsp_display_unlock();
+}
+
+/* "ABOUT", NOT A CAPTION. The line sits under the big number, and Vigil's
+ * purpose there read "24 / trackers following you" - as if twenty-four
+ * trackers were following you, when 24 is a score. The word says the line
+ * names the topic, not the figure. A place on the row says its own question,
+ * which cannot be misread that way. */
+static const char *about_line(const pharos_lens_t *active)
+{
+    static char about[48];
+    if (!active) {
+        return "";
+    }
+    if (s_stop > 0 && (unsigned)s_stop < UI_MODE_TOOLS) {
+        snprintf(about, sizeof(about), "%s", k_modes[s_stop].says);
+    } else {
+        snprintf(about, sizeof(about), "about %s",
+                 active->purpose ? active->purpose : active->name);
+    }
+    return about;
 }
 
 /* ON THE ROW, A PLACE IS CALLED BY ITS PLACE NAME.
@@ -3004,6 +3044,9 @@ static void paint(const pharos_lens_t *active)
          * face drew a chip where its own mark belonged - and nothing could
          * catch it but a photograph, because an unknown prefix is SYSTEM by
          * design rather than by failure. */
+        /* No lens, no topic: an empty line rather than whatever the last
+         * face said it was about (it read "about walk to a transmitter"). */
+        pharos_hud_live_purpose("");
         pharos_hud_live("sys.pharos", &idle, s_fence_ok ? 0x7FA6B5 : 0xE8503F);
         pharos_bsp_display_unlock();
         return;
@@ -3030,8 +3073,7 @@ static void paint(const pharos_lens_t *active)
 
     if (active->display && active->display(&d)) {
         alarm_pump(active, &d);
-        pharos_hud_live_purpose((s_stop > 0 && (unsigned)s_stop < UI_MODE_TOOLS)
-                                    ? k_modes[s_stop].says : active->purpose);
+        pharos_hud_live_purpose(about_line(active));
         pharos_hud_live(place_id(active), &d, 0);
     } else {
         /* No verdict yet. Say so plainly and show what IS true - how much has
@@ -3044,6 +3086,7 @@ static void paint(const pharos_lens_t *active)
                  (unsigned)(st.frames_seen > 99999 ? 99999 : st.frames_seen));
         snprintf(d.band, sizeof(d.band), "frames heard");
         snprintf(d.advice, sizeof(d.advice), "listening - no verdict yet");
+        pharos_hud_live_purpose(about_line(active));
         pharos_hud_live(active->id, &d, 0x7FA6B5);
     }
 
