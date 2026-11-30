@@ -28,8 +28,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "pharos_catalogue.h"
 #include "pharos_dial.h"
 #include "pharos_halo.h"
+#include "pharos_hud.h"
 #include "pharos_lens.h"
 #include "pharos_round.h"
 #include "pharos_style.h"
@@ -916,6 +918,206 @@ static void test_no_two_bands_are_the_same_row(void)
     }
 }
 
+
+/* ---- the keeper -------------------------------------------------------- */
+
+static void test_the_keeper_never_contradicts_the_verdict(void)
+{
+    /* Every combination of the facts the face is derived from. */
+    for (int w = 0; w <= 1; w++) {
+        for (int f = 0; f <= 1; f++) {
+            for (unsigned v = 0; v <= 3u; v++) {
+                for (unsigned up = 0; up < 2u; up++) {
+                    const uint32_t t = up ? 60000u : 1000u;
+                    const ph_mood_t m = ph_mood_of(w, f, (uint8_t)v, t);
+                    CHECK(m < PH_MOOD_N, "mood out of range");
+                    if (!w) {
+                        /* NOT WATCHING beats everything, like the headline. */
+                        CHECK(m == PH_MOOD_SLEEPY,
+                              "not watching drew %s", ph_mood_name(m));
+                        continue;
+                    }
+                    CHECK(m != PH_MOOD_SLEEPY, "a listening keeper asleep");
+                    /* NEVER CALMER THAN THE WORD. */
+                    CHECK(ph_mood_level(m) >= v,
+                          "verdict %u drew %s (level %u)", v, ph_mood_name(m),
+                          ph_mood_level(m));
+                    /* ...and more worried only over the fence. */
+                    if (f) {
+                        CHECK(ph_mood_level(m) == v,
+                              "verdict %u drew %s with the fence fine", v,
+                              ph_mood_name(m));
+                    }
+                    /* The hello is for a quiet room and only at boot. */
+                    if (m == PH_MOOD_HAPPY) {
+                        CHECK(v == 0 && f && !up, "hello at verdict %u", v);
+                    }
+                    if (v == 3u) {
+                        CHECK(m == PH_MOOD_ALARM, "alarm drew %s",
+                              ph_mood_name(m));
+                    }
+                }
+            }
+        }
+    }
+    CHECK(ph_mood_of(true, true, 0, PH_MOOD_HELLO_MS) == PH_MOOD_CALM,
+          "the hello outstayed its welcome");
+    CHECK(ph_mood_of(true, false, 0, 0) == PH_MOOD_WARY,
+          "an unverified fence smiled");
+}
+
+static void test_the_keeper_blinks_only_when_calm(void)
+{
+    /* THE RULE: ANIMATION NEVER CHANGES WHAT THE FACE SAYS. Every frame any
+     * base mood animates into carries that mood's level, at every moment of
+     * a two-minute-plus cycle. */
+    const ph_mood_t base[] = { PH_MOOD_CALM, PH_MOOD_HAPPY, PH_MOOD_CURIOUS,
+                               PH_MOOD_WARY, PH_MOOD_ALARM, PH_MOOD_SLEEPY,
+                               PH_MOOD_CHEER_A };
+    bool seen[PH_MOOD_N];
+    memset(seen, 0, sizeof seen);
+    unsigned shut = 0, longest = 0, run = 0, flared = 0;
+    for (uint32_t t = 0; t < 130000u; t += 10u) {
+        for (unsigned b = 0; b < sizeof base / sizeof base[0]; b++) {
+            const ph_mood_t f = ph_mood_frame(base[b], t);
+            CHECK(f < PH_MOOD_N, "frame out of range");
+            CHECK(ph_mood_level(f) == ph_mood_level(base[b]),
+                  "%s became %s at t=%u", ph_mood_name(base[b]),
+                  ph_mood_name(f), (unsigned)t);
+            seen[f] = true;
+        }
+        if (t < 60000u) {
+            const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
+            if (f == PH_MOOD_BLINK) {
+                shut++;
+                run++;
+                if (run > longest) longest = run;
+            } else {
+                run = 0;
+            }
+            if (ph_mood_frame(PH_MOOD_ALARM, t) == PH_MOOD_ALARM_FLASH) flared++;
+        }
+    }
+    /* EVERY FRAME THE FIRMWARE CARRIES IS REACHABLE. A frame that nothing
+     * ever shows is flash paid for nothing - or a scene somebody forgot to
+     * wire. */
+    for (unsigned m = 0; m < PH_MOOD_N; m++) {
+        CHECK(seen[m], "%s is never shown", ph_mood_name((ph_mood_t)m));
+        CHECK(strcmp(ph_mood_name((ph_mood_t)m), "?") != 0, "mood %u unnamed", m);
+    }
+    /* Calm still mostly looks calm, and blinks like a person. */
+    CHECK(shut * 100u >= 6000u * 1u && shut * 100u <= 6000u * 6u,
+          "shut %u of 6000 samples", shut);
+    CHECK(longest * 10u <= 150u, "a blink of %u ms", longest * 10u);
+    /* Flaring a third of the time or so: urgent, not a strobe. */
+    CHECK(flared * 100u >= 6000u * 25u && flared * 100u <= 6000u * 45u,
+          "flared %u of 6000", flared);
+    CHECK(strcmp(ph_mood_name((ph_mood_t)99), "?") == 0, "bad name");
+}
+
+static float box_corner(int dx, int dy, int w, int h)
+{
+    const float x = (float)(abs(dx) + w / 2);
+    const float y = (float)((dy < 0 ? -dy : dy) + h / 2);
+    return sqrtf(x * x + y * y);
+}
+
+static void test_the_keeper_fits_the_room(void)
+{
+    const int16_t bot = (int16_t)(PH_KEEPER_Y + PH_KEEPER_H / 2 + PH_KEEPER_FLOAT);
+
+    /* CORNERS, NOT THE CENTRE, AND AT THE TOP OF ITS FLOAT. The sprite must
+     * stay inside the ring of watch dots for every count the ring can carry,
+     * at the size of an ACTIVE dot (22 px), with two pixels of air; the beam
+     * lives outside the dots, so clearing them clears it too. */
+    const float corner = box_corner(0, PH_KEEPER_Y - PH_KEEPER_FLOAT,
+                                    PH_KEEPER_W, PH_KEEPER_H);
+    for (unsigned n = 1; n <= PHAROS_HUD_HOME_MAX; n++) {
+        pd_ring_t ring;
+        pd_ring_layout(n, 74, (int16_t)PS_TYPE_PX[PS_TYPE_LABEL], 12, &ring);
+        CHECK(corner + 11.0f + 2.0f <= (float)ring.r_dot,
+              "n=%u: keeper corner at r=%.1f reaches the dots at %d", n,
+              (double)corner, ring.r_dot);
+    }
+
+    /* Then the column under it: word, two said lines, counts - in order,
+     * none overlapping, and every said line inside the beam at full width. */
+    const struct { const char *name; int dy, h; } col[] = {
+        { "keeper", PH_KEEPER_Y, PH_KEEPER_H + 2 * PH_KEEPER_FLOAT },
+        { "word",   PH_HOME_WORD_Y,  PS_TYPE_PX[PS_TYPE_HERO] },
+        { "say1",   PH_HOME_SAY1_Y,  PS_TYPE_PX[PS_TYPE_LABEL] },
+        { "say2",   PH_HOME_SAY2_Y,  PS_TYPE_PX[PS_TYPE_LABEL] },
+        { "counts", PH_HOME_COUNT_Y, PS_TYPE_PX[PS_TYPE_MICRO] },
+    };
+    (void)bot;
+    for (unsigned i = 1; i < sizeof(col) / sizeof(col[0]); i++) {
+        const int above = col[i - 1].dy + col[i - 1].h / 2;
+        const int top = col[i].dy - col[i].h / 2;
+        CHECK(above + 2 <= top, "%s (to %d) meets %s (from %d)",
+              col[i - 1].name, above, col[i].name, top);
+        /* The beam is a rim band from r=172, but only where the dots are:
+         * it never points further round than the last dot plus half its
+         * widest span (26 degrees). A corner clears it by being inside 172
+         * or by being below that bearing. */
+        const float last = fabsf(ph_beam_deg(PHAROS_HUD_HOME_MAX - 1u,
+                                             PHAROS_HUD_HOME_MAX - 1u,
+                                             PHAROS_HUD_HOME_MAX, 0));
+        const float reach = (last > 180.0f ? 360.0f - last : last) + 26.0f + 2.0f;
+        const float x = (float)(PH_HOME_SAY_W / 2);
+        const float y = (float)(col[i].dy + col[i].h / 2);
+        const float r = sqrtf(x * x + y * y);
+        const float bearing = 180.0f - atan2f(x, y) * 180.0f / (float)M_PI;
+        CHECK(r + 2.0f <= 172.0f || bearing > reach,
+              "%s at full width reaches the beam (r=%.0f, %.0f deg, beam to %.0f)",
+              col[i].name, (double)r, (double)bearing, (double)reach);
+    }
+    /* ...and the counts clear the clock in the notch at dy 200. */
+    CHECK(PH_HOME_COUNT_Y + PS_TYPE_PX[PS_TYPE_MICRO] / 2 + 4 <=
+              200 - PS_TYPE_PX[PS_TYPE_LABEL] / 2, "counts meet the clock");
+
+    /* The splash keeper inside the glass, the card keeper too. */
+    CHECK(box_corner(0, PH_SPLASH_KEEPER_Y, PH_KEEPER_BIG_W,
+                     PH_KEEPER_BIG_H + 2 * PH_KEEPER_FLOAT) <= (float)PR_SAFE_R,
+          "the splash keeper leaves the glass");
+    CHECK(PH_SPLASH_KEEPER_Y + PH_KEEPER_BIG_H / 2 + PH_KEEPER_FLOAT + 2 <=
+              82 - PS_TYPE_PX[PS_TYPE_METRIC] / 2, "splash keeper meets PHAROS");
+    CHECK(box_corner(0, PH_CARD_KEEPER_Y, PH_KEEPER_W,
+                     PH_KEEPER_H + 2 * PH_KEEPER_FLOAT) <= (float)PR_SAFE_R,
+          "the card keeper leaves the glass");
+    CHECK(PH_CARD_KEEPER_Y + PH_KEEPER_H / 2 + PH_KEEPER_FLOAT + 2 <=
+              PH_CARD_KICKER_Y - PS_TYPE_PX[PS_TYPE_LABEL] / 2,
+          "card keeper meets the kicker");
+}
+
+static void test_the_keeper_says_something_useful(void)
+{
+    /* Every "what to do" fits one said line at LABEL; every explanation
+     * wraps into the card's four lines of 26. Checked for every category
+     * and for an unknown one. */
+    for (int c = -1; c <= (int)PCAT_N; c++) {
+        const char *todo = ph_todo_for(c);
+        CHECK(todo && todo[0], "cat %d: no todo", c);
+        CHECK(ps_text_w(PS_TYPE_LABEL, (unsigned)strlen(todo)) <= PH_HOME_SAY_W,
+              "cat %d: \"%s\" is too wide to say", c, todo);
+        char lines[4][32];
+        const char *ex = ph_explain_for(c);
+        const unsigned n = ps_wrap(ex, 26, &lines[0][0], 4, sizeof lines[0]);
+        size_t used = 0;
+        for (unsigned i = 0; i < n; i++) used += strlen(lines[i]) + 1u;
+        CHECK(n >= 1 && used >= strlen(ex), "cat %d: explanation cut: %s", c, ex);
+        CHECK(ph_cat_level(c) >= 1u && ph_cat_level(c) <= 3u, "cat %d level", c);
+        CHECK(ph_cat_kicker(c)[0], "cat %d kicker", c);
+    }
+    /* An attack is the loudest thing there is; a tracker next. */
+    CHECK(ph_cat_level(PCAT_ATTACK) == 3u, "attack level");
+    CHECK(ph_cat_level(PCAT_TRACKER) == 2u, "tracker level");
+    char b[24];
+    ph_cat_count(PCAT_ATTACK, 1, b, sizeof b);
+    CHECK(strcmp(b, "1 attack") == 0, "%s", b);
+    ph_cat_count(PCAT_CAMERA, 3, b, sizeof b);
+    CHECK(strcmp(b, "3 cameras") == 0, "%s", b);
+}
+
 void test_halo(void)
 {
     test_accents_are_not_verdicts();
@@ -934,4 +1136,8 @@ void test_halo(void)
     test_a_long_line_steps_down_before_it_is_cut();
     test_the_notch_is_worth_fourteen_characters();
     test_no_two_bands_are_the_same_row();
+    test_the_keeper_never_contradicts_the_verdict();
+    test_the_keeper_blinks_only_when_calm();
+    test_the_keeper_fits_the_room();
+    test_the_keeper_says_something_useful();
 }

@@ -10,7 +10,10 @@
  */
 #include "pharos_halo.h"
 
+#include <stdio.h>
+
 #include "pharos_conf.h"
+#include "pharos_catalogue.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -841,4 +844,228 @@ bool ph_box_clears_gauge(int16_t dx, int16_t dy, int16_t w, int16_t h)
         }
     }
     return true;
+}
+
+/* ---- the keeper ------------------------------------------------------- */
+
+uint8_t ph_mood_level(ph_mood_t m)
+{
+    switch (m) {
+    case PH_MOOD_CALM:
+    case PH_MOOD_BLINK:
+    case PH_MOOD_HAPPY:   return 0u;
+    case PH_MOOD_CURIOUS: return 1u;
+    case PH_MOOD_WARY:    return 2u;
+    case PH_MOOD_ALARM:   return 3u;
+    case PH_MOOD_SLEEPY:  return 2u;
+    case PH_MOOD_LOOK_L:
+    case PH_MOOD_LOOK_R:  return 0u;
+    case PH_MOOD_ALARM_FLASH: return 3u;
+    case PH_MOOD_LISTEN_A:
+    case PH_MOOD_LISTEN_B:
+    case PH_MOOD_BEAM_L:
+    case PH_MOOD_BEAM_R:
+    case PH_MOOD_SPARKLE:
+    case PH_MOOD_TEA_A:
+    case PH_MOOD_TEA_B:
+    case PH_MOOD_READ_A:
+    case PH_MOOD_READ_B:
+    case PH_MOOD_RADAR_A:
+    case PH_MOOD_RADAR_B:
+    case PH_MOOD_CHEER_A:
+    case PH_MOOD_CHEER_B: return 0u;
+    case PH_MOOD_CURIOUS_B: return 1u;
+    case PH_MOOD_WARY_B:
+    case PH_MOOD_SLEEPY_Z1:
+    case PH_MOOD_SLEEPY_Z2: return 2u;
+    default:              return 0u;
+    }
+}
+
+ph_mood_t ph_mood_of(bool watching, bool fence_ok, uint8_t verdict,
+                     uint32_t up_ms)
+{
+    /* Nobody listening beats everything, exactly as NOT WATCHING beats every
+     * headline: a calm face on a device that has stopped listening is the
+     * most dangerous thing this screen could draw. */
+    if (!watching) {
+        return PH_MOOD_SLEEPY;
+    }
+    /* An alarm outranks the fence: the fence is a doubt about this device,
+     * an attack is a fact about the air. */
+    if (verdict >= 3u) {
+        return PH_MOOD_ALARM;
+    }
+    if (!fence_ok || verdict == 2u) {
+        return PH_MOOD_WARY;
+    }
+    if (verdict == 1u) {
+        return PH_MOOD_CURIOUS;
+    }
+    /* The hello only ever happens in a quiet room. */
+    return (up_ms < PH_MOOD_HELLO_MS) ? PH_MOOD_HAPPY : PH_MOOD_CALM;
+}
+
+ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
+{
+    switch (m) {
+    case PH_MOOD_ALARM:
+        /* Flare for 180 ms of every 500: urgent, not strobing. */
+        return ((t_ms % 500u) < 180u) ? PH_MOOD_ALARM_FLASH : PH_MOOD_ALARM;
+    case PH_MOOD_HAPPY:
+        return ((t_ms % 900u) < 450u) ? PH_MOOD_SPARKLE : PH_MOOD_HAPPY;
+    case PH_MOOD_CHEER_A:
+        return ((t_ms % 800u) < 400u) ? PH_MOOD_CHEER_A : PH_MOOD_CHEER_B;
+    case PH_MOOD_CURIOUS:
+        return ((t_ms % 2400u) < 1200u) ? PH_MOOD_CURIOUS_B : PH_MOOD_CURIOUS;
+    case PH_MOOD_WARY:
+        /* Eyes darting: a glance away, then back to you. */
+        return ((t_ms % 1800u) < 500u) ? PH_MOOD_WARY_B : PH_MOOD_WARY;
+    case PH_MOOD_SLEEPY: {
+        const uint32_t ph = t_ms % 2400u;
+        return (ph < 800u) ? PH_MOOD_SLEEPY
+             : (ph < 1600u) ? PH_MOOD_SLEEPY_Z1 : PH_MOOD_SLEEPY_Z2;
+    }
+    case PH_MOOD_CALM:
+        break;
+    default:
+        return m;
+    }
+    /* IDLE SCENES, in a 126 s cycle of thirty 4.2 s periods: about every
+     * twenty seconds the keeper does one small thing on its own - listens
+     * on headphones, sips tea, sweeps its beam, reads, sends a radar pulse
+     * - and otherwise sits with the ordinary calm face, blinking and
+     * glancing round. Only ever while calm: a keeper reading a book while
+     * something is wrong would be the face disagreeing with the word. */
+    {
+        const uint32_t cyc = (t_ms / 4200u) % 30u;
+        if (cyc == 3u || cyc == 4u) {
+            return ((t_ms % 1400u) < 900u) ? PH_MOOD_LISTEN_A : PH_MOOD_LISTEN_B;
+        }
+        if (cyc == 9u || cyc == 10u) {
+            return ((t_ms % 2400u) < 1000u) ? PH_MOOD_TEA_A : PH_MOOD_TEA_B;
+        }
+        if (cyc == 15u || cyc == 16u) {
+            return ((t_ms % 1800u) < 900u) ? PH_MOOD_BEAM_L : PH_MOOD_BEAM_R;
+        }
+        if (cyc == 21u || cyc == 22u) {
+            return ((t_ms % 2600u) < 2100u) ? PH_MOOD_READ_A : PH_MOOD_READ_B;
+        }
+        if (cyc == 27u || cyc == 28u) {
+            return ((t_ms % 1200u) < 600u) ? PH_MOOD_RADAR_A : PH_MOOD_RADAR_B;
+        }
+    }
+    /* 4.2 s apart, 140 ms shut - a human blink is 100 to 150 ms and anything
+     * longer reads as dozing. Every third blink is a double. */
+    const uint32_t period = 4200u, shut = 140u;
+    const uint32_t k = t_ms / period, ph = t_ms % period;
+    if (ph < shut) {
+        return PH_MOOD_BLINK;
+    }
+    if ((k % 3u) == 2u && ph >= 300u && ph < 300u + shut) {
+        return PH_MOOD_BLINK;
+    }
+    /* Every fourth period, look round the room: left, back, right, back.
+     * Kept clear of the blinks so the eyes never close mid-glance. */
+    if ((k % 4u) == 1u) {
+        if (ph >= 1200u && ph < 1900u) return PH_MOOD_LOOK_L;
+        if (ph >= 2300u && ph < 3000u) return PH_MOOD_LOOK_R;
+    }
+    return PH_MOOD_CALM;
+}
+
+const char *ph_todo_for(int cat)
+{
+    switch (cat) {
+    case PCAT_ATTACK:  return "stay off Wi-Fi here";
+    case PCAT_TRACKER: return "check bags and coat";
+    case PCAT_CAMERA:  return "you may be recorded";
+    case PCAT_DRONE:   return "a drone is overhead";
+    case PCAT_TOOL:    return "someone has hack gear";
+    case PCAT_LEAK:    return "a phone is oversharing";
+    default:           return "worth a closer look";
+    }
+}
+
+const char *ph_explain_for(int cat)
+{
+    /* Each fits four lines of 26 characters - the card's text block. */
+    switch (cat) {
+    case PCAT_ATTACK:
+        return "Someone is attacking Wi-Fi here. Use mobile data, and type "
+               "no passwords into pop-ups.";
+    case PCAT_TRACKER:
+        return "A tracker tag has stayed with you. Check bags, pockets, coat "
+               "and car.";
+    case PCAT_CAMERA:
+        return "A surveillance camera or sensor is fixed to this place. "
+               "Assume you are recorded.";
+    case PCAT_DRONE:
+        return "A drone is broadcasting Remote ID nearby. It may be "
+               "filming; its pilot is close.";
+    case PCAT_TOOL:
+        return "Someone nearby carries hacking gear. Lock your phone, and "
+               "turn Bluetooth off if unsure.";
+    case PCAT_LEAK:
+        return "A phone is naming networks it remembers. That can reveal "
+               "where its owner lives.";
+    default:
+        return "Pharos noticed something here. The detector's own page has "
+               "the evidence.";
+    }
+}
+
+uint8_t ph_cat_level(int cat)
+{
+    switch (cat) {
+    case PCAT_ATTACK:  return 3u;
+    case PCAT_TRACKER: return 2u;
+    default:           return 1u;
+    }
+}
+
+const char *ph_cat_kicker(int cat)
+{
+    switch (cat) {
+    case PCAT_ATTACK:  return "ATTACK";
+    case PCAT_TRACKER: return "TRACKER";
+    case PCAT_CAMERA:  return "CAMERA";
+    case PCAT_DRONE:   return "DRONE";
+    case PCAT_TOOL:    return "HACKING TOOL";
+    case PCAT_LEAK:    return "LEAKY PHONE";
+    default:           return "FINDING";
+    }
+}
+
+void ph_cat_count(int cat, unsigned n, char *buf, unsigned cap)
+{
+    static const char *const k_one[PCAT_N] = {
+        [PCAT_CAMERA] = "camera", [PCAT_TRACKER] = "tracker",
+        [PCAT_DRONE] = "drone",   [PCAT_ATTACK] = "attack",
+        [PCAT_TOOL] = "tool",     [PCAT_LEAK] = "leak",
+    };
+    const char *w = ((unsigned)cat < PCAT_N && k_one[cat]) ? k_one[cat] : "thing";
+    if (!buf || !cap) return;
+    snprintf(buf, cap, "%u %s%s", n, w, (n == 1u) ? "" : "s");
+}
+
+const char *ph_mood_name(ph_mood_t m)
+{
+    static const char *const k_name[PH_MOOD_N] = {
+        [PH_MOOD_CALM] = "calm",       [PH_MOOD_BLINK] = "blink",
+        [PH_MOOD_HAPPY] = "happy",     [PH_MOOD_CURIOUS] = "curious",
+        [PH_MOOD_WARY] = "wary",       [PH_MOOD_ALARM] = "alarm",
+        [PH_MOOD_SLEEPY] = "sleepy",   [PH_MOOD_LOOK_L] = "look_l",
+        [PH_MOOD_LOOK_R] = "look_r",   [PH_MOOD_ALARM_FLASH] = "alarm_flash",
+        [PH_MOOD_LISTEN_A] = "listen_a", [PH_MOOD_LISTEN_B] = "listen_b",
+        [PH_MOOD_BEAM_L] = "beam_l",   [PH_MOOD_BEAM_R] = "beam_r",
+        [PH_MOOD_SPARKLE] = "sparkle",
+        [PH_MOOD_TEA_A] = "tea_a",     [PH_MOOD_TEA_B] = "tea_b",
+        [PH_MOOD_READ_A] = "read_a",   [PH_MOOD_READ_B] = "read_b",
+        [PH_MOOD_RADAR_A] = "radar_a", [PH_MOOD_RADAR_B] = "radar_b",
+        [PH_MOOD_CHEER_A] = "cheer_a", [PH_MOOD_CHEER_B] = "cheer_b",
+        [PH_MOOD_SLEEPY_Z1] = "sleepy_z1", [PH_MOOD_SLEEPY_Z2] = "sleepy_z2",
+        [PH_MOOD_WARY_B] = "wary_b",   [PH_MOOD_CURIOUS_B] = "curious_b",
+    };
+    return ((unsigned)m < PH_MOOD_N) ? k_name[m] : "?";
 }

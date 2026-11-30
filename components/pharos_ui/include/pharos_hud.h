@@ -85,6 +85,8 @@ typedef enum {
     PHAROS_NAV_SELECT,
     PHAROS_NAV_HOME,
     PHAROS_NAV_DETAIL, /* the bottom strip: "show me what you actually found" */
+    PHAROS_NAV_SWIPE_PREV, /* a swipe to the right: the place before this  */
+    PHAROS_NAV_SWIPE_NEXT, /* a swipe to the left: the place after this    */
 } pharos_nav_t;
 
 /* The callback is invoked from LVGL's task, so implementations MUST only
@@ -167,6 +169,11 @@ struct pharos_hud_home {
     int16_t label_w;
     int active;          /* which watch holds the radio, or -1     */
     const char *headline;/* "all quiet", "ALERT", ...              */
+    /* The keeper's face, from ph_mood_of()/ph_mood_frame(). Never chosen
+     * here: see pharos_halo.h for why the face is derived, not picked. */
+    uint8_t mood;        /* ph_mood_t                               */
+    /* "1 attack . 1 tool" - only what was actually found. Empty hides it. */
+    const char *counts;
     const char *sub;     /* "6 watches armed"                      */
 
     /* ---- THE TALLY: WHAT IS ACTUALLY AROUND YOU, WITHOUT ASKING ----
@@ -303,11 +310,43 @@ struct pharos_hud_guide {
     const char *line2; /* wrapping block - see lesson 3 in the .c    */
     const char *hint;  /* what to do to move on                      */
     pharos_guide_anim_t anim;
+    uint8_t mood;     /* ph_mood_t of the narrating keeper, on the steps
+                       * with no demonstration (anim NONE)          */
 };
 
 /* Draw one step. Safe to call every repaint: the animations are owned by LVGL
  * and are only restarted when the step actually changes. */
 void pharos_hud_guide(const struct pharos_hud_guide *g);
+
+/* ---- the card: one finding, explained --------------------------------
+ *
+ * The page an alert opens on, and the page a row of WHAT I FOUND opens. The
+ * keeper wears `mood`; the kicker says what KIND of thing ("NEW ATTACK"),
+ * the title names it, `when` says how long ago and how sure, `explain` is
+ * the two or three sentences of what to do, wrapped to the circle here. */
+struct pharos_hud_card {
+    const char *kicker;
+    uint32_t rgb;        /* the state colour: kicker, aura          */
+    const char *title;
+    const char *when;
+    const char *explain;
+    const char *hint;    /* what a press does from here             */
+    uint8_t mood;        /* ph_mood_t                               */
+};
+void pharos_hud_card(const struct pharos_hud_card *c);
+
+/* Where you are among the swipeable places, 0..4, or -1 for "not among
+ * them" (detail pages, the guide). The receive-only tell moves to the dot. */
+void pharos_hud_pager(int at);
+
+/* The drawer card's picture: the detector's family (ph_domain_t). Set before
+ * pharos_hud_browse(). */
+void pharos_hud_browse_family(int dom);
+
+/* The plain-words purpose of the face about to be drawn ("is anyone
+ * attacking"), shown small under the reading. Set before pharos_hud_live();
+ * the string must outlive the paint (a lens's own const string). */
+void pharos_hud_live_purpose(const char *purpose);
 
 /* Charge, drawn on the rim above every page. `present` false hides it, which
  * is the honest answer on a board running from USB with no pack fitted. */
