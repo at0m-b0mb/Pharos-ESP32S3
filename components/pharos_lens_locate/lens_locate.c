@@ -114,7 +114,7 @@ static void cand_note(const pharos_ev_dot11_t *f, uint64_t t_us)
     }
     /* Smoothed toward the latest, so one lucky frame does not rank first. */
     slot->rssi = (int8_t)(((int)slot->rssi * 3 + (int)f->rssi) / 4);
-    slot->channel = f->channel;
+    slot->channel = f->ap_channel ? f->ap_channel : f->channel; /* the AP's own */
     slot->last_us = t_us;
     if (f->ssid_len && f->ssid_len <= 32) {
         memcpy(slot->ssid, f->ssid, f->ssid_len);

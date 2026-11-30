@@ -524,10 +524,16 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
             }
             /* WPS advertises itself in a vendor element; its presence is a
              * posture fact Census grades, so note it while we are here. */
-            uint8_t wps_len = 0;
-            const uint8_t *wps = pharos_dot11_find_ie_from(body, blen, 12u, 221, &wps_len);
-            if (wps && wps_len >= 4 && wps[0] == 0x00 && wps[1] == 0x50 &&
-                wps[2] == 0xF2 && wps[3] == 0x04) {
+            {
+                uint8_t ds_len = 0;
+                const uint8_t *ds = pharos_dot11_find_ie_from(body, blen, 12u,
+                                                              PHAROS_IE_DS_PARAM, &ds_len);
+                if (ds && ds_len == 1u && ds[0] >= 1u && ds[0] <= 14u) {
+                    ev.u.dot11.ap_channel = ds[0];
+                }
+            }
+            static const uint8_t k_msft[3] = { 0x00, 0x50, 0xF2 };
+            if (pharos_dot11_has_vendor_ie(body, blen, 12u, k_msft, 0x04)) {
                 ev.u.dot11.rsn_flags |= PHAROS_RSN_F_WPS;
             }
         }

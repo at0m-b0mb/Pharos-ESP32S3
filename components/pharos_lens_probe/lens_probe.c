@@ -206,8 +206,8 @@ static bool k_probe_display(struct pharos_lens_display *o)
     snprintf(o->advice, sizeof(o->advice), "%s",
              leaky ? "Names announced to everyone." : "Nothing named yet.");
     if (worst.networks) {
-        snprintf(o->why, sizeof(o->why), "worst leaks %u network names",
-                 (unsigned)worst.networks);
+        snprintf(o->why, sizeof(o->why), "worst leaks %u network name%s",
+                 (unsigned)worst.networks, pharos_plural((unsigned)worst.networks));
     }
     o->score = worst.exposure;
     o->ceiling = 100;

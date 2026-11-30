@@ -40,6 +40,7 @@ static void record_of(ps_record_t *r, const pc_ap_t *ap)
     r->grade_score = v.score;
     r->mfp = ap->rsn.mfp_capable || ap->rsn.mfp_required;
     r->open = (v.caps_applied & (PC_CAP_OPEN | PC_CAP_WEP)) != 0;
+    r->graded = (v.grade != PC_GRADE_UNGRADED);
     r->in_use = true;
 }
 
@@ -55,6 +56,33 @@ unsigned ps_adopt(ps_baseline_t *b, const pc_ap_t *aps, unsigned n, uint64_t t_u
     b->adopted = b->n > 0;
     b->adopted_us = t_us;
     return b->n;
+}
+
+unsigned ps_learn(ps_baseline_t *b, const pc_ap_t *aps, unsigned n)
+{
+    if (!b || !aps || !b->adopted) {
+        return 0;
+    }
+    unsigned added = 0;
+    for (unsigned i = 0; i < n && b->n < PS_MAX_BASELINE; i++) {
+        bool held = false;
+        for (unsigned k = 0; k < b->n; k++) {
+            if (memcmp(b->aps[k].bssid, aps[i].bssid, 6) == 0) {
+                held = true;
+                /* Remembered before it could be graded: now it can be, so
+                 * this is the first time its posture is known at all. */
+                if (!b->aps[k].graded) {
+                    record_of(&b->aps[k], &aps[i]);
+                }
+                break;
+            }
+        }
+        if (!held) {
+            record_of(&b->aps[b->n++], &aps[i]);
+            added++;
+        }
+    }
+    return added;
 }
 
 uint8_t ps_ceiling(const ps_context_t *ctx)
@@ -211,8 +239,12 @@ void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,
             continue;
         }
 
-        /* Same radio as the baseline. What moved? */
-        if (was->grade_score > v.score || (was->mfp && !now_mfp) ||
+        /* Same radio as the baseline. What moved? Posture only when BOTH
+         * sides were actually graded - see ps_record_t.graded. */
+        const bool comparable = was->graded && v.grade != PC_GRADE_UNGRADED;
+        if (!comparable) {
+            /* fall through to the channel and name checks below */
+        } else if (was->grade_score > v.score || (was->mfp && !now_mfp) ||
             (!was->open && now_open)) {
             /* THE finding that matters. An AP that dropped protection is
              * either a misconfiguration or somebody wearing its address, and
@@ -259,8 +291,11 @@ void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,
             out->n_moved++;
             if (worst < 12) worst = 12;
         }
+        /* A hidden network that later says its name (probe responses carry
+         * it) has not been renamed - it has been heard properly. Both sides
+         * must have named it for a difference to be a rename. */
         if (!ssid_eq(was->ssid, was->ssid_len, ap->ssid, ap->ssid_len) &&
-            (was->ssid_len || ap->ssid_len)) {
+            was->ssid_len && ap->ssid_len) {
             ps_finding_t *f = add_finding(out, PS_CHANGE_RENAMED, ap->bssid,
                                           ap->ssid, ap->ssid_len);
             if (f) {

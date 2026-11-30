@@ -155,7 +155,7 @@ static void sentinel_event(const pharos_event_t *ev)
     }
     ap->beacons++;
     ap->rssi = f->rssi;
-    ap->channel = f->channel;
+    ap->channel = f->ap_channel ? f->ap_channel : f->channel; /* the AP's own */
     ap->privacy = (f->flags & PHAROS_DOT11_F_PROTECTED) != 0;
 
     /* Name and posture, now that the hot path carries them. Before v1.13.0
@@ -182,7 +182,12 @@ static void sentinel_event(const pharos_event_t *ev)
          * to prove, so this is left as CCMP rather than guessed at. */
         ap->ccmp_pairwise = true;
     }
-    ap->wps_present = (f->rsn_flags & PHAROS_RSN_F_WPS) != 0;
+    /* Sticky: some routers put WPS in their probe responses and not their
+     * beacons (or the reverse), and re-reading it per frame swung the grade
+     * seven points back and forth - Sentinel called that a downgrade. */
+    if (f->rsn_flags & PHAROS_RSN_F_WPS) {
+        ap->wps_present = true;
+    }
     if (f->flags & PHAROS_DOT11_F_MFP_SEEN) {
         ap->rsn.mfp_capable = true;
     }
@@ -193,12 +198,37 @@ static void sentinel_event(const pharos_event_t *ev)
     }
 }
 
+/* A BASELINE IS A WHOLE PLACE, AND HOPPING HEARS A PLACE A PIECE AT A TIME.
+ *
+ * REMEMBER HERE used to freeze whatever the first few seconds of hopping had
+ * heard, so every network caught a moment later counted as "new" and the
+ * face went to DRIFT straight after the operator said "this is how it is".
+ * For a minute after the press, networks still arriving are folded into the
+ * baseline instead of being judged against it. */
+#define SENTINEL_LEARN_US (60ull * 1000000ull)
+/* A deadline, not a countdown: the tick only runs when it wins the lock, and
+ * subtracting its 50 ms from a countdown lost most of the minute to frames
+ * that held the lock - it was still learning at ninety seconds. */
+static uint64_t s_learn_until_us;
+
+static bool learning_now(void)
+{
+    return s_learn_until_us && (uint64_t)esp_timer_get_time() < s_learn_until_us;
+}
+
 static void sentinel_tick(uint32_t dt_ms)
 {
     if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
         return;
     }
     s_sweep_ms += dt_ms;
+    if (s_learn_until_us) {
+        (void)ps_learn(&s_baseline, s_aps, s_n_aps);
+        if (!learning_now()) {
+            s_learn_until_us = 0;
+            ESP_LOGI(TAG, "baseline learned: %u networks", (unsigned)s_baseline.n);
+        }
+    }
 
     ps_context_t ctx = {
         .dwell_permil = (uint16_t)pharos_radio_dwell_permil(pharos_radio_channel()),
@@ -211,6 +241,14 @@ static void sentinel_tick(uint32_t dt_ms)
                  ps_band_name(s_verdict.band), s_verdict.score, s_verdict.ceiling,
                  s_verdict.n_new, s_verdict.n_downgrade, s_verdict.n_missing,
                  s_verdict.headline);
+        /* Name the worst finding, so a band change can be traced to the
+         * network and the change that caused it. */
+        for (unsigned i = 0; i < s_verdict.n_findings; i++) {
+            const ps_finding_t *f = &s_verdict.findings[i];
+            ESP_LOGI(TAG, "  %s \"%.20s\" %02x:%02x:%02x score %u->%u sev %u",
+                     ps_change_name(f->change), f->ssid, f->bssid[3], f->bssid[4],
+                     f->bssid[5], f->was, f->now, f->severity);
+        }
         s_last_band = s_verdict.band;
     }
     xSemaphoreGive(s_lock);
@@ -242,6 +280,7 @@ unsigned pharos_lens_sentinel_adopt(void)
     const unsigned n = ps_adopt(&s_baseline, s_aps, s_n_aps,
                                 (uint64_t)esp_timer_get_time());
     s_sweep_ms = 0;
+    s_learn_until_us = (uint64_t)esp_timer_get_time() + SENTINEL_LEARN_US;
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "baseline adopted: %u networks", n);
     return n;
@@ -326,6 +365,24 @@ static bool k_sentinel_stage(uint8_t *stage, uint8_t *score, uint8_t *ceiling)
 static bool k_sentinel_display(struct pharos_lens_display *o)
 {
     ps_verdict_t v = s_verdict;
+    /* NOTHING TO COMPARE IS NOT "UNCHANGED". Both used to read the same. */
+    if (!s_baseline.adopted || learning_now()) {
+        o->big[0] = '\0';
+        snprintf(o->band, sizeof(o->band), "%s",
+                 s_baseline.adopted ? "LEARNING HERE" : "NO BASELINE");
+        snprintf(o->detail, sizeof(o->detail), "%u network%s in view",
+                 (unsigned)s_n_aps, s_n_aps == 1u ? "" : "s");
+        snprintf(o->advice, sizeof(o->advice), "%s",
+                 s_baseline.adopted
+                     ? "Learning this place - give me a minute to hear every network."
+                     : "Press REMEMBER HERE to remember this place as it is now.");
+        o->has_score = false;
+        o->has_alert = true;
+        o->alert = 0;
+        o->has_history = pharos_pulse_fill(&s_pulse, (uint64_t)esp_timer_get_time(),
+                                           o->history);
+        return true;
+    }
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", ps_band_name(v.band));
     snprintf(o->detail, sizeof(o->detail), "new %u  down %u  miss %u",

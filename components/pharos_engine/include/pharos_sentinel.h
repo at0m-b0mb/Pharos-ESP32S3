@@ -85,6 +85,11 @@ typedef struct {
     uint8_t grade_score;   /* pc_grade() score at adoption          */
     bool mfp;              /* had protected management frames       */
     bool open;             /* needed no key                         */
+    /* Whether pc_grade() actually graded it. An AP heard fewer than three
+     * times is declined, and its 0 is "not known", not "the worst" -
+     * comparing it either way invented DOWNGRADE (sev 90, "was protected,
+     * now open") for a hidden network that was simply heard late. */
+    bool graded;
     bool in_use;
 } ps_record_t;
 
@@ -125,6 +130,12 @@ void ps_reset(ps_baseline_t *b);
  * is why it is a command and not something the firmware does on its own.
  * Returns how many records were stored. */
 unsigned ps_adopt(ps_baseline_t *b, const pc_ap_t *aps, unsigned n, uint64_t t_us);
+
+/* Add to an adopted baseline any network it does not hold yet, changing
+ * nothing it already holds. For the minute after an adopt, while a hopping
+ * receiver is still hearing the rest of the place. Returns how many were
+ * added. Never adopts on its own: an unadopted baseline stays unadopted. */
+unsigned ps_learn(ps_baseline_t *b, const pc_ap_t *aps, unsigned n);
 
 /* Diff a fresh sweep against the baseline. */
 void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,

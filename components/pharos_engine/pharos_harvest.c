@@ -477,7 +477,20 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
                             : "A handshake was captured in a way that looks deliberate";
         break;
     case PH_BAND_HANDSHAKES:
-        out->headline = "Handshakes seen - normal traffic, nothing forcing them";
+        /* THE SAME RULE AT THE LOW END. This band is reached by plain
+         * handshake traffic AND by a single lead from another family; on
+         * hardware it said "Handshakes seen" over a row that read zero,
+         * because one radio approaching three networks had scored it. The
+         * headline names what actually scored, and says why it is ordinary. */
+        out->headline = (out->families & PH_FAM_REACH)
+                            ? "One radio tried several networks - often a phone roaming"
+                        : out->pmkid_orphans
+                            ? "One PMKID request - routine when a phone roams"
+                        : out->touch_and_go
+                            ? "A device joined once and left - often a wrong password"
+                        : out->forced_cycles
+                            ? "One drop and rejoin - what a router reboot looks like"
+                            : "Handshakes seen - normal traffic, nothing forcing them";
         break;
     case PH_BAND_QUIET:
     default:

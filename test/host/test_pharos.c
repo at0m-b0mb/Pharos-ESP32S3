@@ -310,6 +310,31 @@ static void test_dot11_header(void)
           "beacons carry no reason code");
 }
 
+/* WPS IS NOT ALWAYS THE FIRST VENDOR ELEMENT. A beacon with WMM ahead of
+ * WPS read as "no WPS", and the same router's probe response, ordered the
+ * other way, read as "WPS" - a posture that blinked frame to frame. */
+static void test_dot11_wps_behind_another_vendor_element(void)
+{
+    banner("dot11: WPS found behind WMM, and not invented");
+    uint8_t b[64];
+    size_t n = 0;
+    memset(b, 0, 12); n = 12;                      /* fixed parameters   */
+    b[n++] = 0; b[n++] = 3; b[n++] = 'a'; b[n++] = 'b'; b[n++] = 'c';
+    b[n++] = 221; b[n++] = 7;                      /* WMM: 00:50:F2 type 2 */
+    b[n++] = 0x00; b[n++] = 0x50; b[n++] = 0xF2; b[n++] = 0x02;
+    b[n++] = 1; b[n++] = 0; b[n++] = 0;
+    const size_t before_wps = n;
+    b[n++] = 221; b[n++] = 4;                      /* WPS: 00:50:F2 type 4 */
+    b[n++] = 0x00; b[n++] = 0x50; b[n++] = 0xF2; b[n++] = 0x04;
+    static const uint8_t msft[3] = { 0x00, 0x50, 0xF2 };
+    CHECK(pharos_dot11_has_vendor_ie(b, n, 12, msft, 0x04), "WPS behind WMM is found");
+    CHECK(pharos_dot11_has_vendor_ie(b, n, 12, msft, 0x02), "WMM is found");
+    CHECK(!pharos_dot11_has_vendor_ie(b, before_wps, 12, msft, 0x04),
+          "and not found when it is not there");
+    CHECK(!pharos_dot11_has_vendor_ie(b, n - 1, 12, msft, 0x04),
+          "a truncated element is not read past the end");
+}
+
 static void test_dot11_ies(void)
 {
     banner("dot11: information elements");
@@ -474,6 +499,7 @@ int main(void)
     test_round();
     test_dot11_header();
     test_dot11_ies();
+    test_dot11_wps_behind_another_vendor_element();
     test_watch();
     test_rival();
     test_acoustic();

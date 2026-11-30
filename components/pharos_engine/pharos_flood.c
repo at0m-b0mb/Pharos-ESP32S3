@@ -135,6 +135,9 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
 void pf_turn_begin(pf_engine_t *e)
 {
     if (!e) return;
+    if (e->turn_last_us > e->turn_first_us) {
+        e->learned_us += e->turn_last_us - e->turn_first_us;
+    }
     if (e->turns < 0xFFFFu) e->turns++;
     e->turn_created = 0;
     e->turn_first_us = 0;
@@ -293,13 +296,16 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
                 elapsed_ms = (span > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)span;
             }
         }
-        /* Learning ends with the first turn OR with time, whichever comes
-         * first: someone who opens Mirage straight after boot and stays on
-         * it is in turn one for as long as they look, and a flood they are
-         * standing in must still be able to pass BUSY. By PF_LEARN_MS the
-         * room's own names are spread over a long enough window to read as
-         * the slow trickle they are. */
-        if (e->turns < 2u && elapsed_ms < PF_LEARN_MS) {
+        /* Learning ends with LISTENING TIME, summed over turns. Not the
+         * first turn: a hopping receiver hears a home a piece at a time, and
+         * the second and third five-second turns met names nobody had heard
+         * yet and called it a flood. Not for ever either: someone who opens
+         * Mirage straight after boot and stays on it must still be able to
+         * see a flood pass BUSY once PF_LEARN_MS has gone by. */
+        const uint64_t heard_ms = e->learned_us / 1000ull +
+            ((e->turn_last_us > e->turn_first_us)
+                 ? (e->turn_last_us - e->turn_first_us) / 1000ull : 0u);
+        if (heard_ms < PF_LEARN_MS) {
             out->notes |= PF_NOTE_LEARNING;
         }
     }
