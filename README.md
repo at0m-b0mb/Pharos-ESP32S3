@@ -376,7 +376,8 @@ make -C test/host                # 199534 checks, 0 failures
 **Prebuilt firmware** is attached to each [release](https://github.com/at0m-b0mb/Pharos-ESP32S3/releases) — a single flashable image built and audited in CI:
 
 ```bash
-esptool.py --chip esp32s3 write_flash 0x0 pharos-v3.6.1-esp32s3.bin
+esptool.py --chip esp32s3 erase_flash        # once, when coming from before v4.0.0
+esptool.py --chip esp32s3 write_flash 0x0 pharos-v4.0.0-esp32s3.bin
 ```
 
 **Build it yourself**, with [ESP-IDF](https://docs.espressif.com/projects/esp-idf/) 5.5 or newer:
@@ -443,7 +444,7 @@ Full detail in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Status
 
-**v3.6.1 — every lens verified on the glass, and the verdicts fuzzed as hard as the parsers.**
+**v4.0.0 — a face, five places, and claims it can back.** The keeper, the front row, What I found and its technical details; a false flood alarm and a radio the screen had starved, both fixed and measured on the device. See [CHANGELOG.md](CHANGELOG.md).
 
 | Layer | State | Detail |
 |---|---|---|

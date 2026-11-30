@@ -1,5 +1,55 @@
 # Changelog
 
+## v4.0.0 - a face, five places, and claims it can back
+
+Pharos gets a face, a front row instead of a menu tree, and a hard look -
+against a real bench, not the test suite - at whether what it says is true.
+
+> [!IMPORTANT]
+> **Erase when you flash this.** The app partition grew from 3 MB to 6 MB and
+> the evidence partition moved to `0x610000`. The browser flasher offers to
+> erase; with esptool run `erase_flash` first. Nothing writes to the evidence
+> partition yet, so nothing is lost.
+
+**The keeper.** A little lighthouse lives on the glass and wears the room's
+verdict - calm, curious, worried, alarmed with its lamp flaring red, asleep
+when nothing is listening. Its mood is derived from the same verdict as the
+headline and tested never to be calmer than the word under it. It blinks,
+glances round, has idle scenes in a quiet room (headphones, tea, a book, a
+beam sweep, a radar pulse) and cheers when a finding clears. The original
+round lantern ships too: *Settings -> keeper* switches. Built in Blender from
+source in `tools/avatar/`.
+
+**Five places, not a maze.** The Room, Watch, Follow, Find and the drawer of
+every detector are a row - swipe or tap an edge, dots on the rim say where
+you are, hold anywhere for home. Tap the keeper for **What I found**: every
+finding by name, most serious first; tap one for its card and again for
+**technical details** (detector, address, maker, score, first/last seen).
+A new attack or tracker the detector is sure of comes to the front with a
+chime. Find and Sentinel now work from the screen, not only the console.
+
+**A false flood alarm, fixed.** Mirage was reset on every five-second turn of
+the rotation, so an ordinary home read as a beacon flood - with an alert and
+a chime. It now remembers across turns; a replay of that home and a real
+200-name flood are both in the tests.
+
+**A deaf radio, fixed.** The new screens took the Wi-Fi driver's internal
+RAM: every watch failed to start, Bluetooth and the touch controller's I2C
+failed with it, while the glass looked fine. Pages now live in PSRAM (68 ->
+20 KB internal), the Wi-Fi driver is initialised once, its queue is 16 deep.
+
+**Claims, graded.** A suspicious watch is a *possible* attack in orange, not
+ACT ON THIS. Hobby hardware (a serial bridge, a dev board) is not called
+hacking gear. The colour follows the headline. What I found lists exactly
+what the home verdict counts.
+
+**Also:** battery percentage always on home (bolt when charging, USB when
+plugged in); HALO, the face redesign this release builds on; Watch's forgery
+detector can no longer be switched off by the attacker and its accusations
+expire with their evidence; PMKIDs are read as KDEs, not byte patterns;
+Vigil reports a follower in the mode it ships in; Squall's jam verdict is
+reachable; a receiver that would not start no longer reports that it did.
+
 ## v3.6.1 - ten more, found by asking what must be true
 
 Ten commits since v3.6.0. v3.6.0 came from fuzzing the verdicts; this release
