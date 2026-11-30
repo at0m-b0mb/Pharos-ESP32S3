@@ -311,7 +311,7 @@ static void ward_note_group(const pharos_ev_dot11_t *d)
     ap->channel = d->ap_channel ? d->ap_channel : d->channel; /* the AP's own */
     ap->rssi = d->rssi;
     ap->ie_count = d->ie_count;
-    ap->privacy = (d->flags & PHAROS_DOT11_F_PROTECTED) != 0;
+    ap->privacy = (d->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0; /* the capability bit */
     if (d->rsn_flags & PHAROS_RSN_F_PRESENT) {
         ap->rsn.has_rsn = true;
         ap->rsn.mfp_capable  = (d->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE) != 0;

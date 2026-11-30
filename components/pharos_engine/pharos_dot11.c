@@ -192,6 +192,12 @@ const uint8_t *pharos_dot11_find_ie_from(const uint8_t *body, size_t len,
     return NULL;
 }
 
+bool pharos_dot11_privacy(const uint8_t *body, size_t len)
+{
+    /* timestamp 8 + interval 2, then capability, little-endian. */
+    return body && len >= BEACON_FIXED && (body[10] & 0x10u) != 0;
+}
+
 bool pharos_dot11_has_vendor_ie(const uint8_t *body, size_t len, size_t start,
                                 const uint8_t oui[3], uint8_t type)
 {

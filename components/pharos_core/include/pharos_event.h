@@ -79,6 +79,11 @@ typedef enum {
 #define PHAROS_RSN_F_PSK          (1u << 4)
 #define PHAROS_RSN_F_OWE          (1u << 5)
 #define PHAROS_RSN_F_WPS          (1u << 6)
+/* THE NETWORK NEEDS A KEY: the Privacy bit of a beacon's or probe response's
+ * capability field. Not PHAROS_DOT11_F_PROTECTED, the frame-control bit a
+ * beacon never sets - three lenses read that as the network's posture, so a
+ * WEP network could never be told from an open one. */
+#define PHAROS_RSN_F_PRIVACY      (1u << 7)
 
 #define PHAROS_EV_SSID_MAX 32
 

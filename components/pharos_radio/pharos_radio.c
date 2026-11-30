@@ -524,6 +524,9 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
             }
             /* WPS advertises itself in a vendor element; its presence is a
              * posture fact Census grades, so note it while we are here. */
+            if (pharos_dot11_privacy(body, blen)) {
+                ev.u.dot11.rsn_flags |= PHAROS_RSN_F_PRIVACY;
+            }
             {
                 uint8_t ds_len = 0;
                 const uint8_t *ds = pharos_dot11_find_ie_from(body, blen, 12u,

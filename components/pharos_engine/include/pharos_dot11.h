@@ -86,6 +86,10 @@ typedef struct {
  * stops the walk instead of reading past the buffer. */
 bool pharos_dot11_rsn(const uint8_t *body, size_t len, pharos_rsn_t *out);
 
+/* The Privacy bit of a beacon or probe response body (capability field,
+ * bit 4): the network needs a key. False for a body too short to say. */
+bool pharos_dot11_privacy(const uint8_t *body, size_t len);
+
 /* Is there a vendor-specific element (221) with this OUI and type ANYWHERE
  * in the chain from `start`? Not just the first one: an access point carries
  * several (WMM, Microsoft, WPS...) in an order that differs between its

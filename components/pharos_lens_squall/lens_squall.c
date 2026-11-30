@@ -38,7 +38,15 @@ static pq_state_t s_last_state;
 
 static bool squall_mount(void)
 {
-    pq_reset(&s_table);
+    /* ONCE. The engine needs PQ_MIN_SAMPLES visits per channel and a sweep is
+     * 6.5 s, so a reset on every 5 s watchtower turn meant Squall could never
+     * grade anything on the ring. Its history is PQ_HISTORY dwells per
+     * channel and rolls by itself. */
+    static bool s_primed;
+    if (!s_primed) {
+        pq_reset(&s_table);
+        s_primed = true;
+    }
     memset(&s_verdict, 0, sizeof(s_verdict));
     s_last_state = PQ_STATE_UNKNOWN;
     if (!s_lock) {
@@ -117,7 +125,13 @@ static void squall_event(const pharos_event_t *ev)
         .busy_permil = d->busy_permil,
         .fcs_fail = d->fcs_fail,
     };
-    pq_observe(&s_table, &in);
+    /* The tick evaluates under this lock on the other core; writing without
+     * it tore the per-channel sums. Dropped on contention, as the contract
+     * says - a dwell summary comes again next sweep. */
+    if (s_lock && xSemaphoreTake(s_lock, 0) == pdTRUE) {
+        pq_observe(&s_table, &in);
+        xSemaphoreGive(s_lock);
+    }
 }
 
 static void squall_tick(uint32_t dt_ms)
@@ -199,8 +213,12 @@ static bool k_squall_display(struct pharos_lens_display *o)
     pq_verdict_t v = s_verdict;
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pq_state_name(v.worst));
-    snprintf(o->detail, sizeof(o->detail), "ch%u  %u graded  retry %u%%",
-             v.worst_channel, v.n_graded, v.retry_permil / 10u);
+    if (v.n_graded) {
+        snprintf(o->detail, sizeof(o->detail), "ch%u  %u graded  retry %u%%",
+                 v.worst_channel, v.n_graded, v.retry_permil / 10u);
+    } else {
+        snprintf(o->detail, sizeof(o->detail), "nothing graded yet");
+    }
     snprintf(o->advice, sizeof(o->advice), "%s", v.headline ? v.headline : "");
     o->score = v.score; o->ceiling = v.ceiling; o->has_score = true;
 
