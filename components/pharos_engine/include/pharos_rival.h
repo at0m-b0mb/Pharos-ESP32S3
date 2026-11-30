@@ -162,7 +162,7 @@ typedef enum {
  * carrying a pairing payload in the window? Eight in four seconds is not a
  * room with accessories in it. */
 #define PRV_SPAM_ADDRS    8
-#define PRV_PAIR_ADDR_SLOTS 24
+#define PRV_PAIR_ADDR_SLOTS 64 /* a cafe fits; evicting a crowd made it all "fresh" */
 #define PRV_ADV_DISTINCT_SLOTS 32 /* addresses remembered per second */
 
 /* ---- AND THE SPAM THAT VARIES NEITHER PAYLOAD NOR ADDRESS -------------
@@ -253,6 +253,7 @@ typedef enum {
  * attacked, and volume alone may never reach the alarm band. */
 #define PRV_COHERE_SHARE  60   /* percent of tracked addresses, minimum  */
 #define PRV_COHERE_SLOTS  64   /* how many we track at once             */
+#define PRV_COHERE_MAX_HITS 3  /* heard more often than this: a device  */
 #define PRV_COHERE_WINDOW_US 6000000ull
 
 /* ONE RADIO WEARING SEVERAL NAMES.
@@ -442,6 +443,10 @@ typedef struct {
     uint32_t coh_addr_h[PRV_COHERE_SLOTS];
     int8_t coh_rssi[PRV_COHERE_SLOTS];
     uint64_t coh_us[PRV_COHERE_SLOTS];
+    /* How often each address was heard. A rotation flood uses an address
+     * once or twice; a crowd's devices keep theirs for minutes, so a cafe
+     * at similar distances is told apart from one radio by this alone. */
+    uint8_t coh_hits[PRV_COHERE_SLOTS];
     uint8_t coh_n;
 
     uint32_t coh_name_h[PRV_NAME_SLOTS];

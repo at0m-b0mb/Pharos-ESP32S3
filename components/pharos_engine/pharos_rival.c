@@ -436,6 +436,7 @@ static void cohere_expire(prv_state_t *s, uint64_t now_us)
             s->coh_addr_h[w] = s->coh_addr_h[i];
             s->coh_rssi[w] = s->coh_rssi[i];
             s->coh_us[w] = s->coh_us[i];
+            s->coh_hits[w] = s->coh_hits[i];
             w++;
         }
     }
@@ -472,6 +473,9 @@ static void cohere_note(prv_state_t *s, const uint8_t addr[6], const char *name,
     for (unsigned i = 0; i < s->coh_n; i++) {
         if (s->coh_addr_h[i] == h) {
             s->coh_us[i] = t_us; /* same address again: refresh, do not add */
+            if (s->coh_hits[i] < 0xFFu) {
+                s->coh_hits[i]++;
+            }
             fresh_addr = false;
             break;
         }
@@ -480,6 +484,7 @@ static void cohere_note(prv_state_t *s, const uint8_t addr[6], const char *name,
         s->coh_addr_h[s->coh_n] = h;
         s->coh_rssi[s->coh_n] = rssi;
         s->coh_us[s->coh_n] = t_us;
+        s->coh_hits[s->coh_n] = 1;
         s->coh_n++;
     }
 
@@ -566,13 +571,14 @@ static unsigned cohere_peak(const prv_state_t *s, uint64_t now_us,
     unsigned best = 0;
     int8_t best_r = 0;
     for (unsigned i = 0; i < s->coh_n; i++) {
-        if (!coh_fresh(s, i, now_us)) {
+        if (!coh_fresh(s, i, now_us) || s->coh_hits[i] > PRV_COHERE_MAX_HITS) {
             continue;
         }
         const int lo = s->coh_rssi[i];
         unsigned n = 0;
         for (unsigned j = 0; j < s->coh_n; j++) {
-            if (!coh_fresh(s, j, now_us)) {
+            /* Only addresses heard a few times: see coh_hits. */
+            if (!coh_fresh(s, j, now_us) || s->coh_hits[j] > PRV_COHERE_MAX_HITS) {
                 continue;
             }
             const int d = (int)s->coh_rssi[j] - lo;
@@ -1201,9 +1207,14 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
          * seconds a crowded office contributes none; a spammer draws a new
          * one per advertisement and contributes all of them. Sixteen
          * phones in an office read as address-churn spam before this. */
+        /* ...and heard only a few times since: a churned address is used
+         * once or twice and dropped, a device keeps sending from its own.
+         * (At the engine's start every device in a cafe is first heard at
+         * once; this is what keeps that from reading as churn.) */
         for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
             if (s->pair_addr_h[k] && now_us >= s->pair_addr_first_us[k] &&
-                now_us - s->pair_addr_first_us[k] <= PRV_SPAM_WINDOW_US) {
+                now_us - s->pair_addr_first_us[k] <= PRV_SPAM_WINDOW_US &&
+                s->pair_addr_cnt[k] <= 3u) {
                 out->pair_addrs++;
             }
         }
