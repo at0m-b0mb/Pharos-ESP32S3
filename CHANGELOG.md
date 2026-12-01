@@ -1,5 +1,20 @@
 # Changelog
 
+## v4.2.1 - the drills drill
+
+**NEXT DRILL means the next one.** Footprint replayed the deauth flood
+every time - nothing advanced the scenario - so five of its six drills were
+unreachable from the glass.
+
+**Each drill is judged by the watch built for it.** Every drill was graded
+through the deauth engine alone, so "Evil twin" and "Probe leak" read GHOST
+0: true of that engine, useless as a drill. The twin drill is judged by the
+Twin watch, the probe leak by the Probe watch, each with a tell of its own,
+and the two scenarios now carry the posture and the names those engines
+read. On the device: Deauth flood BLARING, Proven forgery BLARING, Evil twin
+"same name, weaker security", Probe leak "the names it asked for", and the
+two calm controls GHOST.
+
 ## v4.2.0 - every detector tested on real air
 
 Every detector engine was replayed the way the device actually hears the
