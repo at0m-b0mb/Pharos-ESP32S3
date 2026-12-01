@@ -274,19 +274,37 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
 /* How different are two landscape signatures, per mille? The signature is a
  * set of bits, so the symmetric difference over the union is a serviceable
  * distance and needs no floating point. */
-static uint32_t sig_distance_permil(uint32_t a, uint32_t b)
+static unsigned sig_bits(const uint32_t *sig)
 {
-    if (a == 0 && b == 0) {
-        return 0;
+    unsigned n = 0;
+    for (unsigned w = 0; w < PV_SIG_WORDS; w++) {
+        uint32_t v = sig[w];
+        while (v) {
+            n += (v & 1u);
+            v >>= 1;
+        }
     }
-    const uint32_t diff = a ^ b;
-    const uint32_t uni = a | b;
+    return n;
+}
+
+/* How different are two landscape signatures, per mille? The signature is a
+ * set of bits, so the symmetric difference over the union is a serviceable
+ * distance and needs no floating point. */
+static uint32_t sig_distance_permil(const uint32_t *a, const uint32_t *b)
+{
     unsigned nd = 0, nu = 0;
-    for (unsigned i = 0; i < 32; i++) {
-        if (diff & (1u << i)) nd++;
-        if (uni & (1u << i)) nu++;
+    for (unsigned w = 0; w < PV_SIG_WORDS; w++) {
+        uint32_t diff = a[w] ^ b[w];
+        uint32_t uni = a[w] | b[w];
+        while (diff) { nd += (diff & 1u); diff >>= 1; }
+        while (uni)  { nu += (uni & 1u);  uni >>= 1;  }
     }
     return nu ? (uint32_t)((nd * 1000u) / nu) : 0;
+}
+
+static bool sig_same_place(const uint32_t *a, const uint32_t *b)
+{
+    return sig_distance_permil(a, b) < PV_LOCALE_CHANGE_PERMIL;
 }
 
 void pv_set_moved(pv_state_t *s, bool moved)
@@ -298,47 +316,81 @@ void pv_set_moved(pv_state_t *s, bool moved)
     s->moved_known = true;
 }
 
-void pv_observe_locale(pv_state_t *s, uint32_t sig, uint64_t t_us)
+/* Take slot `slot` for a new place. Any tag credited with the place that
+ * slot used to hold loses that credit: the bit is being reused, and a tag
+ * seen only in the last three places was being credited with four. */
+static void locale_take_slot(pv_state_t *s, unsigned slot, const uint32_t *sig)
 {
-    if (!s || sig == 0) {
-        return;
+    const uint8_t bit = (uint8_t)(1u << (slot & 7u));
+    for (unsigned i = 0; i < PV_MAX_TAGS; i++) {
+        pv_tag_t *t = &s->tags[i];
+        if (t->in_use && (t->locale_mask & bit)) {
+            t->locale_mask = (uint8_t)(t->locale_mask & ~bit);
+            t->n_locales = (uint8_t)popcount8(t->locale_mask);
+        }
+    }
+    memcpy(s->locale_sig[slot], sig, sizeof(s->locale_sig[slot]));
+    s->cur_locale = slot;
+}
+
+void pv_observe_locale_wide(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
+                            uint64_t t_us)
+{
+    if (!s || !sig || sig_bits(sig) < PV_LOCALE_MIN_BITS) {
+        return; /* nothing, or next to nothing, to recognise a place by */
     }
     if (s->first_us == 0) {
         s->first_us = t_us;
     }
     s->last_us = t_us;
+    memcpy(s->cur_sig, sig, sizeof(s->cur_sig));
 
     if (s->n_locales == 0) {
-        s->locale_sig[0] = sig;
+        memcpy(s->locale_sig[0], sig, sizeof(s->locale_sig[0]));
         s->n_locales = 1;
         s->cur_locale = 0;
-        s->cur_sig = sig;
         return;
     }
-    if (sig_distance_permil(s->cur_sig, sig) < PV_LOCALE_CHANGE_PERMIL) {
-        /* Same place; let the signature drift with it. */
-        s->cur_sig = sig;
+    /* Measured from where this place began, not from the last window: a
+     * walk turns the landscape over a little at a time. */
+    if (sig_same_place(s->locale_sig[s->cur_locale], sig)) {
+        s->pend_n = 0;
         return;
     }
 
-    /* Somewhere else. Have we been here before? */
+    /* Somewhere else - if it is still somewhere else next window. One
+     * window of neighbours at the edge of range is not a journey. */
+    if (s->pend_n && sig_same_place(s->pend_sig, sig)) {
+        s->pend_n++;
+    } else {
+        memcpy(s->pend_sig, sig, sizeof(s->pend_sig));
+        s->pend_n = 1;
+    }
+    if (s->pend_n < PV_LOCALE_CONFIRM) {
+        return;
+    }
+    s->pend_n = 0;
+
+    /* Have we been here before? */
     for (unsigned i = 0; i < s->n_locales; i++) {
-        if (sig_distance_permil(s->locale_sig[i], sig) < PV_LOCALE_CHANGE_PERMIL) {
+        if (i != s->cur_locale && sig_same_place(s->locale_sig[i], sig)) {
             s->cur_locale = i;
-            s->cur_sig = sig;
             return;
         }
     }
     if (s->n_locales < PV_MAX_LOCALES) {
-        s->locale_sig[s->n_locales] = sig;
-        s->cur_locale = s->n_locales;
+        locale_take_slot(s, s->n_locales, sig);
         s->n_locales++;
     } else {
         /* Ring over the oldest rather than stop noticing movement. */
-        s->cur_locale = (s->cur_locale + 1u) % PV_MAX_LOCALES;
-        s->locale_sig[s->cur_locale] = sig;
+        locale_take_slot(s, (s->cur_locale + 1u) % PV_MAX_LOCALES, sig);
     }
-    s->cur_sig = sig;
+}
+
+void pv_observe_locale(pv_state_t *s, uint32_t sig, uint64_t t_us)
+{
+    uint32_t wide[PV_SIG_WORDS] = { sig, 0, 0, 0 };
+    pv_observe_locale_wide(s, wide, t_us);
 }
 
 /* ---- advertisements --------------------------------------------------- */
@@ -416,8 +468,16 @@ void pv_observe_adv(pv_state_t *s, const uint8_t addr[6], uint8_t addr_type,
                 }
                 const pv_tag_t *w = &s->tags[worst];
                 const pv_tag_t *c = &s->tags[i];
+                /* Fewest places first; among equals, the most recently
+                 * FIRST heard (the newest stranger), and only then the
+                 * longest unheard. A planted tag that went quiet for forty
+                 * minutes was evicted by the 33rd stranger in a crowded
+                 * cafe: the tag known longest is the one most worth
+                 * keeping, silent or not. */
                 if (c->n_locales < w->n_locales ||
-                    (c->n_locales == w->n_locales && c->last_us < w->last_us)) {
+                    (c->n_locales == w->n_locales &&
+                     (c->first_us > w->first_us ||
+                      (c->first_us == w->first_us && c->last_us < w->last_us)))) {
                     worst = i;
                 }
             }

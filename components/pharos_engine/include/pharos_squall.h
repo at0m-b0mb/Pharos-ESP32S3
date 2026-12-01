@@ -99,6 +99,7 @@ typedef enum {
 #define PQ_NOTE_FEW      (1u << 1) /* not enough dwells yet to grade      */
 #define PQ_NOTE_NARROW   (1u << 2) /* one channel only: could be a device */
 #define PQ_NOTE_NOFLOOR  (1u << 3) /* no noise-floor estimate available   */
+#define PQ_NOTE_OVERLAP  (1u << 4) /* unresolvable frames beside a busy ch */
 
 typedef struct {
     uint16_t dwell_permil; /* share of time on the channel being judged */

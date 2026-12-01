@@ -116,10 +116,11 @@ static void roster_event(const pharos_event_t *ev)
             /* The security posture comes straight out of the frame. The
              * engine turns it into exposure flags; the lens does not judge. */
             const rd_secpost_t sec = {
-                .privacy = (d->rsn_flags & PHAROS_RSN_F_PRESENT) != 0 ||
-                           (d->rsn_flags != 0),
-                .wpa1 = false,
-                .tkip = false,
+                /* The capability bit itself. Deriving it from "any RSN flag"
+                 * made an open network with WPS read as WEP. */
+                .privacy = (d->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0,
+                .wpa1 = (d->sec_flags & PHAROS_SEC_F_WPA1_IE) != 0,
+                .tkip = (d->sec_flags & PHAROS_SEC_F_TKIP) != 0,
                 .rsn_flags = d->rsn_flags,
             };
             rd_observe_wifi(&s_roster, d->a3, true, ssid, &sec, d->channel,
@@ -127,6 +128,11 @@ static void roster_event(const pharos_event_t *ev)
         } else if (is_probe) {
             rd_observe_wifi(&s_roster, d->a2, false, NULL, NULL, d->channel,
                             d->rssi, n ? ssid : NULL, ev->t_us);
+        } else if ((d->flags & PHAROS_DOT11_F_FROM_DS) &&
+                   memcmp(d->a2, d->a3, 6) == 0) {
+            /* The access point transmitting. Its beacons already place it;
+             * feeding it as a client marked every router "fixed MAC -
+             * trackable" after its first data frame. */
         } else {
             /* Any other frame still proves the transmitter is here, which is
              * most of what an inventory needs. */

@@ -214,10 +214,34 @@ int pp_observe(pp_engine_t *e, const pp_probe_t *p)
          * than handed a merge built out of a coincidence. */
         pp_device_t *match = NULL;
         unsigned hits = 0;
+        /* A FINGERPRINT EVERYONE SHARES PROVES NOTHING BY ITSELF. A probe
+         * request carries almost no chipset tells, so in a cafe every phone
+         * had the same one, and strangers' independent counters landed
+         * inside a 64-wide window often enough to join one person to
+         * another (11 false links in 48). When the fingerprint is the room's
+         * common one the link also needs a tight counter and the same
+         * signal level - the shape of one phone that just renamed itself. */
+        unsigned same_fp = 0;
+        for (unsigned i = 0; i < e->n_devices; i++) {
+            if (e->devices[i].in_use && e->devices[i].fingerprint == p->fingerprint) {
+                same_fp++;
+            }
+        }
+        const bool weak_fp = (e->n_devices >= 4u) && (same_fp * 2u >= e->n_devices);
         for (unsigned i = 0; i < e->n_devices; i++) {
             pp_device_t *c = &e->devices[i];
             if (!c->in_use || c->fingerprint != p->fingerprint) {
                 continue;
+            }
+            const int dr = (int)p->rssi - (int)c->last_rssi;
+            if (dr > 10 || dr < -10) {
+                continue; /* not where that person was standing */
+            }
+            if (weak_fp) {
+                const uint16_t delta = (uint16_t)((p->seq - c->last_seq) & 0x0FFF);
+                if (delta == 0 || delta > 16u) {
+                    continue;
+                }
             }
             /* The old address must have spoken recently: see
              * PP_LINK_WINDOW_US. Without this the window is a coincidence
@@ -255,6 +279,7 @@ int pp_observe(pp_engine_t *e, const pp_probe_t *p)
 
     dev->probes++;
     dev->last_seq = p->seq;
+    dev->last_rssi = p->rssi;
     dev->last_us = p->t_us;
     if (p->rssi > dev->best_rssi) {
         dev->best_rssi = p->rssi;

@@ -2,7 +2,7 @@ idf_component_register(
     SRCS "main.c" "console_glue.c"
     INCLUDE_DIRS "."
     REQUIRES
-        nvs_flash
+        esp_timer nvs_flash
         console
         esp_event
         esp_netif

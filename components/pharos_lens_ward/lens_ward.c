@@ -311,7 +311,7 @@ static void ward_note_group(const pharos_ev_dot11_t *d)
     ap->channel = d->ap_channel ? d->ap_channel : d->channel; /* the AP's own */
     ap->rssi = d->rssi;
     ap->ie_count = d->ie_count;
-    ap->privacy = (d->flags & PHAROS_DOT11_F_PROTECTED) != 0;
+    ap->privacy = (d->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0; /* the capability bit */
     if (d->rsn_flags & PHAROS_RSN_F_PRESENT) {
         ap->rsn.has_rsn = true;
         ap->rsn.mfp_capable  = (d->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE) != 0;
@@ -319,7 +319,15 @@ static void ward_note_group(const pharos_ev_dot11_t *d)
         ap->rsn.has_sae = (d->rsn_flags & PHAROS_RSN_F_SAE) != 0;
         ap->rsn.has_psk = (d->rsn_flags & PHAROS_RSN_F_PSK) != 0;
         ap->rsn.has_owe = (d->rsn_flags & PHAROS_RSN_F_OWE) != 0;
-        ap->ccmp_pairwise = true;
+        /* The ciphers and the AKM, from the frame. "An RSN element means
+         * CCMP" graded WPA2 mixed mode as pure CCMP. */
+        ap->tkip_pairwise = (d->sec_flags & PHAROS_SEC_F_TKIP) != 0;
+        ap->ccmp_pairwise = (d->sec_flags & PHAROS_SEC_F_CCMP) != 0 ||
+                            !(d->sec_flags & PHAROS_SEC_F_TKIP);
+        ap->akm_8021x = (d->sec_flags & PHAROS_SEC_F_AKM_8021X) != 0;
+    }
+    if (d->sec_flags & PHAROS_SEC_F_WPA1_IE) {
+        ap->wpa1_ie = true;
     }
     /* Sticky: some routers put WPS in their probe responses and not their
      * beacons (or the reverse), and re-reading it per frame swung the grade

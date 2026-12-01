@@ -120,6 +120,11 @@ typedef struct {
     uint32_t seen[PAC_BAND_COUNT];
     uint8_t windows;
     uint8_t floor[PAC_BAND_COUNT]; /* slow noise floor, per band */
+    uint8_t floor_hold[PAC_BAND_COUNT]; /* windows since the floor last fell */
+    /* The level judged, averaged over the last ~8 windows: a tone persists
+     * from one 10 ms window to the next and noise does not, and single
+     * windows of ordinary noise throw 7-9 dB peaks several times a second. */
+    uint8_t smooth[PAC_BAND_COUNT];
 
     /* THE BEST MARGIN EACH BAND HAS ACHIEVED, decaying slowly.
      *

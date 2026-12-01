@@ -53,7 +53,7 @@ void pat_observe(pat_engine_t *e, const uint8_t mac[6], int8_t rssi)
         /* Saturate rather than wrap. A radio that has been talking for an
          * hour must not have its mean destroyed by an overflow. */
         if (r->frames < 0xFFFFu) {
-            r->sum_rssi = (int16_t)(r->sum_rssi + rssi);
+            r->sum_rssi += rssi;
             r->frames++;
         }
         if (rssi < r->rssi_min) r->rssi_min = rssi;

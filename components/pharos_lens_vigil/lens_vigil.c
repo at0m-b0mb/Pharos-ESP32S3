@@ -102,7 +102,7 @@ static pv_band_t s_last_band;
  * sets one bit, so the signature is a cheap set summary the engine can compare
  * without needing the addresses themselves - which also means no MAC ever
  * leaves this lens for the locale path. */
-static uint32_t s_sig_accum;
+static uint32_t s_sig_accum[PV_SIG_WORDS];
 static uint32_t s_locale_ms;
 
 /* THE EVIDENCE MUST SURVIVE BEING HANDED THE RADIO BACK AND FORTH.
@@ -136,7 +136,7 @@ static bool vigil_mount(void)
         pv_reset(&s_engine);
         s_step_mark = pharos_sense_steps();
         step_sample((uint64_t)esp_timer_get_time());
-        s_sig_accum = 0;
+        memset(s_sig_accum, 0, sizeof(s_sig_accum));
         s_locale_ms = 0;
         s_primed = true;
     }
@@ -203,7 +203,7 @@ static void vigil_event(const pharos_event_t *ev)
                 h ^= f->a2[i];
                 h *= 16777619u;
             }
-            s_sig_accum |= (1u << (h & 31u));
+            s_sig_accum[(h >> 5) & (PV_SIG_WORDS - 1u)] |= (1u << (h & 31u));
         }
     }
 }
@@ -263,11 +263,9 @@ static void vigil_tick(uint32_t dt_ms)
     s_locale_ms += dt_ms;
     if (s_locale_ms >= VIGIL_LOCALE_MS) {
         s_locale_ms = 0;
-        if (s_sig_accum) {
-            pv_observe_locale(&s_engine, s_sig_accum, now);
-        }
+        pv_observe_locale_wide(&s_engine, s_sig_accum, now); /* empty: ignored */
         step_sample(now);
-        s_sig_accum = 0; /* start a fresh picture of where we are */
+        memset(s_sig_accum, 0, sizeof(s_sig_accum)); /* a fresh picture */
     }
 
     pv_evaluate(&s_engine, now, &s_verdict);

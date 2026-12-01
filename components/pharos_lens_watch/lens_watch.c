@@ -108,11 +108,23 @@ static uint32_t s_log_accum_ms;
 static bool watch_mount(void)
 {
     s_radio_down = false; /* a fresh start gets a fresh chance */
-    pw_reset(&s_engine);
+    /* THE RING COULD NEVER LOCK ON. Both counters were zeroed every mount,
+     * the auto lock-on needs WATCH_RELOCK_MS of survey, and a watchtower
+     * turn is 5 s - so on the ring Watch always hopped, its ceiling stayed
+     * at 60, and the tower's ALARM line is 70: the headline detector could
+     * not raise an alarm in the mode the device ships in. The survey time
+     * is cumulative by definition, and the engine's own window ages its
+     * evidence, so both survive a mount. Attribution has no clock, so it is
+     * still reset: a stale radio there would be a false name. */
+    static bool s_primed;
+    if (!s_primed) {
+        pw_reset(&s_engine);
+        s_survey_ms = 0;
+        s_primed = true;
+    }
     pat_reset(&s_attrib);
     memset(&s_verdict, 0, sizeof(s_verdict));
     s_lock_ms = 0;
-    s_survey_ms = 0;
     /* Back to whatever the OPERATOR last asked for - which erases an auto
      * lock-on and keeps a `watch camp 6`. See s_operator_camp. */
     s_camp_requested = s_operator_camp;
@@ -162,7 +174,10 @@ static void watch_event(const pharos_event_t *ev)
      * wait is generous because the UI holds this only to evaluate, and
      * dropping a frame here would lose evidence rather than merely delay
      * it. */
-    if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(20)) != pdTRUE) {
+    /* One tick, not twenty milliseconds: under a flood a 20 ms stall per
+     * frame on the analytics task filled the ring, and the dropped frames
+     * lowered the ceiling exactly when it mattered. */
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
         return;
     }
     pw_observe(&s_engine, &ev->u.dot11, ev->t_us);

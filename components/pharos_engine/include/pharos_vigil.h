@@ -64,6 +64,22 @@ extern "C" {
  * we are somewhere else. Two thirds is deliberately demanding: walking to the
  * other end of one office should not count as travelling. */
 #define PV_LOCALE_CHANGE_PERMIL 660
+/* THE LANDSCAPE IS 128 BITS, A MOVE IS CONFIRMED, AND IT IS MEASURED FROM
+ * WHERE THE PLACE BEGAN.
+ *
+ * One bit per access point in a 32-bit word saturated in any urban flat:
+ * two unrelated places with thirty networks each shared a third of the
+ * word, and a tag that rode along to three busy places was "ordinary in a
+ * public place". At home, a few neighbours at the edge of range flickered
+ * the word in and out and recorded four "places" while nobody moved. And
+ * because the signature drifted with each window, a walk between two
+ * cafes was one long place. So: four words; a move has to be seen in two
+ * consecutive windows; the distance is taken from the signature the
+ * current place started with; and a signature with almost nothing in it
+ * says nothing. */
+#define PV_SIG_WORDS 4
+#define PV_LOCALE_MIN_BITS 3
+#define PV_LOCALE_CONFIRM 2
 
 typedef enum {
     PV_KIND_UNKNOWN = 0,
@@ -166,10 +182,12 @@ typedef struct {
 
     /* Locale tracking. The current access-point set is summarised as a small
      * bloom-ish signature; a substantial change starts a new locale. */
-    uint32_t locale_sig[PV_MAX_LOCALES];
+    uint32_t locale_sig[PV_MAX_LOCALES][PV_SIG_WORDS];
     unsigned n_locales;
-    uint32_t cur_sig;
+    uint32_t cur_sig[PV_SIG_WORDS];   /* the latest landscape heard */
     unsigned cur_locale;
+    uint32_t pend_sig[PV_SIG_WORDS];  /* a different place, seen once */
+    unsigned pend_n;
 
     /* What the accelerometer says about whether anybody went anywhere. True
      * by default, so a board with no IMU behaves exactly as it did before
@@ -208,6 +226,9 @@ bool pv_mark_known(pv_state_t *s, const uint8_t addr[6]);
  * audible BSSIDs (the lens supplies a hash); when it differs enough from the
  * current one, a new locale begins. */
 void pv_observe_locale(pv_state_t *s, uint32_t sig, uint64_t t_us);
+/* The same, with the whole landscape. The one-word form fills word 0. */
+void pv_observe_locale_wide(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
+                            uint64_t t_us);
 
 /* DID THE PERSON ACTUALLY MOVE?
  *

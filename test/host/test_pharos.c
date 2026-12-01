@@ -313,6 +313,48 @@ static void test_dot11_header(void)
 /* WPS IS NOT ALWAYS THE FIRST VENDOR ELEMENT. A beacon with WMM ahead of
  * WPS read as "no WPS", and the same router's probe response, ordered the
  * other way, read as "WPS" - a posture that blinked frame to frame. */
+
+/* THE PRIVACY BIT IS IN THE CAPABILITY FIELD, NOT THE FRAME CONTROL. */
+static void test_dot11_privacy_bit(void)
+{
+    banner("dot11: a WEP network needs a key, an open one does not");
+    uint8_t b[16];
+    memset(b, 0, sizeof(b));
+    CHECK(!pharos_dot11_privacy(b, 12), "capability 0x0000: open");
+    b[10] = 0x11; /* ESS + Privacy */
+    CHECK(pharos_dot11_privacy(b, 12), "capability bit 4: needs a key");
+    CHECK(!pharos_dot11_privacy(b, 11), "a runt body says nothing");
+    CHECK(!pharos_dot11_privacy(NULL, 12), "no body says nothing");
+}
+
+
+/* THE POSTURES CENSUS COULD NOT SEE: enterprise AKMs, FT-PSK, TKIP in the
+ * pairwise list. Every corporate SSID was "unrecognised - not graded". */
+static void test_dot11_rsn_names_every_common_posture(void)
+{
+    banner("dot11: enterprise, FT-PSK and TKIP are read from the RSN element");
+    uint8_t b[64];
+    memset(b, 0, 12);
+    size_t n = 12;
+    b[n++] = PHAROS_IE_RSN; b[n++] = 28;
+    b[n++] = 1; b[n++] = 0;                                  /* version   */
+    b[n++] = 0x00; b[n++] = 0x0F; b[n++] = 0xAC; b[n++] = 2; /* group TKIP */
+    b[n++] = 2; b[n++] = 0;                                  /* 2 pairwise */
+    b[n++] = 0x00; b[n++] = 0x0F; b[n++] = 0xAC; b[n++] = 2; /* TKIP       */
+    b[n++] = 0x00; b[n++] = 0x0F; b[n++] = 0xAC; b[n++] = 4; /* CCMP       */
+    b[n++] = 2; b[n++] = 0;                                  /* 2 AKMs     */
+    b[n++] = 0x00; b[n++] = 0x0F; b[n++] = 0xAC; b[n++] = 1; /* 802.1X     */
+    b[n++] = 0x00; b[n++] = 0x0F; b[n++] = 0xAC; b[n++] = 4; /* FT-PSK     */
+    b[n++] = 0x80; b[n++] = 0x00;                            /* MFP capable */
+    pharos_rsn_t r;
+    CHECK(pharos_dot11_rsn(b, n, &r) && r.has_rsn, "parsed");
+    CHECK(r.has_8021x, "enterprise is named");
+    CHECK(r.has_psk, "FT-PSK is PSK");
+    CHECK(r.tkip_pairwise && r.ccmp_pairwise, "mixed mode is seen as mixed");
+    CHECK(!r.has_other_akm, "nothing unknown in it");
+    CHECK(r.mfp_capable && !r.mfp_required, "capabilities still read");
+}
+
 static void test_dot11_wps_behind_another_vendor_element(void)
 {
     banner("dot11: WPS found behind WMM, and not invented");
@@ -500,6 +542,8 @@ int main(void)
     test_dot11_header();
     test_dot11_ies();
     test_dot11_wps_behind_another_vendor_element();
+    test_dot11_privacy_bit();
+    test_dot11_rsn_names_every_common_posture();
     test_watch();
     test_rival();
     test_acoustic();

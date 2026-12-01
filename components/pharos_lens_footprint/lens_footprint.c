@@ -117,10 +117,11 @@ static void assess_live(void)
     const uint64_t now = (uint64_t)esp_timer_get_time();
     const uint8_t chan = pharos_radio_channel();
 
-    /* The camped view uses the dwell this receiver ACTUALLY achieved, not a
-     * hopeful 100%. Claiming a full-airtime ceiling for a capture that only
-     * heard a fraction of the channel would flatter the attacker's score in
-     * the one direction that gets somebody caught. */
+    /* The "camped defender" is a hypothetical: a defender standing on this
+     * channel hears all of it, so its dwell is 1000 - unless this receiver
+     * really is camped, in which case the dwell it actually achieved is the
+     * honest figure. (This lens always surveys, so the first arm is what
+     * runs; the second is there for a console camp.) */
     pw_context_t camped = {
         .dwell_permil = pharos_radio_is_camped()
                             ? pharos_radio_dwell_permil(chan)

@@ -189,6 +189,59 @@ static void test_tower_worst_leads(void)
     CHECK_EQ(sum.alarms, 0);
 }
 
+
+/* A LATCH IS HISTORY. Disarming a watch to speed the ring up must not drop
+ * the finding it was holding; only an acknowledgement does that. */
+static void test_tower_disarm_keeps_the_latch(void)
+{
+    banner("tower: a disarmed watch keeps its latch");
+    ptw_state_st s;
+    arm_six(&s);
+    const int mi = ptw_find(&s, "wifi.twin");
+    ptw_report(&s, "wifi.twin", PTW_ALARM, 80, 88, T0);
+    ptw_report(&s, "wifi.twin", PTW_QUIET, 0, 88, T0 + 60 * SEC);
+    ptw_summary_t sum;
+    ptw_summarise(&s, T0 + 60 * SEC, &sum);
+    CHECK(sum.latched_state == PTW_ALARM, "latched after the air went quiet");
+    ptw_set_armed(&s, (unsigned)mi, false);
+    ptw_summarise(&s, T0 + 61 * SEC, &sum);
+    CHECK(sum.latched_state == PTW_ALARM && sum.latched_index == mi,
+          "still latched when disarmed");
+    ptw_acknowledge(&s);
+    ptw_summarise(&s, T0 + 62 * SEC, &sum);
+    CHECK(sum.latched_index < 0, "cleared only by a person");
+
+    /* A real finding earlier is not "all quiet" now. */
+    arm_six(&s);
+    ptw_report(&s, "wifi.census", PTW_ELEVATED, 55, 60, T0);
+    ptw_report(&s, "wifi.census", PTW_QUIET, 0, 60, T0 + 60 * SEC);
+    ptw_summarise(&s, T0 + 60 * SEC, &sum);
+    CHECK(strcmp(sum.headline, "something was up") == 0,
+          "a latched finding is named (got \"%s\")", sum.headline);
+}
+
+/* Disarming the watch that holds the radio moves the lap on; it used to
+ * replay the first-call path and restart at index 0. */
+static void test_tower_disarm_current_moves_on(void)
+{
+    banner("tower: disarming the current watch moves on, not back to zero");
+    ptw_state_st s;
+    arm_six(&s);
+    bool changed = false;
+    uint64_t t = T0;
+    int cur = ptw_turn(&s, t, false, &changed);
+    for (unsigned k = 0; k < 2; k++) {
+        t += 5 * SEC + 1;
+        cur = ptw_turn(&s, t, false, &changed);
+    }
+    CHECK_EQ(cur, 2);
+    ptw_set_armed(&s, 2, false);
+    t += 1 * SEC;
+    cur = ptw_turn(&s, t, true, &changed);
+    CHECK(cur == 3 && changed, "the next armed watch takes over (got %d)", cur);
+    CHECK_EQ(s.w[0].visits, 1);
+}
+
 /* THE ROTATION ITSELF. */
 static void test_tower_rotation(void)
 {
@@ -628,6 +681,8 @@ static void test_tower_peak_only_rises(void)
 
 void test_tower(void)
 {
+    test_tower_disarm_keeps_the_latch();
+    test_tower_disarm_current_moves_on();
     test_tower_latches_what_it_caught();
     test_tower_peak_only_rises();
     test_tower_arming_is_customisable();

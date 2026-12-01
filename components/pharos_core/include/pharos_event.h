@@ -79,6 +79,20 @@ typedef enum {
 #define PHAROS_RSN_F_PSK          (1u << 4)
 #define PHAROS_RSN_F_OWE          (1u << 5)
 #define PHAROS_RSN_F_WPS          (1u << 6)
+/* THE NETWORK NEEDS A KEY: the Privacy bit of a beacon's or probe response's
+ * capability field. Not PHAROS_DOT11_F_PROTECTED, the frame-control bit a
+ * beacon never sets - three lenses read that as the network's posture, so a
+ * WEP network could never be told from an open one. */
+#define PHAROS_RSN_F_PRIVACY      (1u << 7)
+
+/* The rest of a network's posture, which the grades need and the byte above
+ * had no room for: without these a WEP or WPA1 router read as open, mixed
+ * TKIP/CCMP read as pure CCMP, and enterprise networks were not graded. */
+#define PHAROS_SEC_F_WPA1_IE      (1u << 0) /* legacy WPA vendor element    */
+#define PHAROS_SEC_F_TKIP         (1u << 1) /* TKIP offered pairwise        */
+#define PHAROS_SEC_F_CCMP         (1u << 2) /* CCMP/GCMP offered pairwise   */
+#define PHAROS_SEC_F_AKM_8021X    (1u << 3) /* enterprise authentication    */
+#define PHAROS_SEC_F_AKM_OTHER    (1u << 4) /* an AKM the parser cannot name */
 
 #define PHAROS_EV_SSID_MAX 32
 
@@ -152,6 +166,7 @@ typedef struct {
      * recycled the moment the callback returns. */
     uint8_t ssid_len;
     uint8_t rsn_flags; /* PHAROS_RSN_F_*; 0 for frames that carry no RSN */
+    uint8_t sec_flags; /* PHAROS_SEC_F_*: ciphers, legacy WPA, enterprise  */
     /* How many information elements the beacon carried. A real access point
      * dresses richly - a dozen or more; a hand-built flood frame carries the
      * three or four that make a phone list the name. Zero for frames that are

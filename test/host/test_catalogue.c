@@ -230,6 +230,65 @@ static void test_a_better_grade_arriving_late_is_taken(void)
     CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_MED), 1);
 }
 
+
+/* A FULL BOOK STILL TAKES WHAT MATTERS. Thirty-two oversharing phones on a
+ * street filled it in minutes, and everything after - including a finding
+ * that outranks all of them - was refused. */
+static void test_a_full_book_still_takes_what_matters(void)
+{
+    banner("book: a full book makes way for what outranks its least");
+    psg_t b;
+    psg_reset(&b, 0);
+    for (unsigned i = 0; i < PSG_MAX; i++) {
+        uint8_t m[6] = { 0x02, 0, 0, 0, 0, (uint8_t)i };
+        CHECK(psg_note(&b, PCAT_LEAK, PH_CONF_MED, "leaks a name", m, i * 1000u),
+              "phone %u is noted", i);
+    }
+    CHECK_EQ(b.n, PSG_MAX);
+    uint8_t m2[6] = { 0x02, 0, 0, 0, 1, 1 };
+    CHECK(!psg_note(&b, PCAT_LEAK, PH_CONF_MED, "leaks a name", m2, 99000),
+          "an equal thing is refused");
+    CHECK(b.full, "and the book says it is full");
+    CHECK(psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "someone is deauthing", NULL, 100000),
+          "a finding that outranks them is taken");
+    CHECK_EQ(psg_count(&b, PCAT_ATTACK, PH_CONF_LOW), 1);
+    CHECK_EQ(psg_count(&b, PCAT_LEAK, PH_CONF_LOW), PSG_MAX - 1u);
+    const psg_item_t *w = psg_worst(&b, PH_CONF_MED);
+    CHECK(w && w->cat == PCAT_ATTACK, "and it is the sentence on the front page");
+    unsigned reused = 0;
+    bool zero_left = false;
+    for (unsigned i = 0; i < b.n; i++) {
+        if (b.it[i].gen) reused++;
+        if (b.it[i].has_addr && b.it[i].addr[5] == 0 && b.it[i].addr[4] == 0) zero_left = true;
+    }
+    CHECK_EQ(reused, 1);
+    CHECK(!zero_left, "the longest-unheard of the least went first");
+}
+
+/* "I HAVE SEEN IT" reaches the book, and a repeat is a new word. */
+static void test_acknowledged_findings_step_aside(void)
+{
+    banner("book: acknowledged, then noted again");
+    psg_t b;
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "someone is deauthing", NULL, 1000);
+    CHECK(psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "unacknowledged at first");
+    CHECK(psg_worst(&b, PH_CONF_MED) != NULL, "and on the front page");
+    psg_acknowledge(&b);
+    CHECK(!psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "acknowledged");
+    CHECK(psg_worst(&b, PH_CONF_MED) == NULL, "steps off the front page");
+    CHECK_EQ(psg_count(&b, PCAT_ATTACK, PH_CONF_LOW), 1);
+    psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "someone is deauthing", NULL, 5000000);
+    CHECK(psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "noted again: a new episode");
+    CHECK(psg_worst(&b, PH_CONF_MED) != NULL, "and back on the front page");
+    uint8_t m[6] = { 0x02, 1, 2, 3, 4, 5 };
+    psg_note(&b, PCAT_LEAK, PH_CONF_MED, "leaks 1 network name", m, 1);
+    psg_note(&b, PCAT_LEAK, PH_CONF_MED, "leaks 9 network names", m, 2);
+    const psg_item_t *it = NULL;
+    for (unsigned i = 0; i < b.n; i++) if (b.it[i].has_addr) it = &b.it[i];
+    CHECK(it && strcmp(it->name, "leaks 9 network names") == 0, "the line follows the device");
+}
+
 static void test_full_is_reported_not_hidden(void)
 {
     banner("sight: a full book says so rather than plateauing quietly");
@@ -323,6 +382,8 @@ static void test_there_is_no_counter_for_what_we_cannot_see(void)
 
 void test_catalogue(void)
 {
+    test_a_full_book_still_takes_what_matters();
+    test_acknowledged_findings_step_aside();
     test_there_is_no_counter_for_what_we_cannot_see();
     test_no_row_claims_our_own_chip();
     test_every_grade_is_legal_for_its_source();

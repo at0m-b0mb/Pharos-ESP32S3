@@ -521,9 +521,26 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
                 if (rsn.has_psk)      f |= PHAROS_RSN_F_PSK;
                 if (rsn.has_owe)      f |= PHAROS_RSN_F_OWE;
                 ev.u.dot11.rsn_flags = f;
+                uint8_t sf = 0;
+                if (rsn.tkip_pairwise) sf |= PHAROS_SEC_F_TKIP;
+                if (rsn.ccmp_pairwise) sf |= PHAROS_SEC_F_CCMP;
+                if (rsn.has_8021x)     sf |= PHAROS_SEC_F_AKM_8021X;
+                if (rsn.has_other_akm) sf |= PHAROS_SEC_F_AKM_OTHER;
+                ev.u.dot11.sec_flags = sf;
+            }
+            {
+                /* Legacy WPA (pre-RSN) announces itself in a Microsoft
+                 * vendor element of type 1. */
+                static const uint8_t k_ms[3] = { 0x00, 0x50, 0xF2 };
+                if (pharos_dot11_has_vendor_ie(body, blen, 12u, k_ms, 0x01)) {
+                    ev.u.dot11.sec_flags |= PHAROS_SEC_F_WPA1_IE;
+                }
             }
             /* WPS advertises itself in a vendor element; its presence is a
              * posture fact Census grades, so note it while we are here. */
+            if (pharos_dot11_privacy(body, blen)) {
+                ev.u.dot11.rsn_flags |= PHAROS_RSN_F_PRIVACY;
+            }
             {
                 uint8_t ds_len = 0;
                 const uint8_t *ds = pharos_dot11_find_ie_from(body, blen, 12u,

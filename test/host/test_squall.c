@@ -39,6 +39,43 @@ static pq_context_t ctx_of(uint16_t dwell, bool camped)
     return c;
 }
 
+
+/* AN ORDINARY 1/6/11 STREET. The in-between channels hear the busy ones'
+ * preambles and resolve almost none: "heard, would not decode", which is
+ * the shape of a jam - and read as one, with advice to walk to it. */
+static void test_squall_overlap_is_not_a_jam(void)
+{
+    banner("squall: corrupt frames beside a busy channel are overlap");
+    pq_state_table_t t;
+    pq_reset(&t);
+    for (unsigned ch = 1; ch <= 13; ch++) {
+        const bool busy = (ch == 1 || ch == 6 || ch == 11);
+        const bool edge = (ch == 2 || ch == 5 || ch == 7 || ch == 10 || ch == 12);
+        pq_dwell_t d = dw((uint8_t)ch, 500, busy ? 240 : edge ? 55 : 3, 4,
+                          busy ? 400 : 20);
+        d.fcs_fail = busy ? 30 : edge ? 120 : 185;
+        feed(&t, 4, d);
+    }
+    pq_verdict_t v;
+    pq_context_t c = ctx_of(77, false);
+    pq_evaluate(&t, &c, &v);
+    CHECK_EQ(v.n_denial, 0);
+    CHECK(v.worst < PQ_STATE_DENIAL, "nobody is jamming this street (got %s)",
+          pq_state_name(v.worst));
+    CHECK(v.notes & PQ_NOTE_OVERLAP, "and it says why the in-between channels look bad");
+
+    /* ...while a channel that is barren with NO busy neighbour is still
+     * exactly what denial looks like. */
+    pq_reset(&t);
+    for (unsigned ch = 1; ch <= 13; ch++) {
+        pq_dwell_t d = dw((uint8_t)ch, 500, ch == 6 ? 4 : 30, 2, 20);
+        d.fcs_fail = ch == 6 ? 300 : 5;
+        feed(&t, 4, d);
+    }
+    pq_evaluate(&t, &c, &v);
+    CHECK_EQ(v.n_denial, 1);
+}
+
 static void test_squall_broken_frames(void)
 {
     banner("squall: a jammed channel is loud AND its frames shatter");
@@ -274,6 +311,7 @@ static void test_squall_a_jam_is_what_will_not_decode(void)
 
 void test_squall(void)
 {
+    test_squall_overlap_is_not_a_jam();
     test_squall_a_jam_is_what_will_not_decode();
     test_squall_a_long_camp_is_not_a_jam();
     test_squall_broken_frames();

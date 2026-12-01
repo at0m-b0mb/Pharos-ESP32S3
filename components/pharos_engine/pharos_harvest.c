@@ -87,8 +87,15 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
 
     /* Any frame transmitted BY a radio proves we can hear it - which is what
      * licenses us to treat its silence as meaningful later. Recorded before
-     * the EAPOL filter, because most of a client's traffic is not EAPOL. */
-    heard_add(s, f->a2);
+     * the EAPOL filter, because most of a client's traffic is not EAPOL.
+     * Not for beacons and probe responses: the question is only ever asked
+     * of CLIENTS, and in a dense flat thirty routers filled the table before
+     * the first client spoke - after which no client's silence counted and
+     * a PMKID harvest read SUSPECTED instead of LIKELY. */
+    if (!(f->type == PHAROS_FT_MGMT &&
+          (f->subtype == PHAROS_ST_BEACON || f->subtype == PHAROS_ST_PROBE_RESP))) {
+        heard_add(s, f->a2);
+    }
 
     /* THE APPROACH. An association request is a management frame: unencrypted,
      * always delivered, and impossible for a PMKID attack to skip. */
@@ -148,7 +155,14 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
          * spaced, is the forced cycle. */
         if (p->deauth_armed && t_us >= p->last_deauth_us &&
             (t_us - p->last_deauth_us) <= PH_FORCE_WINDOW_US) {
+            /* Inside a burst it accumulates; minutes after the last one it
+             * starts over. See PH_FORCE_BURST_US. */
+            if (p->forced && t_us > p->last_forced_us &&
+                t_us - p->last_forced_us > PH_FORCE_BURST_US) {
+                p->forced = 0;
+            }
             p->forced++;
+            p->last_forced_us = t_us;
             /* Consume it: one disconnect explains one handshake, not a run. */
             p->deauth_armed = false;
         }
@@ -170,6 +184,11 @@ static void heard_add(ph_state_t *s, const uint8_t mac[6])
     }
     if (s->heard_n < PH_MAX_HEARD) {
         memcpy(s->heard[s->heard_n++], mac, 6);
+    } else {
+        /* Full: the newest radio replaces the oldest slot rather than
+         * being forgotten, so a long session keeps hearing new clients. */
+        memcpy(s->heard[s->heard_next], mac, 6);
+        s->heard_next = (uint8_t)((s->heard_next + 1u) % PH_MAX_HEARD);
     }
 }
 
