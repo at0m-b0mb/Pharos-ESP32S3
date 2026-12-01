@@ -1,5 +1,28 @@
 # Changelog
 
+## v4.3.0 - four questions on the ring
+
+**A place is a question now, and the detectors are the evidence under it.**
+The ring had five places and a drawer of twenty-one detectors over six
+pages, each named something you had to already know. Now: THE ROOM,
+ATTACKED?, FOLLOWED?, THIS PLACE, FIND IT and MORE. A question's page
+answers in the ring's own words - all quiet, worth a look, something is
+up, act on this - from the watchtower's live readings, with one row per
+watch: its name over its verdict and how old that is, or over what it
+looks for and "start" when it is not running. The ring keeps turning under
+the page. A row opens that watch, the middle opens the one with the most
+to say, the bottom strip turns a long family's page, and back climbs one
+level: member, family, ring. Every detector is still registered and still
+in the rotation; only the drawer is gone.
+
+**Every screen reviewed by eye.** All 92 reachable screens were
+photographed on the device and the parts that looked cheap fixed: a
+quiet minute no longer draws a row of dashes over the headline; the
+advice page carries the verdict word it explains; channel load is a word,
+not "########"; a cut column header, three button faces whose sentence was
+cut mid-way, Roster's missing count, a zero address on Twin's numbers
+page, and a red "clock behind name" that a router reboot could trigger.
+
 ## v4.2.1 - the drills drill
 
 **NEXT DRILL means the next one.** Footprint replayed the deauth flood
