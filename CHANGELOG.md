@@ -1,5 +1,53 @@
 # Changelog
 
+## v4.2.0 - every detector tested on real air
+
+Every detector engine was replayed the way the device actually hears the
+world: a hopping receiver, five seconds a lap on the watchtower, frames
+stamped late, every repeat delivered, crowds, mesh systems, band steering.
+About forty faults came out, each fixed with a regression. The headline is
+that the device now stays quiet in ordinary places and still speaks when
+something real happens.
+
+**False alarms that are gone.**
+
+- *Rival* read a cafe of phones as hacking hardware IN USE on 99% of ticks,
+  and one iPhone with AirPods reached IN USE in twenty seconds. The
+  advertisement count is now distinct advertisers, the pairing measure a
+  rate, and a crowd is told from one radio by whether addresses are kept.
+- *Whisper* read a steady office as an inaudible tone within four seconds:
+  its noise floor only ever drifted quieter and ratcheted to silence. The
+  floor follows the room, bands are judged on a running average, and a
+  tone has to stand above every other band. A real beacon still reads
+  BEACON LIKELY.
+- *Vigil* said a tag had followed you across several places in 96 of 200
+  hour-long sits at home, and missed a real follow across three busy
+  places. The landscape signature is 128 bits, a move must be seen twice
+  and is measured from where a place began. 0 of 200 sits now.
+- *Squall* called an ordinary 1/6/11 street jammed; overlap beside a busy
+  channel is degraded, never denial. *Karma* called a mesh satellite an
+  attack; a radio never heard announcing cannot be said to announce
+  nothing. *Watch* called a WPA3 router's housekeeping a forgery. *Harvest*
+  called band steering a harvest and missed a real one in a dense flat.
+  *Probe* joined strangers' phones into one person. A car ride no longer
+  counts as nine hundred steps.
+
+**The home screen claims only what the evidence says.** A full sightings
+book no longer hides a live attack behind an oversharing phone; a latched
+finding is coloured for what it is and named "something was up"; "now"
+means now; acknowledging reaches the book and a repeat alerts again; a
+tracker upgraded to FOLLOWING interrupts. Disarming a watch keeps its latch.
+
+**Grades see the whole posture.** WEP and open are told apart, enterprise
+and FT-PSK networks are graded, mixed TKIP/CCMP is seen as mixed, legacy
+WPA is named, and a WPS 2.0 router is no longer called PIN-exposed. Watch
+can lock on and Squall can grade from the watchtower ring; a silent
+microphone says so instead of QUIET; the device prints why it last reset.
+
+**Verified.** 199,661 host checks; fence, display and lens audits; the
+testers' own fixtures rerun against the fixed engines; three watchtower
+soaks on the bench with no dropped frames and a clean fence.
+
 ## v4.1.1 - tested on real air
 
 A bug-fix release. Two independent reviews of v4.1.0, then every screen the
