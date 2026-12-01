@@ -3998,6 +3998,7 @@ static void paint(const pharos_lens_t *active)
                 (void)active->display(&d);
             }
             pharos_hud_advice_page(active ? lens_caps(active) : "PHAROS",
+                                   d.band[0] ? d.band : "",
                                    d.advice[0] ? d.advice
                                                : "Nothing to act on yet.");
         }

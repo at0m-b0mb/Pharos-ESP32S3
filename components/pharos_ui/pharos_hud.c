@@ -173,7 +173,7 @@ static const char *s_l_purpose_txt;
 #define HUD_ADVICE_LINES 7
 #define HUD_ADVICE_CAP   40
 #define HUD_ADVICE_STEP  28
-static lv_obj_t *s_a_title, *s_a_line[HUD_ADVICE_LINES], *s_a_hint;
+static lv_obj_t *s_a_title, *s_a_band, *s_a_line[HUD_ADVICE_LINES], *s_a_hint;
 static lv_obj_t *s_l_ring, *s_l_track, *s_l_ceil;
 static uint8_t s_ribbon_level[PHAROS_DISP_HISTORY];
 
@@ -854,7 +854,10 @@ static void pulse_set(unsigned i, uint8_t level, uint32_t rgb)
     /* Older is dimmer, so the pulse reads as time flowing toward now. A flat
      * intensity made it read as a static pattern rather than as history. */
     const uint8_t age = (uint8_t)(90u + (165u * i) / (PHAROS_DISP_HISTORY - 1u));
-    lv_obj_set_style_bg_opa(s_l_pulse[i], level ? age : 90u, 0);
+    /* A quiet second is a faint tick on the baseline. At the old opacity a
+     * quiet minute drew a row of dashes that read as a broken element over
+     * the headline on every calm face. */
+    lv_obj_set_style_bg_opa(s_l_pulse[i], level ? age : 28u, 0);
     lv_obj_set_size(s_l_pulse[i], w, h);
     /* Bars grow upward from a common baseline, so the ANCHOR is the bar's
      * own centre - which moves as it grows. */
@@ -1836,6 +1839,9 @@ bool pharos_hud_create(void)
         /* The page's name in the accent, like every other page's header -
          * dim grey read as a footnote on a page that is otherwise empty. */
         s_a_title = mk_label(p, PS_TYPE_TITLE, C_ACCENT, 0, -150, "");
+        /* The verdict word the face showed, so the page is the face's own
+         * explanation and not one sentence floating in an empty circle. */
+        s_a_band = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, -116, "");
         for (unsigned i = 0; i < HUD_ADVICE_LINES; i++) {
             const int dy = (int)i * HUD_ADVICE_STEP;
             s_a_line[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0, dy, "");
@@ -2965,7 +2971,7 @@ void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
 
 /* ---- ADVICE ----------------------------------------------------------- */
 
-void pharos_hud_advice_page(const char *lens, const char *advice)
+void pharos_hud_advice_page(const char *lens, const char *band, const char *advice)
 {
     if (!s_built) {
         return;
@@ -2974,6 +2980,7 @@ void pharos_hud_advice_page(const char *lens, const char *advice)
     toast_tick();
 
     set_text_fit(s_a_title, PS_TYPE_TITLE, -150, lens ? lens : "");
+    set_text_fit(s_a_band, PS_TYPE_LABEL, -116, band ? band : "");
 
     char lines[HUD_ADVICE_LINES][HUD_ADVICE_CAP + 4];
     const unsigned n = ps_wrap(advice, HUD_ADVICE_CAP, &lines[0][0],

@@ -406,7 +406,7 @@ void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx,
  * across the wide middle. Reached by the same bottom-strip tap that leads to
  * the detail rows, one stop before them: verdict, then what to do, then the
  * numbers. */
-void pharos_hud_advice_page(const char *lens, const char *advice);
+void pharos_hud_advice_page(const char *lens, const char *band, const char *advice);
 
 /* The boot splash and the `screen test` command. */
 void pharos_hud_splash(const char *version, bool fence_clean);

@@ -245,9 +245,15 @@ static bool k_roster_display(struct pharos_lens_display *o)
     /* The gauge is the SHARE of devices with something exposed, which is a
      * real 0..100 with a meaning - not a threat score. A room full of clean
      * devices reads zero and a room where everything is open reads 100. */
+    /* A COUNT, NOT A GAUGE. With a score the face drew the keeper where
+     * the number goes, and "devices here" lost its number. The share of
+     * exposed devices lives on the numbers page; the ring is told below
+     * whether anything here is actionable. */
     o->score = (uint8_t)((bad * 100u) / n);
     o->ceiling = 100;
-    o->has_score = true;
+    o->has_score = false;
+    o->has_alert = true;
+    o->alert = actionable ? 1u : 0u;
 
     /* WHAT THIS MEANS ON THE HOME RING, WHICH IS NOT WHAT THE NUMBER SAYS.
      *

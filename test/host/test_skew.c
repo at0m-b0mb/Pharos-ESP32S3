@@ -115,7 +115,10 @@ static void test_skew_catches_a_swapped_radio(void)
     /* A DIFFERENT radio: its own crystal, and its own uptime, so the clock
      * jumps as well as changing rate. That is what a clone looks like. */
     uint64_t other = 900000000ull;
-    feed(&e, ap, t + SEC, 40, 70, &other, 300);
+    /* Long enough for the new rate to be seen twice: a jump alone is what a
+     * reboot looks like, so it starts the measurement over rather than
+     * accusing anybody. */
+    feed(&e, ap, t + SEC, 100, 70, &other, 300);
 
     psk_verdict_t v;
     psk_evaluate(&e, ap, &v);

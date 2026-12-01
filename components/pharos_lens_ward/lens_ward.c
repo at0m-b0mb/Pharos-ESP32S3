@@ -600,7 +600,7 @@ static bool k_ward_display(struct pharos_lens_display *o)
         snprintf(o->detail, sizeof(o->detail), "%u frames in earshot",
                  (unsigned)seen);
         snprintf(o->advice, sizeof(o->advice), "%s",
-                 "Press GUARD NEAREST to watch the strongest network here.");
+                 "Guard the strongest network here.");
         o->has_score = false;
         o->has_alert = true;
         o->alert = 0;
