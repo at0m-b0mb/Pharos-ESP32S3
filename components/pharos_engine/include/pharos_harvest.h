@@ -57,6 +57,11 @@ extern "C" {
 /* How soon after a disconnect a handshake counts as caused by it. Chosen to
  * cover a normal client's reconnect and little else. */
 #define PH_FORCE_WINDOW_US 3000000ull /* 3 s */
+/* Forced cycles accumulate only inside a burst: a harvesting tool kicks a
+ * client every few seconds, a band-steering router every few minutes. Six
+ * steers over ten minutes read "Clients are being knocked off and their
+ * handshakes taken" before this. */
+#define PH_FORCE_BURST_US 60000000ull /* 60 s */
 
 /* HOW LONG A PMKID SOLICITATION MAY GO UNANSWERED BEFORE IT IS ORPHANED.
  *
@@ -158,6 +163,7 @@ typedef struct {
     uint32_t pmkid_orphan; /* ... that no message 2 answered  */
 
     uint64_t last_deauth_us;
+    uint64_t last_forced_us; /* the previous forced cycle, for the burst rule */
     /* Separate from the timestamp above, because 0 is a perfectly good time:
      * a disconnect in the first microsecond of a sweep must arm the window
      * like any other. Using the timestamp itself as the sentinel silently
@@ -201,6 +207,7 @@ typedef struct {
     unsigned n;
 
     uint8_t heard[PH_MAX_HEARD][6];
+    uint8_t heard_next; /* round-robin slot when the table is full */
     unsigned heard_n;
 
     uint32_t m1_total, m1_pmkid; /* the PMKID sample, see PH_NOTE_NO_PMKID */

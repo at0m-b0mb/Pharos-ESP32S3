@@ -113,7 +113,26 @@ EXT_RAM_BSS_ATTR static psk_engine_t s_skew;
 
 static void census_event(const pharos_event_t *ev)
 {
-    if (!ev || ev->type != PHAROS_EV_DOT11) {
+    if (!ev) {
+        return;
+    }
+    if (ev->type == PHAROS_EV_WPS) {
+        /* The radio parses WPS once per BSSID and says whether the PIN
+         * method is exposed; this lens never read it, so PC_CAP_WPS_PIN
+         * was unreachable and a PIN-exposed router graded E, not F. */
+        if (s_lock && xSemaphoreTake(s_lock, 0) == pdTRUE) {
+            pc_ap_t *ap = table_find(ev->u.wps.bssid);
+            if (ap) {
+                ap->wps_present = true;
+                if (ev->u.wps.pin_exposed) {
+                    ap->wps_pin = true;
+                }
+            }
+            xSemaphoreGive(s_lock);
+        }
+        return;
+    }
+    if (ev->type != PHAROS_EV_DOT11) {
         return;
     }
 
@@ -164,7 +183,15 @@ static void census_event(const pharos_event_t *ev)
         /* An RSN element means a modern cipher suite in practice; TKIP-only
          * networks are vanishingly rare and would need the full pairwise list
          * to prove, so this is left as CCMP rather than guessed at. */
-        ap->ccmp_pairwise = true;
+        /* The ciphers and the AKM, from the frame. "An RSN element means
+         * CCMP" graded WPA2 mixed mode as pure CCMP. */
+        ap->tkip_pairwise = (f->sec_flags & PHAROS_SEC_F_TKIP) != 0;
+        ap->ccmp_pairwise = (f->sec_flags & PHAROS_SEC_F_CCMP) != 0 ||
+                            !(f->sec_flags & PHAROS_SEC_F_TKIP);
+        ap->akm_8021x = (f->sec_flags & PHAROS_SEC_F_AKM_8021X) != 0;
+    }
+    if (f->sec_flags & PHAROS_SEC_F_WPA1_IE) {
+        ap->wpa1_ie = true;
     }
     /* Sticky: some routers put WPS in their probe responses and not their
      * beacons (or the reverse), and re-reading it per frame swung the grade

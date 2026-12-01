@@ -183,6 +183,37 @@ static void test_motion_vehicle(void)
           "and it is honest that it cannot name the cause");
 }
 
+
+/* A RIDE IS NOT A WALK. Road vibration threw threshold crossings whose
+ * intervals happened to land in the gait band, and every one of them was a
+ * step: a car on a B-road "walked" 900 steps in twenty minutes. Steps are
+ * counted inside a rhythm now, and a ride opens the travelled gate by the
+ * vehicle clause the header always promised - while it lasts. */
+static void test_motion_a_ride_is_not_a_walk(void)
+{
+    banner("motion: a bumpy ride counts no steps, and still counts as going somewhere");
+    pm_engine_t e = {0};
+    pm_reset(&e);
+    pm_set_present(&e, true);
+    uint64_t t = T0;
+    t = feed(&e, t, 60.0, 0.0, 0.0, 10.0);     /* a minute on the desk */
+    const uint32_t mark = e.steps;
+    CHECK(!pm_has_travelled(&e, mark), "still: not travelled");
+    /* Twenty minutes of jolts: short stretches at rates in and out of the
+     * gait band, so no four intervals in a row are ever even. */
+    static const double jolt_hz[6] = { 1.2, 3.0, 0.9, 2.6, 1.7, 4.0 };
+    for (int m = 0; m < 20 * 40; m++) {
+        t = feed(&e, t, 1.5, jolt_hz[m % 6], 220.0, 60.0);
+    }
+    CHECK(e.steps - mark < 20u, "jolts are not steps (%u counted)", e.steps - mark);
+    CHECK(pm_has_travelled(&e, mark), "but a twenty-minute ride is going somewhere");
+    t = feed(&e, t, 60.0, 0.0, 0.0, 10.0);     /* parked, a minute still */
+    CHECK(!pm_has_travelled(&e, mark), "parked: the ride is over and the steps never happened");
+    /* ...and a real walk still counts. */
+    t = feed(&e, t, 30.0, 1.8, 400.0, 20.0);
+    CHECK(e.steps - mark >= 40u, "thirty seconds of walking counts (%u)", e.steps - mark);
+}
+
 /* Stopping has to be noticed promptly, or the gate stays open after somebody
  * sits down and a stationary tracker starts looking like a follower. */
 static void test_motion_stopping_is_noticed(void)
@@ -286,6 +317,7 @@ static void test_motion_degenerate(void)
 
 void test_motion(void)
 {
+    test_motion_a_ride_is_not_a_walk();
     test_motion_absent_is_not_still();
     test_motion_desk_is_still();
     test_motion_walking_counts_steps();

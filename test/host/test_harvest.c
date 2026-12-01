@@ -368,6 +368,97 @@ static const pharos_ev_dot11_t *ev_from_client(const uint8_t *bssid,
     return f;
 }
 
+
+/* BAND STEERING IS NOT HARVESTING. A dual-band router kicks its one sticky
+ * laptop off 2.4 GHz every couple of minutes; it comes straight back and
+ * does a fresh handshake, then uses the network. Six of those in ten
+ * minutes read "Clients are being knocked off and their handshakes taken". */
+static void test_harvest_band_steering_is_not_a_harvest(void)
+{
+    banner("harvest: a router steering one client, minutes apart, is not a harvest");
+    static const uint8_t ap[6] = { 0x3c, 0x22, 0xfb, 0, 0, 0x01 };
+    static const uint8_t lap[6] = { 0x34, 0x13, 0xe8, 0, 0, 0x02 };
+    ph_state_t s;
+    ph_reset(&s);
+    uint64_t t = 1000000ull;
+    for (int steer = 0; steer < 6; steer++) {
+        ph_observe(&s, ev_deauth(lap, ap), t);
+        ph_observe(&s, ev_eapol(1, false, ap, lap), t + 800000ull);
+        ph_observe(&s, ev_eapol(2, false, ap, lap), t + 820000ull);
+        for (int d = 0; d < 20; d++) {
+            ph_observe(&s, ev_from_client(ap, lap), t + 2000000ull + (uint64_t)d * 5000000ull);
+        }
+        t += 100000000ull; /* ~100 s between steers */
+    }
+    ph_context_t c = ctx_of(1000, false);
+    ph_verdict_t v;
+    ph_settle(&s, t);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.band < PH_BAND_SUSPECTED, "six steers over ten minutes read %s (forced %u)",
+          ph_band_name(v.band), (unsigned)v.forced_cycles);
+
+    /* ...six kicks in half a minute are the attack. */
+    ph_reset(&s);
+    t = 1000000ull;
+    for (int k = 0; k < 6; k++) {
+        ph_observe(&s, ev_deauth(lap, ap), t);
+        ph_observe(&s, ev_eapol(1, false, ap, lap), t + 800000ull);
+        ph_observe(&s, ev_eapol(2, false, ap, lap), t + 820000ull);
+        t += 5000000ull;
+    }
+    ph_settle(&s, t);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.band >= PH_BAND_SUSPECTED, "six kicks in thirty seconds read %s",
+          ph_band_name(v.band));
+}
+
+/* A DENSE FLAT. Thirty routers' beacons filled the "heard" table before any
+ * client spoke, so no client's silence counted and the PMKID harvest the
+ * engine exists for read SUSPECTED instead of LIKELY. */
+static void test_harvest_routers_do_not_fill_the_heard_table(void)
+{
+    banner("harvest: thirty routers heard first do not deafen it to clients");
+    static const uint8_t ap[6] = { 0x3c, 0x22, 0xfb, 0, 0, 0x01 };
+    ph_state_t s;
+    ph_reset(&s);
+    uint64_t t = 1000000ull;
+    for (int r = 0; r < 30; r++) {
+        pharos_ev_dot11_t *b = ev_slot();
+        b->type = PHAROS_FT_MGMT;
+        b->subtype = PHAROS_ST_BEACON;
+        b->a2[0] = 0x3c; b->a2[5] = (uint8_t)(0x10 + r);
+        memcpy(b->a3, b->a2, 6);
+        ph_observe(&s, b, t);
+        t += 10000ull;
+    }
+    CHECK_EQ(s.heard_n, 0);
+    /* Then the clientless attack: two radios soliciting PMKIDs, never
+     * finishing, across two networks. */
+    static const uint8_t ap2[6] = { 0x3c, 0x22, 0xfb, 0, 0, 0x02 };
+    for (int i = 0; i < 2; i++) {
+        uint8_t cl[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, (uint8_t)(0x50 + i) };
+        const uint8_t *nets[2] = { ap, ap2 };
+        for (int k = 0; k < 2; k++) {
+            /* associates, solicits a PMKID, never uses the network */
+            pharos_ev_dot11_t *a = ev_slot();
+            a->type = PHAROS_FT_MGMT;
+            a->subtype = PHAROS_ST_ASSOC_REQ;
+            memcpy(a->a1, nets[k], 6);
+            memcpy(a->a2, cl, 6);
+            memcpy(a->a3, nets[k], 6);
+            ph_observe(&s, a, t);
+            ph_observe(&s, ev_eapol(1, true, nets[k], cl), t + 100000ull);
+            t += 5000000ull;
+        }
+    }
+    ph_context_t c = ctx_of(1000, false);
+    ph_verdict_t v;
+    ph_settle(&s, t + 5000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.band == PH_BAND_HARVEST_LIKELY, "the harvest is still seen in a dense flat (%s %u)",
+          ph_band_name(v.band), v.score);
+}
+
 static void test_harvest_one_pmkid_is_a_tuesday(void)
 {
     banner("harvest: a single PMKID request is not an attack");
@@ -722,6 +813,8 @@ static void test_harvest_a_tick_between_m1_and_m2_is_not_an_orphan(void)
 
 void test_harvest(void)
 {
+    test_harvest_band_steering_is_not_a_harvest();
+    test_harvest_routers_do_not_fill_the_heard_table();
     test_eapol_pmkid_must_be_a_real_kde();
     test_harvest_a_tick_between_m1_and_m2_is_not_an_orphan();
     test_harvest_one_radio_many_networks();

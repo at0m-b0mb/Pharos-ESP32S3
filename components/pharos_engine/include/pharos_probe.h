@@ -123,6 +123,7 @@ typedef struct {
     char networks[PP_MAX_NETWORKS][PP_SSID_MAX + 1];
     uint8_t places[PP_MAX_NETWORKS];
     int8_t best_rssi;
+    int8_t last_rssi;     /* the most recent probe's level, for linking */
     bool in_use;
 } pp_device_t;
 
