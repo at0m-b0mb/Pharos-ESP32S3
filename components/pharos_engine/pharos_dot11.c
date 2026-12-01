@@ -192,6 +192,12 @@ const uint8_t *pharos_dot11_find_ie_from(const uint8_t *body, size_t len,
     return NULL;
 }
 
+bool pharos_dot11_privacy(const uint8_t *body, size_t len)
+{
+    /* timestamp 8 + interval 2, then capability, little-endian. */
+    return body && len >= BEACON_FIXED && (body[10] & 0x10u) != 0;
+}
+
 bool pharos_dot11_has_vendor_ie(const uint8_t *body, size_t len, size_t start,
                                 const uint8_t oui[3], uint8_t type)
 {
@@ -246,6 +252,15 @@ bool pharos_dot11_rsn(const uint8_t *body, size_t len, pharos_rsn_t *out)
     const uint16_t pw_count = rd16(rsn + off);
     off += 2;
     if (pw_count > 16u || off + (size_t)pw_count * 4u > ie_len) return true;
+    for (uint16_t i = 0; i < pw_count; i++) {
+        const uint8_t *s = rsn + off + (size_t)i * 4u;
+        /* 00-0F-AC cipher suites: 2 = TKIP, 4 = CCMP-128, 8/9 = GCMP,
+         * 10 = CCMP-256. Census grades mixed mode and TKIP-only from this. */
+        if (s[0] == 0x00 && s[1] == 0x0F && s[2] == 0xAC) {
+            if (s[3] == 2) out->tkip_pairwise = true;
+            if (s[3] == 4 || s[3] == 8 || s[3] == 9 || s[3] == 10) out->ccmp_pairwise = true;
+        }
+    }
     off += (size_t)pw_count * 4u;
 
     if (off + 2u > ie_len) return true;
@@ -254,11 +269,21 @@ bool pharos_dot11_rsn(const uint8_t *body, size_t len, pharos_rsn_t *out)
     if (akm_count > 16u || off + (size_t)akm_count * 4u > ie_len) return true;
     for (uint16_t i = 0; i < akm_count; i++) {
         const uint8_t *s = rsn + off + (size_t)i * 4u;
-        /* 00-0F-AC suite selectors: 2 = PSK, 8 = SAE, 18 = OWE. */
+        /* 00-0F-AC AKM selectors. PSK and its FT / SHA-256 variants are
+         * one posture; so are SAE and FT-SAE; 802.1X and its variants are
+         * enterprise. Every corporate SSID and every FT-PSK mesh read as
+         * "unrecognised authentication - not graded" before this. */
         if (s[0] == 0x00 && s[1] == 0x0F && s[2] == 0xAC) {
-            if (s[3] == 2) out->has_psk = true;
-            if (s[3] == 8) out->has_sae = true;
-            if (s[3] == 18) out->has_owe = true;
+            switch (s[3]) {
+            case 2: case 4: case 6:            out->has_psk = true;   break;
+            case 8: case 9:                    out->has_sae = true;   break;
+            case 18:                           out->has_owe = true;   break;
+            case 1: case 3: case 5: case 11: case 12: case 13:
+                                               out->has_8021x = true; break;
+            default:                           out->has_other_akm = true; break;
+            }
+        } else {
+            out->has_other_akm = true;
         }
     }
     off += (size_t)akm_count * 4u;

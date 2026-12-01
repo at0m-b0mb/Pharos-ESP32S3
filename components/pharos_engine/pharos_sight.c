@@ -18,6 +18,8 @@ static bool same_addr(const psg_item_t *it, const uint8_t addr[6])
     return it->has_addr && addr && memcmp(it->addr, addr, 6) == 0;
 }
 
+static int rank(uint8_t cat);
+
 bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
               const uint8_t addr[6], uint64_t now_us)
 {
@@ -57,22 +59,47 @@ bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
             if (name && *name) {
                 snprintf(it->name, sizeof(it->name), "%s", name);
             }
-        } else if (name && *name && it->name[0] == '\0') {
+        } else if (name && *name &&
+                   (it->name[0] == '\0' ||
+                    (it->has_addr && conf == (ph_conf_t)it->conf))) {
+            /* A device's line may change; an entry without an address is
+             * named by its line, so that one stays. */
             snprintf(it->name, sizeof(it->name), "%s", name);
+        }
+        if (!it->has_addr) {
+            it->acked = false; /* noted again: a new episode */
         }
         return false;
     }
 
+    psg_item_t *it = NULL;
     if (b->n >= PSG_MAX) {
-        /* FULL IS REPORTED, NOT HIDDEN. The counters stop rising and the
-         * caller has to say so; a number that quietly plateaus is a lie that
-         * looks like calm. */
+        /* FULL IS REPORTED, NOT HIDDEN - and a full book must still take the
+         * thing that matters most. The lowest-ranked, longest-unheard entry
+         * makes way for anything that outranks it; nothing is evicted for an
+         * equal or lesser thing. Counters stop rising for what could not be
+         * held, and `full` says so. */
         b->full = true;
-        return false;
+        int victim = -1;
+        for (unsigned i = 0; i < b->n; i++) {
+            const psg_item_t *c = &b->it[i];
+            if (victim < 0 || rank(c->cat) < rank(b->it[victim].cat) ||
+                (rank(c->cat) == rank(b->it[victim].cat) &&
+                 c->last_us < b->it[victim].last_us)) {
+                victim = (int)i;
+            }
+        }
+        if (victim < 0 || rank(cat) <= rank(b->it[victim].cat)) {
+            return false;
+        }
+        it = &b->it[victim];
+        const uint16_t gen = (uint16_t)(it->gen + 1u);
+        memset(it, 0, sizeof(*it));
+        it->gen = gen;
+    } else {
+        it = &b->it[b->n++];
+        memset(it, 0, sizeof(*it));
     }
-
-    psg_item_t *it = &b->it[b->n++];
-    memset(it, 0, sizeof(*it));
     it->cat = (uint8_t)cat;
     it->conf = (uint8_t)conf;
     if (name && *name) {
@@ -127,6 +154,33 @@ static int rank(uint8_t cat)
     }
 }
 
+void psg_acknowledge(psg_t *b)
+{
+    if (!b) {
+        return;
+    }
+    for (unsigned i = 0; i < b->n; i++) {
+        if (!b->it[i].has_addr) {
+            b->it[i].acked = true;
+        }
+    }
+}
+
+bool psg_unacked(const psg_t *b, pcat_cat_t cat, ph_conf_t filter)
+{
+    if (!b) {
+        return false;
+    }
+    for (unsigned i = 0; i < b->n; i++) {
+        const psg_item_t *it = &b->it[i];
+        if (it->cat == (uint8_t)cat && !it->acked &&
+            ph_alert_passes((ph_conf_t)it->conf, filter)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 const psg_item_t *psg_worst(const psg_t *b, ph_conf_t filter)
 {
     if (!b) {
@@ -135,7 +189,7 @@ const psg_item_t *psg_worst(const psg_t *b, ph_conf_t filter)
     const psg_item_t *best = NULL;
     for (unsigned i = 0; i < b->n; i++) {
         const psg_item_t *it = &b->it[i];
-        if (!ph_alert_passes((ph_conf_t)it->conf, filter)) {
+        if (!ph_alert_passes((ph_conf_t)it->conf, filter) || it->acked) {
             continue;
         }
         if (!best) {

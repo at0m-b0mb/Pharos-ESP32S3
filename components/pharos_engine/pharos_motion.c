@@ -74,8 +74,18 @@ void pm_observe(pm_engine_t *e, int32_t x_mg, int32_t y_mg, int32_t z_mg,
      * in evaluate() because the answer is "since when", which only the sample
      * stream knows. */
     const int32_t swing = (filtered < 0) ? -filtered : filtered;
+    e->last_us = t_us;
     if (swing > PM_STILL_BAND / 2 || !e->last_move_us) {
         e->last_move_us = t_us;
+    }
+    /* The vehicle clause keeps its own clock, at the state's own threshold:
+     * a parked car's idle shake sits above half the band and kept "a
+     * stretch of motion" alive for as long as the engine ran. */
+    if (swing >= PM_STILL_BAND) {
+        if (!e->strong_move_us || t_us - e->strong_move_us > 2000000ull) {
+            e->move_start_us = t_us;
+        }
+        e->strong_move_us = t_us;
     }
 
     e->recent[e->head] = filtered;
@@ -96,7 +106,6 @@ void pm_observe(pm_engine_t *e, int32_t x_mg, int32_t y_mg, int32_t z_mg,
             const uint64_t dt_us = t_us - e->last_step_us;
             const uint32_t dt_ms = (uint32_t)(dt_us / 1000ull);
             if (dt_ms >= PM_STEP_MIN_MS && dt_ms <= PM_STEP_MAX_MS) {
-                e->steps++;
                 e->step_intervals_ms += dt_ms;
                 e->step_interval_n++;
                 e->recent_ms[e->recent_head] = (uint16_t)dt_ms;
@@ -104,11 +113,32 @@ void pm_observe(pm_engine_t *e, int32_t x_mg, int32_t y_mg, int32_t z_mg,
                 if (e->recent_n < PM_GAIT_RUN) {
                     e->recent_n++;
                 }
+                /* A STEP IS COUNTED ONLY INSIDE A RHYTHM. Any crossing whose
+                 * interval fell in the gait band used to count, so a car on
+                 * a B-road "walked" 900 steps in twenty minutes and the gate
+                 * that asks "has this person gone anywhere" opened on how
+                 * bumpy the road was. The intervals have to run even, as
+                 * the state test already demands; the first few of a walk
+                 * are credited when the run is established. */
+                uint16_t lo = 0xFFFFu, hi = 0;
+                for (uint8_t k = 0; k < e->recent_n; k++) {
+                    if (e->recent_ms[k] < lo) lo = e->recent_ms[k];
+                    if (e->recent_ms[k] > hi) hi = e->recent_ms[k];
+                }
+                const bool even = (uint32_t)hi * 100u <=
+                                  (uint32_t)lo * (100u + PM_GAIT_SPREAD_PCT);
+                if (e->recent_n >= PM_GAIT_MIN_RUN && even) {
+                    e->steps += e->in_gait ? 1u : e->recent_n;
+                    e->in_gait = true;
+                } else {
+                    e->in_gait = false;
+                }
             } else {
                 /* Out of band breaks the rhythm, and a broken rhythm is the
                  * whole difference between a walk and a series of jolts. */
                 e->recent_n = 0;
                 e->recent_head = 0;
+                e->in_gait = false;
             }
             /* Either way this is the new reference - two fast jolts must not
              * later combine into one plausible interval. */
@@ -223,6 +253,14 @@ bool pm_has_travelled(const pm_engine_t *e, uint32_t since_steps)
          * A board without an IMU must not have every "did you move" question
          * answered "no" - that would silently disable the callers that use
          * this as a gate. Absent means unknown, and unknown must not block. */
+        return true;
+    }
+    /* The vehicle clause the header promises: a stretch of motion without
+     * a gait, still going, that has lasted a minute. */
+    if (e->strong_move_us && e->last_us >= e->strong_move_us &&
+        e->last_us - e->strong_move_us < 2000000ull &&
+        e->strong_move_us > e->move_start_us &&
+        e->strong_move_us - e->move_start_us >= 60000000ull) {
         return true;
     }
     if (e->steps < since_steps) {

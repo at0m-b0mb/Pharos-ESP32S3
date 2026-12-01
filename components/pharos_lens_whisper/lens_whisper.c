@@ -206,6 +206,19 @@ static void whisper_tick(uint32_t dt_ms)
 static bool k_whisper_display(struct pharos_lens_display *o)
 {
     pac_verdict_t v = s_verdict;
+    if (v.notes & PAC_NOTE_DEAF) {
+        /* The band said QUIET and the advice "Nothing above the room" over a
+         * microphone that was not answering: a false all-clear. */
+        snprintf(o->big, sizeof(o->big), "--");
+        snprintf(o->band, sizeof(o->band), "MIC SILENT");
+        snprintf(o->detail, sizeof(o->detail), "the microphone is not answering");
+        snprintf(o->advice, sizeof(o->advice),
+                 "I cannot hear the room at all, so nothing here is a reading.");
+        o->has_score = false;
+        o->has_alert = true;
+        o->alert = 1;
+        return true;
+    }
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pac_band_name(v.band));
     if (v.notes & PAC_NOTE_DEAF) {

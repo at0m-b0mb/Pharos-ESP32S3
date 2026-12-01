@@ -113,7 +113,26 @@ EXT_RAM_BSS_ATTR static psk_engine_t s_skew;
 
 static void census_event(const pharos_event_t *ev)
 {
-    if (!ev || ev->type != PHAROS_EV_DOT11) {
+    if (!ev) {
+        return;
+    }
+    if (ev->type == PHAROS_EV_WPS) {
+        /* The radio parses WPS once per BSSID and says whether the PIN
+         * method is exposed; this lens never read it, so PC_CAP_WPS_PIN
+         * was unreachable and a PIN-exposed router graded E, not F. */
+        if (s_lock && xSemaphoreTake(s_lock, 0) == pdTRUE) {
+            pc_ap_t *ap = table_find(ev->u.wps.bssid);
+            if (ap) {
+                ap->wps_present = true;
+                if (ev->u.wps.pin_exposed) {
+                    ap->wps_pin = true;
+                }
+            }
+            xSemaphoreGive(s_lock);
+        }
+        return;
+    }
+    if (ev->type != PHAROS_EV_DOT11) {
         return;
     }
 
@@ -140,7 +159,7 @@ static void census_event(const pharos_event_t *ev)
     if (f->ie_count) {
         ap->ie_count = f->ie_count;
     }
-    ap->privacy = (f->flags & PHAROS_DOT11_F_PROTECTED) != 0;
+    ap->privacy = (f->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0; /* the capability bit */
 
     /* Name and posture, now that the hot path carries them. Before v1.13.0
      * this record was left empty and the grading engines - which correctly
@@ -164,7 +183,15 @@ static void census_event(const pharos_event_t *ev)
         /* An RSN element means a modern cipher suite in practice; TKIP-only
          * networks are vanishingly rare and would need the full pairwise list
          * to prove, so this is left as CCMP rather than guessed at. */
-        ap->ccmp_pairwise = true;
+        /* The ciphers and the AKM, from the frame. "An RSN element means
+         * CCMP" graded WPA2 mixed mode as pure CCMP. */
+        ap->tkip_pairwise = (f->sec_flags & PHAROS_SEC_F_TKIP) != 0;
+        ap->ccmp_pairwise = (f->sec_flags & PHAROS_SEC_F_CCMP) != 0 ||
+                            !(f->sec_flags & PHAROS_SEC_F_TKIP);
+        ap->akm_8021x = (f->sec_flags & PHAROS_SEC_F_AKM_8021X) != 0;
+    }
+    if (f->sec_flags & PHAROS_SEC_F_WPA1_IE) {
+        ap->wpa1_ie = true;
     }
     /* Sticky: some routers put WPS in their probe responses and not their
      * beacons (or the reverse), and re-reading it per frame swung the grade
@@ -416,16 +443,14 @@ static bool k_census_display(struct pharos_lens_display *o)
      * the home ring turned that into a red dot and a screen shouting ALERT,
      * which is the alarm-inventing this project refuses everywhere else.
      *
-     * So the ring is told directly: worth knowing, never an alarm. The one
-     * exception is an OPEN network carrying traffic, which is a live exposure
-     * rather than a weak configuration - and even that is ELEVATED, not an
-     * attack in progress. */
+     * So the ring is told directly: worth knowing, never more. */
     o->has_alert = true;
-    if (v.caps_applied & PC_CAP_OPEN) {
-        /* A network with no key at all is a live exposure rather than a weak
-         * configuration - and still not an attack in progress. */
-        o->alert = 2u;
-    } else if (v.caps_applied) {
+    if (v.caps_applied) {
+        /* Worth knowing, never more: an open network nearby is ordinary in
+         * any cafe, and as ELEVATED it put "something is up" on the home
+         * ring for as long as a neighbour's open Wi-Fi was in range. The
+         * grade and the advice say what it is; the ring says "worth a
+         * look". */
         o->alert = 1u;
     } else {
         /* NOTHING ACTIONABLE FOUND IS NOT "WORTH KNOWING".

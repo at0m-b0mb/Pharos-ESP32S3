@@ -107,9 +107,10 @@ static void test_vigil_tag_list(void)
      * to have genuinely turned over before it calls this a new PLACE, which is
      * what stops a device being called a follower for sitting on one desk. */
     pv_observe_locale(&s, 0xAAAAAAAAu, T + 60000000ull);
+    pv_observe_locale(&s, 0xAAAAAAAAu, T + 80000000ull); /* confirmed */
     for (int i = 0; i < 6; i++) {
         pv_observe_adv(&s, follow_addr, 1, -60, tile_adv, sizeof(tile_adv),
-                       T + 61000000ull + (uint64_t)i * 1000000ull);
+                       T + 81000000ull + (uint64_t)i * 1000000ull);
     }
 
     pv_tag_t t;
@@ -187,7 +188,10 @@ static void feed_three_locales(pv_state_t *s, uint64_t base)
 
     for (unsigned loc = 0; loc < 3u; loc++) {
         const uint64_t at = base + (uint64_t)loc * 60000000ull;
+        /* Two windows of the new landscape: a move is confirmed, never
+         * taken from one window (see PV_LOCALE_CONFIRM). */
         pv_observe_locale(s, sig[loc], at);
+        pv_observe_locale(s, sig[loc], at + 20000000ull);
         for (int i = 0; i < 6; i++) {
             pv_observe_adv(s, follow, 1, -60, tile_adv, sizeof(tile_adv),
                            at + (uint64_t)i * 1000000ull);
@@ -442,6 +446,7 @@ static void test_vigil_two_places_outrank_a_full_table(void)
      * arrival and then goes quiet, so it holds the OLDEST last_us of the
      * thirty-two - it is what the eviction scan picks as "worst". */
     pv_observe_locale(&s, sig_b, 10 * MIN);
+    pv_observe_locale(&s, sig_b, 10 * MIN + 20000000ull); /* confirmed */
     const uint8_t lost2 = mk_findmy(true);
     see(&s, 0x00, lost2, 10 * MIN);
     const uint8_t tile2 = mk_service(0xFEED);
@@ -480,6 +485,7 @@ static void test_vigil_two_places_outrank_a_full_table(void)
      * verdict out of "stayed with you" and into "followed you". A tag evicted
      * at place two cannot do that: it comes back as a first sighting. */
     pv_observe_locale(&s, sig_c, 20 * MIN);
+    pv_observe_locale(&s, sig_c, 20 * MIN + 20000000ull); /* confirmed */
     const uint8_t lost3 = mk_findmy(true);
     see(&s, 0x00, lost3, 20 * MIN);
     const uint8_t lost4 = mk_findmy(true);
@@ -674,7 +680,8 @@ static void test_vigil_an_evicted_entry_still_counts_its_locale(void)
     /* AND IT ACCRUES FROM THERE like any other tag: a second place is a
      * second place, which is what the following verdict is built on. */
     pv_observe_locale(&s, 0xF0F0F0F0u, 20000000ull);
-    see(&s, 0xC1, len, 21000000ull);
+    pv_observe_locale(&s, 0xF0F0F0F0u, 40000000ull); /* confirmed */
+    see(&s, 0xC1, len, 41000000ull);
     for (unsigned i = 0; i < PV_MAX_TAGS; i++) {
         if (s.tags[i].in_use && s.tags[i].addr[5] == 0xC1) {
             CHECK(s.tags[i].n_locales >= 2u,
@@ -685,8 +692,69 @@ static void test_vigil_an_evicted_entry_still_counts_its_locale(void)
 }
 
 
+
+/* THE PLACES A PERSON WOULD NAME. Replayed the way the lens hears them:
+ * busy places with ~28 networks each, a home with neighbours at the edge
+ * of range - with the wide signature the lens now folds into. */
+static void wide_sig(uint32_t out[PV_SIG_WORDS], unsigned n_aps, uint32_t *rng)
+{
+    memset(out, 0, sizeof(uint32_t) * PV_SIG_WORDS);
+    for (unsigned i = 0; i < n_aps; i++) {
+        *rng = *rng * 1103515245u + 12345u;
+        const unsigned bit = (*rng >> 8) % (32u * PV_SIG_WORDS);
+        out[bit / 32u] |= 1u << (bit % 32u);
+    }
+}
+
+static void test_vigil_places_as_a_person_names_them(void)
+{
+    banner("vigil: places are recognised in busy air, and not invented at home");
+    const uint8_t tile_adv[] = { 0x03, 0x16, 0xED, 0xFE };
+    static const uint8_t tag[6] = { 0x22, 0, 0, 0, 0, 0x33 };
+
+    /* Three busy places, 28 networks each, 20 minutes in each. */
+    pv_state_t s;
+    pv_reset(&s);
+    uint32_t rng = 5u;
+    uint32_t place[3][PV_SIG_WORDS];
+    for (unsigned p = 0; p < 3; p++) wide_sig(place[p], 28, &rng);
+    uint64_t t = 1000000ull;
+    for (unsigned p = 0; p < 3; p++) {
+        for (unsigned w = 0; w < 60; w++) { /* 60 windows of 20 s */
+            pv_observe_locale_wide(&s, place[p], t);
+            pv_observe_adv(&s, tag, 1, -60, tile_adv, sizeof(tile_adv), t + 500000ull);
+            t += 20000000ull;
+        }
+    }
+    pv_set_moved(&s, true);
+    pv_verdict_t v;
+    pv_evaluate(&s, t, &v);
+    CHECK_EQ(s.n_locales, 3);
+    CHECK(v.band == PV_BAND_FOLLOWING, "a tag across three busy places reads %s",
+          pv_band_name(v.band));
+
+    /* Home: one strong router and two more, four neighbours heard in about
+     * half the windows. An hour. */
+    pv_reset(&s);
+    uint32_t home[PV_SIG_WORDS];
+    wide_sig(home, 3, &rng);
+    t = 1000000ull;
+    for (unsigned w = 0; w < 180; w++) {
+        uint32_t sig[PV_SIG_WORDS];
+        memcpy(sig, home, sizeof(sig));
+        for (unsigned nb = 0; nb < 4; nb++) {
+            rng = rng * 1103515245u + 12345u;
+            if ((rng >> 8) & 1u) sig[nb % PV_SIG_WORDS] |= 1u << (20u + nb);
+        }
+        pv_observe_locale_wide(&s, sig, t);
+        t += 20000000ull;
+    }
+    CHECK_EQ(s.n_locales, 1);
+}
+
 void test_vigil(void)
 {
+    test_vigil_places_as_a_person_names_them();
     test_vigil_an_evicted_entry_still_counts_its_locale();
     test_vigil_a_recognised_decoy_cannot_hide_a_tracker();
     test_vigil_short_findmy_is_not_separated();
@@ -764,6 +832,7 @@ void test_vigil(void)
      * now interesting - but ONE move is still a coincidence, so it is capped
      * below the alarm. */
     pv_observe_locale(&s, 0xF0F0F0F0, 25 * MIN);
+    pv_observe_locale(&s, 0xF0F0F0F0, 25 * MIN + 20000000ull); /* confirmed */
     {
         const uint8_t n = mk_findmy(true);
         for (int r = 0; r < 10; r++) {
@@ -780,6 +849,7 @@ void test_vigil(void)
 
     /* A third distinct place. Now it is travelling with you. */
     pv_observe_locale(&s, 0x00FF00FF, 60 * MIN);
+    pv_observe_locale(&s, 0x00FF00FF, 60 * MIN + 20000000ull); /* confirmed */
     {
         const uint8_t n = mk_findmy(true);
         for (int r = 0; r < 10; r++) {

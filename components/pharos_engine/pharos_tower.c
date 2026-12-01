@@ -214,8 +214,8 @@ int ptw_turn(ptw_state_st *s, uint64_t now_us, bool hold, bool *changed)
      * the confidence ceiling most needs the airtime. The caller says when the
      * active watch is earning its slice, and the tower simply waits. */
     const uint64_t slice = (uint64_t)s->dwell_ms * 1000ull;
-    const bool slice_done =
-        (now_us >= s->handover_us) && (now_us - s->handover_us >= slice);
+    const bool slice_done = s->advance ||
+        ((now_us >= s->handover_us) && (now_us - s->handover_us >= slice));
 
     if (!slice_done) {
         return (int)s->cursor; /* mid-slice; nothing to decide */
@@ -225,12 +225,13 @@ int ptw_turn(ptw_state_st *s, uint64_t now_us, bool hold, bool *changed)
      * only so many times in a row. An unbounded hold starves the whole ring,
      * and it does so quietest where it matters most: the other watches simply
      * never run, and their dots stay hollow forever. */
-    if (hold && s->held < PTW_MAX_HOLD_SLICES) {
+    if (hold && !s->advance && s->held < PTW_MAX_HOLD_SLICES) {
         s->held++;
         s->handover_us = now_us; /* extend, do not accumulate debt */
         return (int)s->cursor;
     }
     s->held = 0;
+    s->advance = false;
 
     const unsigned was = s->cursor;
     /* Two full sweeps at most: one to find the next watch due on this lap, and
@@ -289,9 +290,9 @@ bool ptw_set_armed(ptw_state_st *s, unsigned i, bool armed)
         s->w[i].state = PTW_UNKNOWN;
         s->w[i].score = 0;
     } else if (s->cursor == i) {
-        /* It was holding the radio. Let the next turn move on rather than
-         * leaving the cursor on something that is no longer running. */
-        s->handover_us = 0;
+        /* It was holding the radio. The next turn moves on; zeroing the
+         * clock here replayed the first-call path and restarted the lap. */
+        s->advance = true;
     }
     return true;
 }
@@ -386,7 +387,10 @@ void ptw_summarise(const ptw_state_st *s, uint64_t now_us, ptw_summary_t *out)
      * show. */
     for (unsigned i = 0; i < s->n; i++) {
         const ptw_watch_t *w = &s->w[i];
-        if (!w->armed || w->peak_state < PTW_ELEVATED) {
+        /* Armed or not: a latch is history, and disarming a watch must not
+         * quietly drop what it was holding. Only an acknowledgement clears
+         * one. */
+        if (w->peak_state < PTW_ELEVATED) {
             continue;
         }
         if (w->peak_state > out->latched_state) {
@@ -410,6 +414,10 @@ void ptw_summarise(const ptw_state_st *s, uint64_t now_us, ptw_summary_t *out)
         out->headline = "SOMETHING HAPPENED";
     } else if (out->worst == PTW_ELEVATED) {
         out->headline = "something is up";
+    } else if (out->latched_state >= PTW_ELEVATED) {
+        /* A real finding, earlier. This fell through to "all quiet" under
+         * an orange ring: two claims that cannot both hold. */
+        out->headline = "something was up";
     } else if (out->worst == PTW_NOTED) {
         out->headline = "worth a look";
     } else if (!out->armed) {

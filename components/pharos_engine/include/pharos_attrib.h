@@ -85,7 +85,7 @@ const char *pat_tool_name(pat_tool_t t);
 
 typedef struct {
     uint8_t mac[6];
-    int16_t sum_rssi;    /* running mean, kept as sum/count to stay integer */
+    int32_t sum_rssi;    /* sum/count: int16 overflowed after ~550 frames  */
     uint16_t frames;
     int8_t rssi_min, rssi_max;
     bool used;

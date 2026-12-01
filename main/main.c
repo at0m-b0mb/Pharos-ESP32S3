@@ -121,6 +121,12 @@ void app_main(void)
      * - cannot be answered by a sensor that only runs while one screen is
      * open. See pharos_sense.h. */
     pharos_sense_start();
+    {
+        /* Said once at boot and kept by `diag`, so a restart nobody saw
+         * still explains itself. */
+        extern const char *pharos_reset_reason_name(void);
+        ESP_LOGI("boot", "last reset: %s", pharos_reset_reason_name());
+    }
 
     pharos_ui_run(&bsp, fence_ok);
 }

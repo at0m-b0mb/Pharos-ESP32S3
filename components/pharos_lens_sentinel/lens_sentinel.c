@@ -156,7 +156,7 @@ static void sentinel_event(const pharos_event_t *ev)
     ap->beacons++;
     ap->rssi = f->rssi;
     ap->channel = f->ap_channel ? f->ap_channel : f->channel; /* the AP's own */
-    ap->privacy = (f->flags & PHAROS_DOT11_F_PROTECTED) != 0;
+    ap->privacy = (f->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0; /* the capability bit */
 
     /* Name and posture, now that the hot path carries them. Before v1.13.0
      * this record was left empty and the grading engines - which correctly
@@ -180,7 +180,15 @@ static void sentinel_event(const pharos_event_t *ev)
         /* An RSN element means a modern cipher suite in practice; TKIP-only
          * networks are vanishingly rare and would need the full pairwise list
          * to prove, so this is left as CCMP rather than guessed at. */
-        ap->ccmp_pairwise = true;
+        /* The ciphers and the AKM, from the frame. "An RSN element means
+         * CCMP" graded WPA2 mixed mode as pure CCMP. */
+        ap->tkip_pairwise = (f->sec_flags & PHAROS_SEC_F_TKIP) != 0;
+        ap->ccmp_pairwise = (f->sec_flags & PHAROS_SEC_F_CCMP) != 0 ||
+                            !(f->sec_flags & PHAROS_SEC_F_TKIP);
+        ap->akm_8021x = (f->sec_flags & PHAROS_SEC_F_AKM_8021X) != 0;
+    }
+    if (f->sec_flags & PHAROS_SEC_F_WPA1_IE) {
+        ap->wpa1_ie = true;
     }
     /* Sticky: some routers put WPS in their probe responses and not their
      * beacons (or the reverse), and re-reading it per frame swung the grade

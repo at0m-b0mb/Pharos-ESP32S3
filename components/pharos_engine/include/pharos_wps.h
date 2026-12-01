@@ -76,6 +76,7 @@ extern "C" {
 #define PWPS_ATTR_VERSION        0x104A
 #define PWPS_ATTR_PRIMARY_DEV    0x1054
 #define PWPS_ATTR_AP_LOCKED      0x1057
+#define PWPS_ATTR_VENDOR_EXT     0x1049 /* WFA 00:37:2A: Version2 lives here */
 
 /* Config-method bits that constitute a PIN. Push-button is deliberately not
  * among them: it is the one method the PIN flaw does not reach. */
@@ -94,7 +95,8 @@ typedef struct {
     char device_name[PWPS_STR_MAX + 1];
 
     uint16_t config_methods;
-    uint8_t version;    /* 0x10 = 1.0, 0x20 = 2.0; 0 = not stated */
+    uint8_t version;    /* the Version attribute: 0x10 on 2.0 devices too */
+    uint8_t version2;   /* WFA Version2 subelement: 0x20 = WPS 2.0; 0 = absent */
     uint8_t state;      /* 1 = not configured, 2 = configured     */
     bool locked;        /* AP setup locked                        */
     bool has_locked;    /* ...was actually stated                 */

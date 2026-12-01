@@ -18,6 +18,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include <stdlib.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -322,6 +323,29 @@ static int cli_forward(int argc, char **argv)
 
 /* `diag` - why is the screen black? The device should be able to answer that
  * itself rather than making somebody read a boot log they may not have kept. */
+
+/* WHY THE DEVICE LAST STARTED. A reboot nobody saw leaves nothing to read
+ * unless the device itself says why; one happened on the bench on
+ * 2026-11-30 and the reason was lost. */
+const char *pharos_reset_reason_name(void)
+{
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   return "power on";
+    case ESP_RST_EXT:       return "external reset pin";
+    case ESP_RST_SW:        return "software reset";
+    case ESP_RST_PANIC:     return "PANIC (crash)";
+    case ESP_RST_INT_WDT:   return "INTERRUPT WATCHDOG";
+    case ESP_RST_TASK_WDT:  return "TASK WATCHDOG";
+    case ESP_RST_WDT:       return "other watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep sleep wake";
+    case ESP_RST_BROWNOUT:  return "BROWNOUT (power dipped)";
+    case ESP_RST_SDIO:      return "SDIO";
+    case ESP_RST_USB:       return "USB";
+    case ESP_RST_JTAG:      return "JTAG";
+    default:                return "unknown";
+    }
+}
+
 static int cli_diag(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -369,6 +393,8 @@ static int cli_diag(int argc, char **argv)
 
     pharos_tx_fence_t f;
     pharos_radio_fence_status(&f);
+    printf("last reset: %s, %llu s ago\n", pharos_reset_reason_name(),
+           (unsigned long long)(esp_timer_get_time() / 1000000ull));
     printf("fence     : %s (trips=%u)\n",
            (f.wrap_linked && f.ble_observer_only && f.tx_symbols_absent &&
             f.tx_attempts == 0) ? "clean - receive-only" : "BREACH",

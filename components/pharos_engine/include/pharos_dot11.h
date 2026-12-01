@@ -78,6 +78,10 @@ typedef struct {
     bool has_sae;      /* WPA3-Personal AKM present  */
     bool has_psk;      /* WPA2-PSK AKM present       */
     bool has_owe;      /* Opportunistic Wireless Encryption */
+    bool has_8021x;    /* an enterprise AKM (802.1X / FT / SHA-256 variants) */
+    bool has_other_akm;/* an AKM this parser does not know             */
+    bool tkip_pairwise;/* TKIP offered as a pairwise cipher            */
+    bool ccmp_pairwise;/* CCMP or GCMP offered                         */
 } pharos_rsn_t;
 
 /* body points just past the 24-byte MAC header of a beacon/probe response,
@@ -85,6 +89,10 @@ typedef struct {
  * the remaining length. Tolerant of truncation: a malformed element chain
  * stops the walk instead of reading past the buffer. */
 bool pharos_dot11_rsn(const uint8_t *body, size_t len, pharos_rsn_t *out);
+
+/* The Privacy bit of a beacon or probe response body (capability field,
+ * bit 4): the network needs a key. False for a body too short to say. */
+bool pharos_dot11_privacy(const uint8_t *body, size_t len);
 
 /* Is there a vendor-specific element (221) with this OUI and type ANYWHERE
  * in the chain from `start`? Not just the first one: an access point carries

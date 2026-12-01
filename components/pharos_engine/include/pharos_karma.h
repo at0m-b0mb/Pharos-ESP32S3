@@ -82,6 +82,7 @@ typedef enum {
 #define PK_NOTE_MULTI_SSID (1u << 2) /* answers for many, announces them   */
 #define PK_NOTE_LOCAL_MAC  (1u << 3) /* locally administered address       */
 #define PK_NOTE_TABLE_FULL (1u << 4) /* more names than we can track       */
+#define PK_NOTE_UNHEARD    (1u << 5) /* responder's beacons never decoded  */
 
 typedef struct {
     uint16_t dwell_permil;
