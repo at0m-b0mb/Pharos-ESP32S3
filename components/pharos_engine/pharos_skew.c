@@ -185,12 +185,14 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
         if (newest >= 0) {
             const int64_t jump = off - a->min_off[newest];
             if (jump > PSK_JUMP_US || jump < -PSK_JUMP_US) {
+                /* A router rebooting jumps its clock too, so the jump alone
+                 * accuses nobody: the samples start over, the baseline rate
+                 * stays, and the radio now beaconing is measured against it
+                 * like any other change. On the bench a reboot read "clock
+                 * behind name 49>20" in red under a CONSISTENT verdict. */
                 memset(a->slot_used, 0, sizeof(a->slot_used));
                 a->slot_n = 0;
                 a->cand = false;
-                /* With no baseline there is nothing to accuse: just measure
-                 * the clock that is there now. */
-                a->jumped = a->have_base && !a->changed;
             }
         }
     }
@@ -227,14 +229,6 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
         return;
     }
     if (a->changed) {
-        return;
-    }
-    if (a->jumped) {
-        /* THE FINDING, the plain way: another clock entirely. */
-        a->changed = true;
-        a->jumped = false;
-        a->change_from = a->base_ppm;
-        a->change_to = ppm;
         return;
     }
 
