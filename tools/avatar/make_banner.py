@@ -54,7 +54,7 @@ def spaced(draw, xy, text, f, fill, track):
     return x
 
 
-def banner():
+def banner_frame(keeper_name):
     img = Image.new("RGB", (W, H), INK)
 
     # A soft lamp-glow behind the keeper: the one place colour pools.
@@ -67,7 +67,7 @@ def banner():
     d = ImageDraw.Draw(img)
     d.ellipse((728, 98, 1152, 522), outline=(60, 47, 22), width=2)
 
-    k = keeper("happy", 420)
+    k = keeper(keeper_name, 420)
     img.paste(k, (940 - k.width // 2, 320 - k.height // 2 + 6), k)
 
     title = font(FONTS + "Baskerville.ttc", 132, index=1)
@@ -93,8 +93,33 @@ def banner():
     d.text((x, H - SAFE - 22), "ESP32-S3  ·  1.75\" round AMOLED  ·  MIT",
            font=small, fill=DIM)
 
+    return img
+
+
+def banner():
     os.makedirs(OUT, exist_ok=True)
-    img.save(os.path.join(OUT, "banner.png"), optimize=True)
+    banner_frame("happy").save(os.path.join(OUT, "banner.png"), optimize=True)
+
+
+def banner_alive():
+    """The README's banner with the keeper alive in it: it blinks, glances
+    about, sweeps the beam, and sparkles - the same frames the device shows,
+    on the same black. The still banner stays the social card."""
+    script = [("calm", 1800), ("blink", 120), ("calm", 1400), ("look_l", 700),
+              ("calm", 600), ("look_r", 700), ("calm", 900), ("blink", 120),
+              ("calm", 700), ("beam_l", 500), ("beam_r", 500), ("beam_l", 500),
+              ("calm", 1200), ("happy", 900), ("sparkle", 700), ("happy", 600),
+              ("calm", 1500), ("blink", 120)]
+    frames, durations = [], []
+    cache = {}
+    for name, ms in script:
+        if name not in cache:
+            cache[name] = banner_frame(name).quantize(colors=128, method=Image.MEDIANCUT)
+        frames.append(cache[name])
+        durations.append(ms)
+    frames[0].save(os.path.join(OUT, "banner_alive.gif"), save_all=True,
+                   append_images=frames[1:], duration=durations, loop=0,
+                   optimize=True, disposal=1)
 
 
 def moods():
@@ -130,6 +155,7 @@ def scenes():
 
 if __name__ == "__main__":
     banner()
+    banner_alive()
     moods()
     scenes()
-    print("make_banner: banner.png, keeper_moods.png, keeper_scenes.png")
+    print("make_banner: banner.png, banner_alive.gif, keeper_moods.png, keeper_scenes.png")

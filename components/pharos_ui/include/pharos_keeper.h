@@ -21,6 +21,11 @@ const lv_image_dsc_t *pharos_keeper_splash(unsigned step);
 /* The drawer card picture for a detector family. */
 const lv_image_dsc_t *pharos_keeper_family(ph_domain_t d);
 
+/* The thing that was found, at PH_PROP_W x _H (tools/avatar/build_props.py
+ * via props_to_lvgl.py). NULL for PH_PROP_NONE and anything out of range,
+ * so the card falls back to the stroke glyph. */
+const lv_image_dsc_t *pharos_prop_image(ph_prop_t p);
+
 #ifdef __cplusplus
 }
 #endif

@@ -275,6 +275,128 @@ static const ph_glyph_t *k_glyph[PH_DOM_N] = {
     [PH_DOM_SYSTEM] = &k_g_system,
 };
 
+/* ---- what was found ---------------------------------------------------- */
+
+/* A camera: a body, a lens, a little viewfinder bump. */
+static const ph_glyph_t k_g_camera = {
+    .n = 9,
+    .s = {
+        { -130, -50, 130, -50 }, { 130, -50, 130, 90 }, { 130, 90, -130, 90 },
+        { -130, 90, -130, -50 }, { -60, -50, -40, -95 }, { -40, -95, 40, -95 },
+        { 40, -95, 60, -50 },
+        { -40, 20, 0, -30 }, { 0, -30, 40, 20 }, /* the lens, as a chevron ring */
+    },
+};
+/* Glasses with a camera: two rings, a bridge, a dot on one rim. */
+static const ph_glyph_t k_g_glasses = {
+    .n = 9,
+    .s = {
+        { -150, 0, -110, -50 }, { -110, -50, -40, -50 }, { -40, -50, -10, 0 },
+        { -10, 0, -40, 50 }, { -40, 50, -110, 50 }, { -110, 50, -150, 0 },
+        { -10, -10, 10, -10 },
+        { 10, 0, 50, -50 }, { 50, -50, 150, 0 },
+    },
+};
+/* A drone: an X frame and four rotors. */
+static const ph_glyph_t k_g_drone = {
+    .n = 10,
+    .s = {
+        { -100, -100, 100, 100 }, { 100, -100, -100, 100 },
+        { -150, -100, -50, -100 }, { 50, -100, 150, -100 },
+        { -150, 100, -50, 100 }, { 50, 100, 150, 100 },
+        { -30, -30, 30, -30 }, { 30, -30, 30, 30 }, { 30, 30, -30, 30 }, { -30, 30, -30, -30 },
+    },
+};
+/* A tracker tag: a disc with a lanyard hole. */
+static const ph_glyph_t k_g_tracker = {
+    .n = 9,
+    .s = {
+        { -100, -40, -40, -110 }, { -40, -110, 40, -110 }, { 40, -110, 100, -40 },
+        { 100, -40, 100, 50 }, { 100, 50, 40, 120 }, { 40, 120, -40, 120 },
+        { -40, 120, -100, 50 }, { -100, 50, -100, -40 },
+        { -20, -60, 20, -60 },
+    },
+};
+/* Hacking hardware: a handheld with a screen and a short antenna. */
+static const ph_glyph_t k_g_tool = {
+    .n = 9,
+    .s = {
+        { -90, -120, 90, -120 }, { 90, -120, 90, 120 }, { 90, 120, -90, 120 },
+        { -90, 120, -90, -120 }, { -60, -90, 60, -90 }, { 60, -90, 60, 0 },
+        { 60, 0, -60, 0 }, { -60, 0, -60, -90 },
+        { 90, -120, 130, -160 },
+    },
+};
+/* A phone leaking names: a slim slab with a speech mark. */
+static const ph_glyph_t k_g_leak = {
+    .n = 7,
+    .s = {
+        { -70, -130, 70, -130 }, { 70, -130, 70, 130 }, { 70, 130, -70, 130 },
+        { -70, 130, -70, -130 }, { -30, 110, 30, 110 },
+        { 90, -60, 150, -100 }, { 150, -100, 150, -40 },
+    },
+};
+/* An attack: a bolt. */
+static const ph_glyph_t k_g_attack = {
+    .n = 4,
+    .s = { { 40, -150, -60, 10 }, { -60, 10, 20, 10 }, { 20, 10, -40, 150 }, { -40, 150, 60, -20 } },
+};
+
+const ph_glyph_t *ph_glyph_of_category(unsigned cat, const char *name)
+{
+    if (name && (strstr(name, "glasses") || strstr(name, "Glasses"))) {
+        return &k_g_glasses;
+    }
+    if (cat == 1u && name && (strstr(name, "Flipper") || strstr(name, "flipper") ||
+                              strstr(name, "serial") || strstr(name, "Serial"))) {
+        return &k_g_tool;          /* a tracker-shaped tool, see ph_prop_of */
+    }
+    switch (cat) {
+    case 0:  return &k_g_camera;   /* PCAT_CAMERA  */
+    case 1:  return &k_g_tracker;  /* PCAT_TRACKER */
+    case 2:  return &k_g_drone;    /* PCAT_DRONE   */
+    case 3:  return &k_g_attack;   /* PCAT_ATTACK  */
+    case 4:  return &k_g_tool;     /* PCAT_TOOL    */
+    case 5:  return &k_g_leak;     /* PCAT_LEAK    */
+    default: return &k_g_system;
+    }
+}
+
+static bool has_word(const char *name, const char *lower, const char *upper)
+{
+    return name && (strstr(name, lower) || strstr(name, upper));
+}
+
+ph_prop_t ph_prop_of(unsigned cat, const char *name)
+{
+    /* The name decides within a category, because the category is the
+     * detector's word and the name is the catalogue's: "Axon body camera"
+     * and "Flock plate reader" are both cameras to the detector, and
+     * different objects to the person reading the card. */
+    switch (cat) {
+    case 0:  /* PCAT_CAMERA */
+        if (has_word(name, "glasses", "Glasses")) return PH_PROP_GLASSES;
+        if (has_word(name, "body", "Body"))       return PH_PROP_BODYCAM;
+        if (has_word(name, "plate", "Plate"))     return PH_PROP_PLATECAM;
+        return PH_PROP_CAMERA;
+    case 1:  /* PCAT_TRACKER */
+        /* Vigil files every BLE thing it can follow under TRACKER, and two
+         * of them are not tags: a Flipper's advertisement and a serial
+         * bridge. The card must show what the words say. */
+        if (has_word(name, "Flipper", "flipper")) return PH_PROP_FLIPPER;
+        if (has_word(name, "serial", "Serial"))   return PH_PROP_TOOLBOX;
+        return PH_PROP_TAG;
+    case 2:  return PH_PROP_DRONE;   /* PCAT_DRONE   */
+    case 3:  return PH_PROP_ATTACK;  /* PCAT_ATTACK  */
+    case 4:  /* PCAT_TOOL */
+        if (has_word(name, "Flipper", "flipper"))       return PH_PROP_FLIPPER;
+        if (has_word(name, "Pwnagotchi", "pwnagotchi")) return PH_PROP_PWNAGOTCHI;
+        return PH_PROP_TOOLBOX;
+    case 5:  return PH_PROP_LEAK;    /* PCAT_LEAK    */
+    default: return PH_PROP_NONE;
+    }
+}
+
 const ph_glyph_t *ph_glyph_of_domain(ph_domain_t d)
 {
     const ph_glyph_t *g = (d < PH_DOM_N) ? k_glyph[d] : NULL;

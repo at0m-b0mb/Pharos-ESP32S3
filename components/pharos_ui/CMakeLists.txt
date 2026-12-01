@@ -7,6 +7,7 @@ idf_component_register(
         "pharos_keeper.c"
         "pharos_keeper_img_v1.c"
         "pharos_keeper_img_v2.c"
+        "pharos_prop_img.c"
         "pharos_style.c"
         "pharos_theme.c"
         "pharos_ui.c"

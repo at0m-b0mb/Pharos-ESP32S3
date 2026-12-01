@@ -335,6 +335,8 @@ struct pharos_hud_card {
     const char *explain;
     const char *hint;    /* what a press does from here             */
     uint8_t mood;        /* ph_mood_t                               */
+    const void *glyph;   /* ph_glyph_t of the thing found, or NULL  */
+    uint8_t prop;        /* ph_prop_t: the modelled thing, over glyph */
 };
 void pharos_hud_card(const struct pharos_hud_card *c);
 
