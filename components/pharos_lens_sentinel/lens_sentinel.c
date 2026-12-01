@@ -383,7 +383,7 @@ static bool k_sentinel_display(struct pharos_lens_display *o)
         snprintf(o->advice, sizeof(o->advice), "%s",
                  s_baseline.adopted
                      ? "Learning this place - give me a minute to hear every network."
-                     : "Press REMEMBER HERE to remember this place as it is now.");
+                     : "Remember this place as it is now.");
         o->has_score = false;
         o->has_alert = true;
         o->alert = 0;
@@ -397,7 +397,7 @@ static bool k_sentinel_display(struct pharos_lens_display *o)
              v.n_new, v.n_downgrade, v.n_missing);
     snprintf(o->advice, sizeof(o->advice), "%s",
              s_baseline.adopted ? v.headline
-                                : "Press REMEMBER HERE to remember this place as it is now.");
+                                : "Remember this place as it is now.");
     o->score = v.score; o->ceiling = v.ceiling; o->has_score = true;
 
     /* THE ESTATE CHANGING IS NOT THE ESTATE BEING ATTACKED.

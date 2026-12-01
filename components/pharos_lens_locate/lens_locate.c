@@ -301,7 +301,7 @@ static bool k_locate_display(struct pharos_lens_display *o)
         snprintf(o->band, sizeof(o->band), "NO TARGET");
         snprintf(o->detail, sizeof(o->detail), "tap to choose one");
         snprintf(o->advice, sizeof(o->advice),
-                 "Press PICK TARGET to choose the strongest network nearby.");
+                 "Pick the strongest network nearby.");
         o->has_score = false;
         return true;
     }
