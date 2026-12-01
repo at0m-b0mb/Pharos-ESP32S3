@@ -55,6 +55,20 @@ typedef enum {
     PHAROS_ALERT_ACK,      /* a control was accepted; the shortest tick    */
 } pharos_alert_t;
 
+/* THE KEEPER'S VOICE. Not alarms: small sounds the mascot makes, softer
+ * than any alert and never for a finding an alert already announces. The
+ * screen's mood and this vocabulary say the same five things. */
+typedef enum {
+    PHAROS_VOICE_NONE = 0,
+    PHAROS_VOICE_HELLO,    /* the screen woke: two rising chirps        */
+    PHAROS_VOICE_HMM,      /* something worth a look                    */
+    PHAROS_VOICE_WORRIED,  /* the ring went orange with no alarm        */
+    PHAROS_VOICE_CHEER,    /* back to all quiet                         */
+    PHAROS_VOICE_YAWN,     /* the ring was paused                       */
+    PHAROS_VOICE_FOUND,    /* a camera, drone or tool was first named   */
+} pharos_voice_t;
+void pharos_audio_voice(pharos_voice_t which);
+
 /* Bring the codec up. Safe to call when there is no audio hardware, in which
  * case every call below becomes a no-op and this returns false - the firmware
  * must run headless and mute on a bare module. */

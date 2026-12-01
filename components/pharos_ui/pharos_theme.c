@@ -71,8 +71,16 @@ static uint8_t s_brightness = 100;
 static unsigned s_keeper = PHAROS_KEEPER_LIGHTHOUSE;
 
 static bool s_saver = true;
+static bool s_voice = true;
 
 bool pharos_theme_saver(void) { return s_saver; }
+bool pharos_theme_voice(void) { return s_voice; }
+
+void pharos_theme_voice_toggle(void)
+{
+    s_voice = !s_voice;
+    pharos_theme_save();
+}
 
 void pharos_theme_saver_toggle(void)
 {
@@ -160,6 +168,9 @@ void pharos_theme_load(void)
     if (nvs_get_u8(h, "ui_saver", &v) == ESP_OK) {
         s_saver = (v != 0);
     }
+    if (nvs_get_u8(h, "ui_voice", &v) == ESP_OK) {
+        s_voice = (v != 0);
+    }
     if (nvs_get_u8(h, "ui_keeper", &v) == ESP_OK && v <= PHAROS_KEEPER_LANTERN) {
         s_keeper = v;
     }
@@ -180,6 +191,7 @@ void pharos_theme_save(void)
     nvs_set_u8(h, "ui_bright", s_brightness);
     nvs_set_u8(h, "ui_keeper", (uint8_t)s_keeper);
     nvs_set_u8(h, "ui_saver", s_saver ? 1u : 0u);
+    nvs_set_u8(h, "ui_voice", s_voice ? 1u : 0u);
     nvs_commit(h);
     nvs_close(h);
 }

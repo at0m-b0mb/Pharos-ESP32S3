@@ -1129,6 +1129,40 @@ static void test_the_keeper_says_something_useful(void)
     CHECK(strcmp(b, "1 attack") == 0, "%s", b);
     ph_cat_count(PCAT_CAMERA, 3, b, sizeof b);
     CHECK(strcmp(b, "3 cameras") == 0, "%s", b);
+
+    /* The modelled thing follows the name inside a category, and every
+     * category the book can hold has one, so no card is ever bare. */
+    CHECK(ph_prop_of(PCAT_CAMERA, "Wyze camera") == PH_PROP_CAMERA, "a camera");
+    CHECK(ph_prop_of(PCAT_CAMERA, "Meta device - glasses?") == PH_PROP_GLASSES, "glasses");
+    CHECK(ph_prop_of(PCAT_CAMERA, "Axon body camera") == PH_PROP_BODYCAM, "body camera");
+    CHECK(ph_prop_of(PCAT_CAMERA, "Digital Ally body cam") == PH_PROP_BODYCAM, "body cam");
+    CHECK(ph_prop_of(PCAT_CAMERA, "Flock plate reader") == PH_PROP_PLATECAM, "plate reader");
+    CHECK(ph_prop_of(PCAT_CAMERA, NULL) == PH_PROP_CAMERA, "no name: still a camera");
+    CHECK(ph_prop_of(PCAT_TRACKER, "Find My following you") == PH_PROP_TAG, "a tag");
+    CHECK(ph_prop_of(PCAT_TRACKER, "SmartTag nearby") == PH_PROP_TAG, "a tag, nearby");
+    /* Vigil files a Flipper's advertisement and a serial bridge as things it
+     * can follow; the picture must be the thing, not a tag. */
+    CHECK(ph_prop_of(PCAT_TRACKER, "Flipper Zero following you") == PH_PROP_FLIPPER,
+          "a followed Flipper is drawn as a Flipper");
+    CHECK(ph_prop_of(PCAT_TRACKER, "Flipper Zero nearby") == PH_PROP_FLIPPER,
+          "a nearby Flipper too");
+    CHECK(ph_prop_of(PCAT_TRACKER, "BLE serial link nearby") == PH_PROP_TOOLBOX,
+          "a serial bridge is radio gear");
+    CHECK(ph_glyph_of_category(PCAT_TRACKER, "Flipper Zero nearby") ==
+          ph_glyph_of_category(PCAT_TOOL, "Flipper Zero"), "the fallback glyph agrees");
+    CHECK(ph_glyph_of_category(PCAT_TRACKER, "Tile nearby") !=
+          ph_glyph_of_category(PCAT_TOOL, "Flipper Zero"), "a tag's glyph is its own");
+    CHECK(ph_prop_of(PCAT_DRONE, NULL) == PH_PROP_DRONE, "a drone");
+    CHECK(ph_prop_of(PCAT_ATTACK, "someone is deauthing") == PH_PROP_ATTACK, "an attack");
+    CHECK(ph_prop_of(PCAT_TOOL, "Flipper Zero") == PH_PROP_FLIPPER, "the handheld");
+    CHECK(ph_prop_of(PCAT_TOOL, "Pwnagotchi") == PH_PROP_PWNAGOTCHI, "the sniffer");
+    CHECK(ph_prop_of(PCAT_TOOL, "rogue-AP box") == PH_PROP_TOOLBOX, "other gear is a box");
+    CHECK(ph_prop_of(PCAT_LEAK, "leaks 3 network names") == PH_PROP_LEAK, "a leak");
+    CHECK(ph_prop_of(99u, "anything") == PH_PROP_NONE, "unknown category: no prop");
+    for (unsigned c = 0; c < PCAT_N; c++) {
+        CHECK(ph_prop_of(c, NULL) != PH_PROP_NONE && ph_prop_of(c, NULL) < PH_PROP_N,
+              "cat %u has a prop", c);
+    }
 }
 
 void test_halo(void)

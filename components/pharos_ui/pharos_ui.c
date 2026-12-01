@@ -253,6 +253,7 @@ static uint8_t s_screen;          /* 0 on, 1 dim, 2 dark */
 static uint64_t s_dark_since_us;  /* when it went dark, for "while you were away" */
 static uint64_t s_quiet_until_us;
 static view_t s_quick_back = VIEW_HOME;
+static unsigned s_quick_page; /* 0: the four; 1: the keeper's voice */
 
 static bool quiet_now(void)
 {
@@ -265,6 +266,32 @@ static void chime(pharos_alert_t a)
     if (!quiet_now()) {
         pharos_audio_alert(a);
     }
+}
+
+/* THE KEEPER'S VOICE: its own switch, quiet mode, and a pause between
+ * remarks so a jittery ring does not chatter. Hello and the ta-da are
+ * exempt from the pause - one answers a touch, the other a thing seen once
+ * - and hello does not start it either, so a greeting cannot gag the next
+ * twenty seconds (found in review: a wake followed by a rise was lost).
+ * Returns false only when the pause held the note back, so a caller that
+ * tracks what was said can try again; a note the switch or quiet mode
+ * refused counts as settled - silence was asked for. */
+static uint64_t s_voice_last_us;
+static bool voice(pharos_voice_t v)
+{
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    if (!pharos_theme_voice() || quiet_now()) {
+        return true;
+    }
+    const bool exempt = (v == PHAROS_VOICE_HELLO || v == PHAROS_VOICE_FOUND);
+    if (!exempt && now - s_voice_last_us < 20000000ull) {
+        return false;
+    }
+    if (v != PHAROS_VOICE_HELLO) {
+        s_voice_last_us = now;
+    }
+    pharos_audio_voice(v);
+    return true;
 }
 
 static void screen_set(uint8_t level)
@@ -288,13 +315,20 @@ static uint64_t s_hello_until_us;
 static view_t s_away_back = VIEW_HOME;
 static unsigned away_count(uint64_t since);
 
-static void screen_wake(void)
+/* `by_touch` is true when a finger (or the button, or the console) woke
+ * the panel, false when an alert did. The hello answers a person: an alarm
+ * that woke the screen itself already spoke, and "ALARM, then a cheerful
+ * hello" was what a shelf device said about an attack (found in review). */
+static void screen_wake(bool by_touch)
 {
     s_last_input_us = (uint64_t)esp_timer_get_time();
     if (s_screen != 0) {
         const bool was_dark = (s_screen == 2);
         screen_set(0);
         s_hello_until_us = s_last_input_us + 2500000ull;
+        if (by_touch) {
+            voice(PHAROS_VOICE_HELLO);
+        }
         if (was_dark && s_dark_since_us && away_count(s_dark_since_us) &&
             s_view != VIEW_ALERT && s_view != VIEW_GUIDE) {
             s_away_from_us = s_dark_since_us;
@@ -328,6 +362,13 @@ static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
  * is worth a line on the front page, not an interruption. */
 static uint64_t s_alert_mark_us;      /* announced everything up to here  */
 static uint64_t s_alert_at_us;        /* when the card went up            */
+/* THE VOICE AND THE ALARM SHARE ONE THROAT. s_voiced_state is the home
+ * state the keeper last spoke (or the alarm spoke for); s_voice_resync asks
+ * the next home paint to take the state it finds as already spoken, because
+ * a card just announced it with the chime. */
+static uint8_t s_voiced_state;
+static bool s_voice_resync;
+static int alert_candidate(void);
 #define PHAROS_ALERT_SHOW_US (45ull * 1000000ull)
 /* Display position -> tower index. The ring carries only ARMED watches, so the
  * two are not the same once anything has been switched off. */
@@ -1201,6 +1242,55 @@ static void paint_home(void)
         h.worst_state = 2u;
     }
 
+    /* The keeper says what its face just started showing. A rise to yellow
+     * is a "hmm"; to orange or red, a worried note; back to green, a small
+     * cheer; and a paused ring gets a yawn. Never for a change the eye
+     * already saw, and never over the alarm: an attack or a tracker the
+     * card is about to announce gets the chime instead (alert_check runs
+     * next loop, after this paint, so it is asked here), and once a card
+     * has been up the voice takes the state it finds afterwards as spoken.
+     * Review found both: "worried" over a watch's own alarm, and "worried"
+     * again for a tracker whose card had just left. A fall short of green
+     * says nothing - less bad is not news to sing. */
+    {
+        /* Primed from the first paint: a ring that starts switched off (a
+         * failed fence, no watches) was never paused, so it gets no yawn. */
+        static bool s_voiced_on, s_voiced_primed;
+        if (!s_voiced_primed) {
+            s_voiced_on = s_tower_on;
+            s_voiced_primed = true;
+        }
+        const bool alarm_recent = (now - s_alert_at_us) < 5000000ull;
+        if (s_voice_resync || alert_candidate() >= 0) {
+            s_voiced_state = h.worst_state;
+            s_voice_resync = false;
+        } else if (h.worst_state != s_voiced_state) {
+            /* A note the pause held back is not spoken: leave the state
+             * where it was, and the next paint asks again - if the rise
+             * still stands when the pause ends it gets its note, and if it
+             * reversed meanwhile nothing is said, which is the chatter the
+             * pause exists to stop. */
+            const bool rise = h.worst_state > s_voiced_state;
+            bool said = true;
+            if (rise && h.worst_state == 1u) {
+                said = voice(PHAROS_VOICE_HMM);
+            } else if (rise && h.worst_state >= 2u && s_tower_on && !alarm_recent) {
+                said = voice(PHAROS_VOICE_WORRIED);
+            } else if (h.worst_state == 0u && s_tower_on) {
+                said = voice(PHAROS_VOICE_CHEER);
+            }
+            if (said) {
+                s_voiced_state = h.worst_state;
+            }
+        }
+        if (s_tower_on != s_voiced_on) {
+            if (!s_tower_on) {
+                voice(PHAROS_VOICE_YAWN);
+            }
+            s_voiced_on = s_tower_on;
+        }
+    }
+
     /* THE KEEPER'S FACE, DERIVED FROM THE VERDICT JUST SETTLED ABOVE.
      *
      * Last, after every override, so it reads the same worst_state the
@@ -1514,6 +1604,17 @@ static void row_apply(void)
     }
     if (want >= 0 && s_view == VIEW_FAMILY) {
         family_open(s_fam_page * PHAROS_HUD_ROWS + (unsigned)want);
+        return;
+    }
+    if (want >= 0 && s_view == VIEW_QUICK && s_quick_page == 1u) {
+        /* No speaker, or the alarm muted: the row says so, and a tap must
+         * not flip a setting the glass cannot show. */
+        if (want == 0 && pharos_audio_present() && pharos_audio_enabled()) {
+            pharos_theme_voice_toggle();
+            if (pharos_theme_voice()) {
+                voice(PHAROS_VOICE_HELLO); /* so the tap is heard */
+            }
+        }
         return;
     }
     if (want >= 0 && s_view == VIEW_QUICK) {
@@ -2067,7 +2168,16 @@ static void open_entry(int e, view_t back)
 static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
                        const uint8_t addr[6], uint64_t now, const char *src)
 {
-    psg_note(&s_sight, cat, conf, name, addr, now);
+    const bool fresh = psg_note(&s_sight, cat, conf, name, addr, now);
+    /* A thing newly named - a camera, a drone, somebody's hacking gear -
+     * gets a small ta-da. Attacks and trackers have alarms of their own,
+     * and a finding graded below the front page's own floor (a dev board,
+     * a serial bridge: filed LOW on purpose, see pharos_survey_tool) gets
+     * no fanfare for a thing the glass will not show. */
+    if (fresh && ph_alert_passes(conf, PH_FILTER_DEFAULT) &&
+        (cat == PCAT_CAMERA || cat == PCAT_DRONE || cat == PCAT_TOOL)) {
+        voice(PHAROS_VOICE_FOUND);
+    }
     static uint16_t s_item_gen[PSG_MAX];
     for (unsigned i = 0; i < s_sight.n; i++) {
         const psg_item_t *it = &s_sight.it[i];
@@ -2133,11 +2243,11 @@ static void close_card(void)
     go_home();
 }
 
-static void alert_check(uint64_t now)
+/* THE ITEM THE NEXT ALERT WILL ANNOUNCE, or -1. The rules of the
+ * interruption live here, in one place, so the keeper's voice can ask "is
+ * the alarm about to speak for this?" before it says anything itself. */
+static int alert_candidate(void)
 {
-    if (s_view == VIEW_GUIDE) {
-        return;
-    }
     int best = -1;
     for (unsigned i = 0; i < s_sight.n; i++) {
         const psg_item_t *it = &s_sight.it[i];
@@ -2171,6 +2281,15 @@ static void alert_check(uint64_t now)
             best = (int)i;
         }
     }
+    return best;
+}
+
+static void alert_check(uint64_t now)
+{
+    if (s_view == VIEW_GUIDE) {
+        return;
+    }
+    const int best = alert_candidate();
     if (best >= 0) {
         s_alert_mark_us = now;
         s_alert_at_us = now;
@@ -2183,7 +2302,10 @@ static void alert_check(uint64_t now)
         s_view = VIEW_ALERT;
         chime(s_sight.it[best].cat == PCAT_ATTACK
                   ? PHAROS_ALERT_ALARM : PHAROS_ALERT_SUSPECT);
-        screen_wake();
+        /* The chime is the keeper's word on this one: whatever the home
+         * face shows when the card leaves is already spoken for. */
+        s_voice_resync = true;
+        screen_wake(false);
         ESP_LOGW(TAG, "alert: %s", s_sight.it[best].name);
         return;
     }
@@ -2230,11 +2352,27 @@ static void nav_apply(void)
     if (nav == PHAROS_NAV_PULL_DOWN) {
         if (s_view != VIEW_QUICK) {
             s_quick_back = s_view;
+            s_quick_page = 0;
             s_view = VIEW_QUICK;
         }
         return;
     }
     if (s_view == VIEW_QUICK) {
+        /* THE STRIP TURNS THE PAGE - BUT WHICH STRIP. The sheet is drawn as
+         * a story page, and a story page's top and bottom strips are its
+         * page zones, PREV and NEXT; the ordinary bottom strip, DETAIL, is
+         * hidden there. So page 2 answered the console and not a finger
+         * (found in review). All three turn it now. */
+        if (nav == PHAROS_NAV_DETAIL) {
+            s_quick_page ^= 1u;
+            return;
+        }
+        if (!swipe && (nav == PHAROS_NAV_NEXT || nav == PHAROS_NAV_PREV)) {
+            /* Both strips wrap: two pages, and a strip under a hint that
+             * says "more" must never be a tap that does nothing. */
+            s_quick_page ^= 1u;
+            return;
+        }
         if (nav == PHAROS_NAV_PUSH_UP || nav == PHAROS_NAV_HOME || swipe) {
             s_view = s_quick_back;
             if (s_view == VIEW_BROWSE) paint_browse();
@@ -3655,6 +3793,8 @@ static void paint_card(void)
     struct pharos_hud_card c = {
         .kicker = kicker,
         .rgb = k_rgb[lv & 3u],
+        .glyph = ph_glyph_of_category(it->cat, it->name),
+        .prop = (uint8_t)ph_prop_of(it->cat, it->name),
         .title = it->name,
         .when = when,
         .explain = ph_item_explain(it->cat, it->conf),
@@ -3896,10 +4036,15 @@ static void paint_quick(void)
     pharos_hud_create();
     theme_sync();
     batt_apply();
-    static char v_bright[16], v_sound[24], v_saver[24], v_keeper[16], sum[40];
+    static char v_bright[16], v_sound[24], v_saver[24], v_keeper[16], v_voice[24], sum[40];
     snprintf(v_bright, sizeof v_bright, "%u%%", (unsigned)pharos_theme_brightness());
     if (!pharos_audio_present()) {
         snprintf(v_sound, sizeof v_sound, "no speaker");
+    } else if (!pharos_audio_enabled()) {
+        /* The lasting mute (System lens, console `alarm off`) - a different
+         * switch from the quiet hour, and the page must not read "on" over
+         * it (found in review). */
+        snprintf(v_sound, sizeof v_sound, "muted - see System");
     } else if (quiet_now()) {
         const uint64_t t = (uint64_t)esp_timer_get_time();
         const uint64_t left = (s_quiet_until_us > t ? s_quiet_until_us - t : 0u) / 60000000ull;
@@ -3917,14 +4062,29 @@ static void paint_quick(void)
         snprintf(sum, sizeof sum, "on USB power");
     }
     const uint32_t acc = pharos_theme()->accent;
+    /* The alarm's mute silences the voice too (one speaker, one switch
+     * above both), and the row says so rather than reading "on" over
+     * silence. */
+    const bool voice_quiet = pharos_audio_present() && pharos_audio_enabled() &&
+                             pharos_theme_voice() && quiet_now();
+    snprintf(v_voice, sizeof v_voice, "%s",
+             !pharos_audio_present() ? "no speaker"
+             : !pharos_audio_enabled() ? "muted with the alarm"
+             : voice_quiet ? "quiet with the alarm"
+             : pharos_theme_voice() ? "on - hello, hmm, cheer" : "off");
     struct pharos_hud_story_row rows[4] = {
         { "BRIGHTNESS", v_bright, "tap", acc },
         { "ALERT SOUND", v_sound, "tap", quiet_now() ? PS_WARN : acc },
         { "SCREEN SAVER", v_saver, "tap", acc },
         { "KEEPER", v_keeper, "tap", acc },
     };
-    pharos_hud_story("Quick settings", sum, rows, 4, 0, 1, PH_MOOD_CALM,
-                     "swipe up to close");
+    struct pharos_hud_story_row rows2[1] = {
+        { "KEEPER'S VOICE", v_voice, "tap", voice_quiet ? PS_WARN : acc },
+    };
+    const bool second = (s_quick_page == 1u);
+    pharos_hud_story("Quick settings", sum, second ? rows2 : rows, second ? 1u : 4u,
+                     s_quick_page, 2, PH_MOOD_CALM,
+                     "strip for more - swipe up to close");
     pharos_hud_pager(-1);
     pharos_bsp_display_unlock();
 }
@@ -4234,7 +4394,7 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
                     s_row_pending = -1;
                     s_home_tap = -1;
                 }
-                screen_wake();
+                screen_wake(true);
             } else if (!s_last_input_us) {
                 s_last_input_us = now;
             } else if (pharos_theme_saver() && s_view != VIEW_GUIDE) {

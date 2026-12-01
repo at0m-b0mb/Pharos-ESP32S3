@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/branding/banner.png" alt="Pharos — the lighthouse that listens" width="100%">
+  <img src="assets/branding/banner_alive.gif" alt="Pharos — the lighthouse that listens" width="100%">
 </p>
 
 <h1 align="center">Pharos</h1>
@@ -75,7 +75,11 @@ When the room is quiet it gets on with its day - it listens on headphones, has a
 
 If something is being **done** to the air - a deauthentication flood, an evil twin - or a tracker has stayed with you, the keeper comes to the front on its own and the speaker sounds. Only for findings the detector is *sure* of: a possible attack is shown as one, in orange, and waits on the front page instead of interrupting.
 
-Both keepers are built in Blender from source ([`tools/avatar/`](tools/avatar)): every mood, scene and pose is rendered from one script (`KEEPER_STYLE=v2` for the lighthouse) and converted to flash images. They cost flash, not RAM - the radio's memory is the one budget the screen may never outbid.
+Both keepers are built in Blender from source ([`tools/avatar/`](tools/avatar)): every mood, scene and pose is rendered from one script (`KEEPER_STYLE=v2` for the lighthouse) and converted to flash images. They cost flash and, because the whole app image is copied into PSRAM at boot, the same bytes of PSRAM - never the internal RAM the radio lives in, which is the one budget the screen may never outbid.
+
+**The things it finds are modelled too.** A finding's card shows the thing itself at the keeper's side - a security camera, a body camera, a plate reader on its pole, camera glasses, a drone, a tracker tag, the orange handheld, the pocket sniffer with its face, a box with antennas, a transmitting mast, a phone leaking names - each built in Blender in the keeper's own studio ([`tools/avatar/build_props.py`](tools/avatar/build_props.py)), so the card says what it is talking about before you read a word. None is a brand's logo: a body camera is the shape of a body camera, not any company's.
+
+**The keeper has a voice.** A few notes on the speaker, never words: a hello when the screen wakes, a short *hmm* when something becomes worth a look, a worried note at a real finding, a cheer when the room goes quiet again, a yawn when it stops watching, and a little fanfare when it finds a camera, a drone or a tool. It stays quiet during quiet hours and when the alarm has something to say, and *Quick settings → page 2 → keeper's voice* turns it off.
 
 ## Why it is different
 
@@ -376,7 +380,7 @@ make -C test/host                # 199534 checks, 0 failures
 **Prebuilt firmware** is attached to each [release](https://github.com/at0m-b0mb/Pharos-ESP32S3/releases) — a single flashable image built and audited in CI:
 
 ```bash
-esptool.py --chip esp32s3 erase_flash        # once, when coming from before v4.0.0
+esptool.py --chip esp32s3 erase_flash        # once, if the board ran v4.3.0 or older: the app partition grew to 7 MB after v4.3.0
 esptool.py --chip esp32s3 write_flash 0x0 pharos-v4.3.0-esp32s3.bin
 ```
 
