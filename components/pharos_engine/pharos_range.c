@@ -237,10 +237,18 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
         if (r->emitted & 1) {
             mk_mgmt(out, r->t_us, PHAROS_ST_BEACON, BCAST, r->ap_bssid,
                     jitter(r, -60, 3), 0, PHAROS_DOT11_F_MFP_SEEN | PHAROS_DOT11_F_PROTECTED);
+            /* The posture the grades read: WPA2 with 802.11w, a key. */
+            out->u.dot11.rsn_flags = PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK |
+                                     PHAROS_RSN_F_MFP_CAPABLE | PHAROS_RSN_F_MFP_REQUIRED |
+                                     PHAROS_RSN_F_PRIVACY;
+            out->u.dot11.sec_flags = PHAROS_SEC_F_CCMP;
         } else {
             mk_mgmt(out, r->t_us, PHAROS_ST_BEACON, BCAST, r->twin_bssid,
                     jitter(r, -38, 3), 0, 0 /* open: undercuts its sibling */);
         }
+        /* One name on both radios: that is what makes it a twin. */
+        memcpy(out->u.dot11.ssid, "Home-WiFi", 9);
+        out->u.dot11.ssid_len = 9;
         r->emitted++;
         return true;
 
@@ -258,6 +266,15 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
             mk_mgmt(out, r->t_us, PHAROS_ST_PROBE_REQ, BCAST, addr,
                     jitter(r, -55, 4), 0, 0);
             out->u.dot11.seq = (uint16_t)(100 + r->emitted); /* keeps counting */
+            /* The revealing history itself: the names it asks for. */
+            {
+                static const char *const k_names[3] = { "Home-WiFi", "Hilton Honors",
+                                                        "Clinic-Guest" };
+                const char *nm = k_names[r->emitted % 3u];
+                const uint8_t n = (uint8_t)strlen(nm);
+                memcpy(out->u.dot11.ssid, nm, n);
+                out->u.dot11.ssid_len = n;
+            }
         }
         r->emitted++;
         return true;
