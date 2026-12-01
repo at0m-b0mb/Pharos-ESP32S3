@@ -347,6 +347,78 @@ static void screen_wake(bool by_touch)
  * particular lens holds the radio - so the UI notes it beside the book,
  * index for index (the book never reorders or evicts). */
 static const char *s_item_src[PSG_MAX];
+/* WHAT EACH WATCH SAID WAS UNDER ATTACK, captured the tick its reading
+ * crossed ELEVATED so the latch note that follows can name it. */
+static struct {
+    bool known;
+    uint32_t gen;        /* bumps when the victim changes            */
+    char ssid[33];
+    uint8_t addr[6];
+    uint8_t channel;
+} s_watch_subject[PTW_MAX_WATCHES];
+
+/* An attack is live while its watch heard a hostile frame this recently;
+ * past it the glass says STOPPED rather than waiting for the score's window
+ * to drain. */
+#define ATTACK_LIVE_US  15000000ull
+#define ATTACK_QUIET_US 15000000ull
+
+/* The tower watch behind a book entry, or -1. */
+static int attack_watch_of(int item)
+{
+    if (item < 0 || item >= (int)PSG_MAX || !s_item_src[item]) {
+        return -1;
+    }
+    return ptw_find(&s_tower, s_item_src[item]);
+}
+
+static bool attack_live(int wi, uint64_t now)
+{
+    if (wi < 0 || (unsigned)wi >= s_tower.n || !s_tower.w[wi].hostile_us) {
+        return false;
+    }
+    const uint64_t h = s_tower.w[wi].hostile_us;
+    if (h && now >= h && (now - h) < ATTACK_LIVE_US) {
+        return true;
+    }
+    /* The watch's clock only runs while it holds the radio; the radio's
+     * own tally runs always, and frames still arriving are never "over". */
+    pharos_disconnect_tally_t t;
+    pharos_radio_disconnects(&t);
+    return t.recent >= 3u;
+}
+
+/* STILL HOT: an acknowledge is refused while hostile frames keep arriving,
+ * or while a watch with no frame clock of its own is live above ELEVATED
+ * (an evil twin is a standing fact; clearing it would only re-latch it). */
+static bool tower_still_hot(uint64_t now)
+{
+    if (ptw_live_hostile(&s_tower, now, ATTACK_QUIET_US) >= 0) {
+        return true;
+    }
+    pharos_disconnect_tally_t t;
+    pharos_radio_disconnects(&t);
+    if (t.recent >= 3u) {
+        return true;
+    }
+    for (unsigned i = 0; i < s_tower.n; i++) {
+        const ptw_watch_t *w = &s_tower.w[i];
+        if (w->armed && !w->hostile_us && w->state >= PTW_ELEVATED &&
+            ptw_freshness(&s_tower, i, now) == PTW_FRESH) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static unsigned attack_quiet_s(int wi, uint64_t now)
+{
+    if (wi < 0 || (unsigned)wi >= s_tower.n || !s_tower.w[wi].hostile_us) {
+        return 0;
+    }
+    const uint64_t h = s_tower.w[wi].hostile_us;
+    return (now > h) ? (unsigned)((now - h) / 1000000ull) : 0u;
+}
 #define STORY_MAX (PSG_MAX + PTW_MAX_WATCHES)
 static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
                        const uint8_t addr[6], uint64_t now, const char *src);
@@ -369,6 +441,7 @@ static uint64_t s_alert_at_us;        /* when the card went up            */
 static uint8_t s_voiced_state;
 static bool s_voice_resync;
 static int alert_candidate(void);
+static void dur_str(unsigned s, char *b, size_t cap);
 #define PHAROS_ALERT_SHOW_US (45ull * 1000000ull)
 /* Display position -> tower index. The ring carries only ARMED watches, so the
  * two are not the same once anything has been switched off. */
@@ -1124,39 +1197,9 @@ static void paint_home(void)
      * latch itself. Noting only one latch, on every paint, hid a second
      * finding behind the first and kept the book's "now" fresh for hours
      * after a two-minute burst. */
-    {
-        static const struct { const char *id; const char *say; } k_attack[] = {
-            { "wifi.watch",    "someone is deauthing" },
-            { "wifi.mirage",   "fake networks flooding" },
-            { "wifi.karma",    "a radio answering all" },
-            { "wifi.twin",     "an evil twin" },
-            { "wifi.squall",   "the band is jammed" },
-            { "wifi.harvest",  "handshakes being taken" },
-            { "wifi.sentinel", "this site has changed" },
-            { "rf.rival",      "somebody else's radio" },
-            { "mic.whisper",   "an inaudible tracker" },
-        };
-        static uint64_t s_noted_peak_us[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
-        for (unsigned wi = 0; wi < s_tower.n; wi++) {
-            const ptw_watch_t *w = &s_tower.w[wi];
-            if (w->peak_state < PTW_ELEVATED || w->peak_us == s_noted_peak_us[wi]) {
-                continue;
-            }
-            s_noted_peak_us[wi] = w->peak_us;
-            const char *say = NULL;
-            for (unsigned i = 0; i < sizeof(k_attack) / sizeof(k_attack[0]); i++) {
-                if (strcmp(w->id, k_attack[i].id) == 0) {
-                    say = k_attack[i].say;
-                    break;
-                }
-            }
-            if (say) {
-                const ph_conf_t c = (w->peak_state >= PTW_ALARM) ? PH_CONF_HIGH
-                                                                 : PH_CONF_MED;
-                sight_note(PCAT_ATTACK, c, say, NULL, w->peak_us, w->id);
-            }
-        }
-    }
+    /* (The latch is noted into the book by attack_latch_tick(), on every
+     * loop whatever the view - it lived here once, and an alert could not
+     * fire while somebody was looking at any other screen.) */
 
     /* Every category this device can name, including the ones at zero. The
      * order runs most-urgent first along each row. */
@@ -1192,12 +1235,36 @@ static void paint_home(void)
      * quiet. A tower that has LATCHED something, or that is not watching at
      * all, still overrides both - those are facts about the device, and a
      * fact about the device beats a fact about the room. */
+    bool attack_stopped = false;
+    unsigned attack_quiet = 0;
     {
         const psg_item_t *worst = psg_worst(&s_sight, filter);
         if (worst) {
             switch ((pcat_cat_t)worst->cat) {
-            case PCAT_ATTACK:
-                if (worst->conf >= PH_CONF_HIGH) {
+            case PCAT_ATTACK: {
+                /* STOPPED IS A STATE OF ITS OWN. The latch says it happened;
+                 * the watch's last hostile frame says whether it still is.
+                 * A red ACT ON THIS over a room that went quiet a minute ago
+                 * was the complaint: the word now falls to STOPPED on its
+                 * own, in orange, and the middle press clears it. */
+                const int awi = attack_watch_of((int)(worst - s_sight.it));
+                attack_quiet = attack_quiet_s(awi, now);
+                attack_stopped = awi >= 0 && s_tower.w[awi].hostile_us &&
+                                 !attack_live(awi, now) &&
+                                 attack_quiet >= (unsigned)(ATTACK_QUIET_US / 1000000ull) &&
+                                 sum.alarms == 0;
+                if (attack_stopped) {
+                    /* "ATTACK OVER": eleven letters, the same width as ACT
+                     * ON THIS; STOPPED ran into the ring's dots. */
+                    h.headline = "ATTACK OVER";
+                    h.worst_state = 2u;
+                    static uint64_t s_over_logged_us;
+                    if (s_over_logged_us != s_tower.w[awi].hostile_us) {
+                        s_over_logged_us = s_tower.w[awi].hostile_us;
+                        ESP_LOGI(TAG, "attack over: %s, quiet for %u s", worst->name,
+                                 attack_quiet);
+                    }
+                } else if (worst->conf >= PH_CONF_HIGH) {
                     h.headline = "ACT ON THIS";
                     if (h.worst_state < 3u) {
                         h.worst_state = 3u;
@@ -1210,6 +1277,7 @@ static void paint_home(void)
                     }
                 }
                 break;
+            }
             default:
                 h.headline = "WORTH A LOOK";
                 if (h.worst_state < 1u) {
@@ -1238,7 +1306,8 @@ static void paint_home(void)
      * read "WORTH A LOOK" in red over an alarmed keeper (photographed
      * 2026-11-30). The headline is the sentence somebody reads; the colour,
      * the aura, the beam and the keeper may not say more than it does. */
-    if (strcmp(h.headline, "WORTH A LOOK") == 0 && h.worst_state > 2u) {
+    if ((strcmp(h.headline, "WORTH A LOOK") == 0 ||
+         strcmp(h.headline, "ATTACK OVER") == 0) && h.worst_state > 2u) {
         h.worst_state = 2u;
     }
 
@@ -1325,6 +1394,17 @@ static void paint_home(void)
             snprintf(plain, sizeof(plain), "nothing found yet");
         }
     }
+    if (attack_stopped) {
+        const psg_item_t *w0 = psg_worst(&s_sight, filter);
+        if (w0) {
+            char q[16];
+            dur_str(attack_quiet, q, sizeof q);
+            /* 35 characters at the smallest step: the name gives way to the
+             * duration, which is the new fact on the line. */
+            const int room = 35 - 8 - (int)strlen(q);
+            snprintf(plain, sizeof(plain), "%.*s, quiet %s", room > 8 ? room : 8, w0->name, q);
+        }
+    }
     h.plain = plain;
 
     /* THE KEEPER'S SECOND LINE: WHAT TO DO.
@@ -1340,6 +1420,8 @@ static void paint_home(void)
             snprintf(say2, sizeof(say2), "receive-only not proven");
         } else if (!s_tower_on && s_tower.n) {
             snprintf(say2, sizeof(say2), "tap me to start watching");
+        } else if (attack_stopped) {
+            snprintf(say2, sizeof(say2), "press the middle to clear");
         } else if (worst) {
             snprintf(say2, sizeof(say2), "%s", ph_todo_for(worst->cat));
         } else if (sum.latched_index >= 0) {
@@ -2262,7 +2344,8 @@ static int alert_candidate(void)
         {
             const bool never = (it->alerted_us == 0);
             const bool upgraded = !never && it->conf > it->alerted_conf;
-            const bool again = !never && !it->has_addr && it->last_us > it->alerted_us;
+            const bool again = !never && !it->has_addr && it->cat != PCAT_ATTACK &&
+                               it->last_us > it->alerted_us;
             if (!never && !upgraded && !again) {
                 continue;
             }
@@ -2282,6 +2365,88 @@ static int alert_candidate(void)
         }
     }
     return best;
+}
+
+/* EVERY WATCH WITH A LATCH, NOTED ONCE PER EPISODE AND DATED BY THE LATCH.
+ *
+ * Run from the main loop on every tick, after the tower has reported and
+ * before alert_check: this used to live inside paint_home, so an attack
+ * found while the glass showed a live face, a card or the story was never
+ * written to the book and never alerted (found on the bench 2026-12-01).
+ * The name carries the victim network when the watch knew it, and that
+ * network's address keys the entry, so a flood that keeps raising its peak
+ * is one entry that stays - not a card that pops back on every new high. */
+static void attack_latch_tick(void)
+{
+    static const struct { const char *id; const char *say; } k_attack[] = {
+        { "wifi.watch",    "someone is deauthing" },
+        { "wifi.mirage",   "fake networks flooding" },
+        { "wifi.karma",    "a radio answering all" },
+        { "wifi.twin",     "an evil twin" },
+        { "wifi.squall",   "the band is jammed" },
+        { "wifi.harvest",  "handshakes being taken" },
+        { "wifi.sentinel", "this site has changed" },
+        { "rf.rival",      "somebody else's radio" },
+        { "mic.whisper",   "an inaudible tracker" },
+    };
+    static uint64_t s_noted_peak_us[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
+    static uint32_t s_noted_gen[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
+    static bool s_episode_closed[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    for (unsigned wi = 0; wi < s_tower.n; wi++) {
+        const ptw_watch_t *w = &s_tower.w[wi];
+        /* AN EPISODE CLOSES WHEN THE AIR HAS BEEN QUIET, for a watch that
+         * counts hostile frames; for the others only an acknowledgement
+         * closes it (the entry's own acked flag). The next note after a
+         * closed episode is a new one: announced again, dated afresh. */
+        if (w->hostile_us && now > w->hostile_us &&
+            now - w->hostile_us > ATTACK_QUIET_US) {
+            s_episode_closed[wi] = true;
+        }
+        if (w->peak_state < PTW_ELEVATED ||
+            (w->peak_us == s_noted_peak_us[wi] && s_watch_subject[wi].gen == s_noted_gen[wi])) {
+            continue;
+        }
+        s_noted_peak_us[wi] = w->peak_us;
+        s_noted_gen[wi] = s_watch_subject[wi].gen;
+        const char *say = NULL;
+        for (unsigned i = 0; i < sizeof(k_attack) / sizeof(k_attack[0]); i++) {
+            if (strcmp(w->id, k_attack[i].id) == 0) {
+                say = k_attack[i].say;
+                break;
+            }
+        }
+        if (!say) {
+            continue;
+        }
+        const ph_conf_t c = (w->peak_state >= PTW_ALARM) ? PH_CONF_HIGH : PH_CONF_MED;
+        char nm[PSG_NAME];
+        const bool subj = s_watch_subject[wi].known;
+        ph_attack_name(w->id, say, subj ? s_watch_subject[wi].ssid : NULL,
+                       subj ? s_watch_subject[wi].channel : 0u, nm, sizeof nm);
+        const uint8_t *addr = subj ? s_watch_subject[wi].addr : NULL;
+        const int had = psg_find(&s_sight, PCAT_ATTACK, nm, addr);
+        if (had >= 0 && (s_episode_closed[wi] || s_sight.it[had].acked)) {
+            psg_reopen(&s_sight, had, w->peak_us);
+            ESP_LOGI(TAG, "attack again: %s", nm);
+        }
+        s_episode_closed[wi] = false;
+        sight_note(PCAT_ATTACK, c, nm, addr, w->peak_us, w->id);
+    }
+}
+
+/* "I HAVE SEEN IT", for the ring and the book together - the middle press
+ * on home, and the press on a card whose attack has stopped. */
+static void findings_acknowledge(const char *toast)
+{
+    ptw_acknowledge(&s_tower);
+    psg_acknowledge(&s_sight); /* the book too, or the headline stays */
+    s_voice_resync = true;     /* the clear is not a change to sing   */
+    ESP_LOGI(TAG, "watchtower: findings acknowledged");
+    if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        pharos_hud_toast(toast);
+        pharos_bsp_display_unlock();
+    }
 }
 
 static void alert_check(uint64_t now)
@@ -2386,6 +2551,32 @@ static void nav_apply(void)
     /* THE ALERT AND THE CARD. A press opens the whole story; a hold, or a
      * swipe, puts the operator back where they were. */
     if (s_view == VIEW_ALERT || s_view == VIEW_ITEM) {
+        /* AN ATTACK'S CARD. While it is live the press opens the numbers;
+         * once it has stopped the same press clears it and goes home - the
+         * card's own hint line says which. The bottom strip is still
+         * everything found. */
+        if (nav == PHAROS_NAV_SELECT && s_item >= 0 && (unsigned)s_item < s_sight.n &&
+            s_sight.it[s_item].cat == PCAT_ATTACK) {
+            const uint64_t now = (uint64_t)esp_timer_get_time();
+            const int wi = attack_watch_of(s_item);
+            if (wi >= 0 && s_tower.w[wi].hostile_us) {
+                if (!attack_live(wi, now)) {
+                    findings_acknowledge("cleared");
+                    /* Home if the ring runs; a paused ring must not be
+                     * restarted by a clear, so that goes back instead. */
+                    if (s_tower_on) {
+                        go_home();
+                    } else {
+                        close_card();
+                    }
+                    return;
+                }
+                s_tech_page = 0;
+                s_view = VIEW_TECH;
+                return;
+            }
+            /* No frame clock for this watch: the old way - the story. */
+        }
         if (nav == PHAROS_NAV_DETAIL || nav == PHAROS_NAV_SELECT) {
             if (s_view == VIEW_ITEM) {
                 /* The card's press goes one level deeper: the numbers. */
@@ -2507,18 +2698,18 @@ static void nav_apply(void)
             /* A press in the middle of the ring, with something remembered,
              * means "I have seen it". Only a person can clear a latched
              * finding - time passing is not somebody having looked. */
+            const uint64_t now = (uint64_t)esp_timer_get_time();
             ptw_summary_t ack;
-            ptw_summarise(&s_tower, (uint64_t)esp_timer_get_time(), &ack);
+            ptw_summarise(&s_tower, now, &ack);
             const bool pending = ack.latched_index >= 0 ||
                                  psg_unacked(&s_sight, PCAT_ATTACK, PH_FILTER_DEFAULT);
-            if (pending && ack.worst < PTW_ELEVATED) {
-                ptw_acknowledge(&s_tower);
-                psg_acknowledge(&s_sight); /* the book too, or the headline stays */
-                ESP_LOGI(TAG, "watchtower: findings acknowledged");
-                if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
-                    pharos_hud_toast("acknowledged");
-                    pharos_bsp_display_unlock();
-                }
+            /* Refused only while something is still hot (hostile frames
+             * arriving, or a watch with no frame clock live above
+             * ELEVATED): a reading that merely has not aged out yet is not
+             * an attack in progress, and it used to hold the clear hostage
+             * for a lap. */
+            if (pending && !tower_still_hot(now)) {
+                findings_acknowledge("acknowledged");
                 return;
             }
             /* A paused ring: the middle starts it again, which is what the
@@ -3606,7 +3797,7 @@ static void theme_sync(void)
  * and doing that from inside a paint is how the device used to reboot. */
 static void tower_rotate(void)
 {
-    if (!s_tower_on || !s_tower.n) {
+    if (!s_tower.n) {
         return;
     }
     const uint64_t now = (uint64_t)esp_timer_get_time();
@@ -3621,22 +3812,77 @@ static void tower_rotate(void)
         if (live->display && live->display(&d)) {
             const ptw_state_t st = tower_state_of(&d);
             ptw_report(&s_tower, live->id, st, d.score, d.ceiling, now);
+            if (d.hostile_us) {
+                ptw_hostile(&s_tower, live->id, d.hostile_us);
+            }
             {
                 const int wi = ptw_find(&s_tower, live->id);
                 if (wi >= 0) {
                     snprintf(s_watch_band[wi], sizeof s_watch_band[wi], "%s",
                              d.band[0] ? d.band : "listening");
+                    /* The victim, captured the same tick the latch rises so
+                     * the note that follows can name it. */
+                    if (d.has_subject && st >= PTW_ELEVATED) {
+                        if (!s_watch_subject[wi].known ||
+                            memcmp(s_watch_subject[wi].addr, d.subject_addr, 6) != 0) {
+                            s_watch_subject[wi].gen++; /* a new victim */
+                        }
+                        s_watch_subject[wi].known = true;
+                        snprintf(s_watch_subject[wi].ssid, sizeof s_watch_subject[wi].ssid,
+                                 "%s", d.subject);
+                        memcpy(s_watch_subject[wi].addr, d.subject_addr, 6);
+                        s_watch_subject[wi].channel = d.subject_channel;
+                    }
                 }
             }
-            /* ONLY AN ALARM KEEPS THE RADIO.
+            /* ONLY AN ALARM KEEPS THE RADIO - OR THE LENS ITSELF ASKS.
              *
              * "Above background" was the rule, and it was too loose: the
              * microphone watch sits at ELEVATED in any room with something at
              * 19 kHz, so it held its slice every single lap and stretched the
              * whole rotation. ELEVATED is often a standing fact about a place
              * rather than an event in progress - and a standing fact will
-             * still be there next lap. An ALARM might not be. */
-            hold = (st >= PTW_ALARM);
+             * still be there next lap. An ALARM might not be. A lens that
+             * counts hostile frames may ask to keep the radio while they
+             * keep coming (Watch does); that hold is not capped, because
+             * walking away from an attack in progress is the one thing the
+             * ring must never do, and it ends by itself when the frames
+             * stop. */
+            s_tower.lens_hold = d.hold;
+            hold = (st >= PTW_ALARM) || d.hold;
+        } else {
+            s_tower.lens_hold = false;
+        }
+    }
+    /* The reading above is kept even while the ring is paused - a watch the
+     * operator opened by hand still feeds the latch and the frame clock -
+     * but a paused ring is not turned. */
+    if (!s_tower_on) {
+        return;
+    }
+
+    /* THE RADIO HEARD DISCONNECTS AND THE WATCH THAT JUDGES THEM IS NOT
+     * LISTENING. Six of the seven default watches discard such frames, so a
+     * flood that began during their turn used to wait for Watch's slice -
+     * up to thirty seconds. The receive callback counts them whoever holds
+     * the radio; a burst hands Watch the radio now, with the channel it was
+     * heard on, and Watch camps there at once. Once per fifteen seconds, so
+     * a flood that Watch has already judged quiet cannot bounce the ring. */
+    {
+        static uint64_t s_preempt_us;
+        pharos_disconnect_tally_t t;
+        pharos_radio_disconnects(&t);
+        if (t.recent >= 6u && t.last_us && now - t.last_us < 2000000ull &&
+            (!live || strcmp(live->id, "wifi.watch") != 0) &&
+            now - s_preempt_us > 15000000ull) {
+            s_preempt_us = now;
+            if (ptw_preempt(&s_tower, "wifi.watch", now)) {
+                pharos_lens_hint_channel(t.channel);
+                ESP_LOGW(TAG, "%u disconnects on ch%u: Watch takes the radio",
+                         (unsigned)t.recent, (unsigned)t.channel);
+                s_tower_pending = "wifi.watch";
+                return;
+            }
         }
     }
 
@@ -3649,6 +3895,18 @@ static void tower_rotate(void)
         return;
     }
     s_tower_pending = s_tower.w[who].id;
+}
+
+/* "42s", "3m44s", "1h05m": a duration somebody reads at a glance. */
+static void dur_str(unsigned s, char *b, size_t cap)
+{
+    if (s < 60u) {
+        snprintf(b, cap, "%us", s);
+    } else if (s < 3600u) {
+        snprintf(b, cap, "%um%02us", s / 60u, s % 60u);
+    } else {
+        snprintf(b, cap, "%uh%02um", s / 3600u, (s % 3600u) / 60u);
+    }
 }
 
 /* "now", "12s ago", "5m ago", "2h ago" */
@@ -3790,17 +4048,71 @@ static void paint_card(void)
                  a1, a2, ph_conf_name((ph_conf_t)it->conf));
     }
 
+    /* AN ATTACK IS LIVE OR IT HAS STOPPED, AND THE CARD SAYS WHICH.
+     *
+     * The card used to be a static sentence that looked the same while the
+     * frames were still coming and a minute after they stopped; somebody
+     * holding it could not tell whether to keep waiting. It repaints every
+     * hundred milliseconds, so it follows the watch's last hostile frame:
+     * LIVE in red with when it started, then STOPPED in amber with how long
+     * it has been quiet and how long it lasted, with one falling note and a
+     * small cheer at the moment it turns. The press changes with it. */
+    const char *explain = ph_item_explain(it->cat, it->conf);
+    const char *hint = (s_view == VIEW_ALERT) ? "tap: everything I found"
+                                              : "tap for technical details";
+    uint32_t rgb = k_rgb[lv & 3u];
+    uint8_t mood_lv = lv;
+    if (it->cat == PCAT_ATTACK) {
+        const int wi = attack_watch_of(s_item);
+        if (wi >= 0 && s_tower.w[wi].hostile_us) {
+            static int s_card_live = -1, s_card_live_item = -1;
+            static uint64_t s_card_last_us, s_cleared_for_us;
+            const bool live = attack_live(wi, now);
+            if (s_card_live_item != s_item || now - s_card_last_us > 1000000ull) {
+                s_card_live_item = s_item; /* a card freshly opened */
+                s_card_live = -1;
+            }
+            s_card_last_us = now;
+            /* One falling note per episode: the frame clock the note was
+             * played for is remembered, so a flood that pauses and resumes
+             * does not sound the all-clear at every pause. */
+            if (s_card_live == 1 && !live && s_tower.w[wi].hostile_us != s_cleared_for_us) {
+                s_cleared_for_us = s_tower.w[wi].hostile_us;
+                chime(PHAROS_ALERT_CLEAR);
+                voice(PHAROS_VOICE_CHEER);
+            }
+            s_card_live = live ? 1 : 0;
+            if (live) {
+                snprintf(kicker, sizeof(kicker), "ATTACK - LIVE");
+                snprintf(when, sizeof(when), "still going - started %s", a1);
+                hint = "press: the numbers";
+            } else {
+                const uint64_t h = s_tower.w[wi].hostile_us;
+                const unsigned lasted = (h > it->first_us)
+                                            ? (unsigned)((h - it->first_us) / 1000000ull) : 0u;
+                static char dur[16], quiet[16];
+                dur_str(lasted, dur, sizeof dur);
+                dur_str(attack_quiet_s(wi, now), quiet, sizeof quiet);
+                snprintf(kicker, sizeof(kicker), "STOPPED");
+                snprintf(when, sizeof(when), "quiet %s - lasted %s", quiet, dur);
+                explain = "The attack has stopped. It may come back, so stay "
+                          "off this network a while. Press to clear.";
+                hint = "press to clear";
+                rgb = PS_WARN;
+                mood_lv = 1u;
+            }
+        }
+    }
     struct pharos_hud_card c = {
         .kicker = kicker,
-        .rgb = k_rgb[lv & 3u],
+        .rgb = rgb,
         .glyph = ph_glyph_of_category(it->cat, it->name),
         .prop = (uint8_t)ph_prop_of(it->cat, it->name),
         .title = it->name,
         .when = when,
-        .explain = ph_item_explain(it->cat, it->conf),
-        .hint = (s_view == VIEW_ALERT) ? "tap: everything I found"
-                                       : "tap for technical details",
-        .mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, lv, UINT32_MAX),
+        .explain = explain,
+        .hint = hint,
+        .mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, mood_lv, UINT32_MAX),
                                        (uint32_t)(now / 1000ull)),
     };
     pharos_hud_card(&c);
@@ -3903,7 +4215,9 @@ static unsigned tech_rows(const psg_item_t *it, int item, uint64_t now,
         const uint8_t *a = it->addr;
         snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X",
                  a[0], a[1], a[2], a[3], a[4], a[5]);
-        TROW(b, "address", PHAROS_TONE_NEUTRAL);
+        /* On an attack this is the network that was hit, never the
+         * attacker: the frames claim to be from it, which is the forgery. */
+        TROW(b, it->cat == PCAT_ATTACK ? "network hit" : "address", PHAROS_TONE_NEUTRAL);
         const pcat_sig_t *sig = pcat_lookup(a);
         if (a[0] & 0x02u) {
             /* A locally-administered address names no maker: saying so is
@@ -4409,6 +4723,7 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
                 screen_set(0);
             }
         }
+        attack_latch_tick();
         alert_check(now);
         {
             /* THE WAY BACK, SAID ONCE. Hold-for-home is the one gesture

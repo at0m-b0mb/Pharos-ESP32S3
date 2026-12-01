@@ -109,6 +109,53 @@ void ptw_report(ptw_state_st *s, const char *id, ptw_state_t state,
     }
 }
 
+void ptw_hostile(ptw_state_st *s, const char *id, uint64_t us)
+{
+    const int i = s ? ptw_find(s, id) : -1;
+    if (i < 0 || !us) {
+        return;
+    }
+    if (us > s->w[i].hostile_us) {
+        s->w[i].hostile_us = us;
+    }
+}
+
+int ptw_live_hostile(const ptw_state_st *s, uint64_t now_us, uint64_t within_us)
+{
+    if (!s) {
+        return -1;
+    }
+    int best = -1;
+    for (unsigned i = 0; i < s->n; i++) {
+        const uint64_t h = s->w[i].hostile_us;
+        if (h && now_us >= h && now_us - h <= within_us &&
+            (best < 0 || h > s->w[best].hostile_us)) {
+            best = (int)i;
+        }
+    }
+    return best;
+}
+
+bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us)
+{
+    const int i = s ? ptw_find(s, id) : -1;
+    if (i < 0 || !s->w[i].armed) {
+        return false;
+    }
+    /* True whenever the watch is armed, moved or not: the cursor can rest
+     * on a watch that is not the live lens (the ring was paused and resumed
+     * elsewhere), and the caller decides the lens switch by the live lens. */
+    const bool moved = (s->cursor != (unsigned)i) || !s->handover_us;
+    s->cursor = (unsigned)i;
+    s->handover_us = now_us;
+    s->held = 0;
+    s->advance = false;
+    if (moved) {
+        s->w[i].visits++;
+    }
+    return true;
+}
+
 void ptw_acknowledge(ptw_state_st *s)
 {
     if (!s) {
@@ -225,7 +272,7 @@ int ptw_turn(ptw_state_st *s, uint64_t now_us, bool hold, bool *changed)
      * only so many times in a row. An unbounded hold starves the whole ring,
      * and it does so quietest where it matters most: the other watches simply
      * never run, and their dots stay hollow forever. */
-    if (hold && !s->advance && s->held < PTW_MAX_HOLD_SLICES) {
+    if (hold && !s->advance && (s->lens_hold || s->held < PTW_MAX_HOLD_SLICES)) {
         s->held++;
         s->handover_us = now_us; /* extend, do not accumulate debt */
         return (int)s->cursor;

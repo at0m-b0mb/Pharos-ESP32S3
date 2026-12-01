@@ -117,7 +117,39 @@ struct pharos_lens_display {
      * 0 = nothing, 1 = worth knowing, 2 = one real finding, 3 = act on this. */
     uint8_t alert;
     bool has_alert;
+
+    /* THE THING UNDER ATTACK, when the lens knows it: the victim network's
+     * name, its address and its channel. The ring carries these into the
+     * sightings book, so the alert can say "Deauth: Home-WiFi ch6" instead
+     * of "someone is deauthing" - a Watch verdict has known all three for a
+     * long time and the glass never showed them. Leave has_subject false
+     * when there is nothing to name. */
+    bool has_subject;
+    char subject[33];
+    uint8_t subject_addr[6];
+    uint8_t subject_channel;
+
+    /* When this lens last heard a hostile frame; 0 = never, or a lens that
+     * does not count them. The ring keeps the newest, and the glass turns
+     * ACT ON THIS into ATTACK STOPPED from it rather than waiting for the
+     * score to age out of its window. */
+    uint64_t hostile_us;
+
+    /* The lens asks to keep the radio past its slice: evidence is arriving
+     * NOW and the confidence ceiling needs the airtime. Unlike the ring's
+     * own ALARM hold this one is not capped by slices - it lasts exactly as
+     * long as the lens keeps asking, which for Watch is while frames keep
+     * coming - so a watch that holds forever on a standing fact (the
+     * microphone's 19 kHz) must not set it. */
+    bool hold;
 };
+
+/* A CHANNEL HINT FOR THE NEXT LENS. The ring can pre-empt the rotation when
+ * the radio reports disconnects on a channel; the lens it hands the radio to
+ * takes this hint at start and camps there at once instead of surveying
+ * for a sweep first. Taken once, then cleared. */
+void pharos_lens_hint_channel(uint8_t channel);
+uint8_t pharos_lens_take_channel_hint(void);
 
 /* ---- the detail page -------------------------------------------------
  *

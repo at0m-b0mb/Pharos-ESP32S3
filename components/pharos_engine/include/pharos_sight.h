@@ -117,6 +117,16 @@ unsigned psg_count(const psg_t *b, pcat_cat_t cat, ph_conf_t filter);
  * stop being the front-page sentence until one is noted again. */
 void psg_acknowledge(psg_t *b);
 
+/* The entry a note with these keys would land on, or -1. */
+int psg_find(const psg_t *b, pcat_cat_t cat, const char *name, const uint8_t addr[6]);
+
+/* A NEW EPISODE OF A KNOWN THING. The attack on this network stopped, was
+ * acknowledged, and has started again: it is announced again, dated from
+ * now, with its old acknowledgement forgotten. Only whoever watches the air
+ * can tell an episode from a new peak of the same one, so the book takes
+ * its word rather than guessing from repeated notes. */
+void psg_reopen(psg_t *b, int index, uint64_t now_us);
+
 /* Is there an unacknowledged finding of this category in the book? */
 bool psg_unacked(const psg_t *b, pcat_cat_t cat, ph_conf_t filter);
 

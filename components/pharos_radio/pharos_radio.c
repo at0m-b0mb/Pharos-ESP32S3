@@ -235,6 +235,66 @@ uint16_t pharos_radio_dwell_permil(uint8_t channel)
 uint8_t pharos_radio_channel(void) { return s.channel; }
 bool pharos_radio_is_camped(void) { return s.camped; }
 
+/* The disconnect tally: two one-second buckets, so "the last two seconds"
+ * is a sum and never a window that just emptied. Written on the Wi-Fi
+ * task, read on the UI task; a torn read costs one frame of count, which
+ * a trigger threshold of several frames absorbs. */
+static struct {
+    volatile uint32_t sec;      /* the second bucket[0] belongs to */
+    volatile uint32_t bucket[2];
+    volatile uint64_t last_us;
+    volatile uint8_t channel;
+    uint8_t claimed[6];
+    volatile bool broadcast;
+} s_disc;
+
+static void disconnect_tally(const pharos_ev_dot11_t *d, uint64_t t_us)
+{
+    const uint32_t sec = (uint32_t)(t_us / 1000000ull);
+    if (sec != s_disc.sec) {
+        s_disc.bucket[1] = (sec == s_disc.sec + 1u) ? s_disc.bucket[0] : 0u;
+        s_disc.bucket[0] = 0;
+        s_disc.sec = sec;
+    }
+    s_disc.bucket[0]++;
+    s_disc.last_us = t_us;
+    s_disc.channel = d->channel;
+    memcpy(s_disc.claimed, d->a2, 6);
+    s_disc.broadcast = (d->a1[0] & d->a1[1] & d->a1[2] & d->a1[3] & d->a1[4] &
+                        d->a1[5]) == 0xFF;
+}
+
+void pharos_radio_disconnects(pharos_disconnect_tally_t *out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    const uint32_t now_sec = (uint32_t)((uint64_t)esp_timer_get_time() / 1000000ull);
+    /* A consistent pair: read the second before and after the buckets and
+     * try again if it rolled between them, so a roll cannot show the same
+     * bucket twice (found in review). */
+    uint32_t sec, b0, b1;
+    for (unsigned tries = 0; ; tries++) {
+        sec = s_disc.sec;
+        b0 = s_disc.bucket[0];
+        b1 = s_disc.bucket[1];
+        if (sec == s_disc.sec || tries >= 3u) {
+            break;
+        }
+    }
+    /* Buckets older than two seconds count for nothing, whatever they hold. */
+    if (now_sec == sec) {
+        out->recent = b0 + b1;
+    } else if (now_sec == sec + 1u) {
+        out->recent = b0;
+    }
+    out->last_us = s_disc.last_us;
+    out->channel = s_disc.channel;
+    memcpy(out->claimed, s_disc.claimed, 6);
+    out->broadcast = s_disc.broadcast;
+}
+
 void pharos_radio_stats(pharos_radio_stats_t *out)
 {
     if (out) {
@@ -299,6 +359,11 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     uint16_t reason = 0;
     if (pharos_dot11_reason(payload, (size_t)len, &ev.u.dot11, &reason)) {
         ev.u.dot11.reason_or_status = reason;
+    }
+    if (ev.u.dot11.type == PHAROS_FT_MGMT &&
+        (ev.u.dot11.subtype == PHAROS_ST_DEAUTH ||
+         ev.u.dot11.subtype == PHAROS_ST_DISASSOC)) {
+        disconnect_tally(&ev.u.dot11, ev.t_us);
     }
 
     /* Name and security posture, for the three subtypes that carry them.

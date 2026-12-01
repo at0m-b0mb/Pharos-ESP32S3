@@ -278,9 +278,37 @@ static void test_acknowledged_findings_step_aside(void)
     CHECK(!psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "acknowledged");
     CHECK(psg_worst(&b, PH_CONF_MED) == NULL, "steps off the front page");
     CHECK_EQ(psg_count(&b, PCAT_ATTACK, PH_CONF_LOW), 1);
+    /* Noted again is NOT a new episode for an attack - a flood that keeps
+     * raising its peak is one event - until whoever watches the air says so. */
     psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "someone is deauthing", NULL, 5000000);
-    CHECK(psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "noted again: a new episode");
+    CHECK(!psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "noted again: still the same episode");
+    psg_reopen(&b, psg_find(&b, PCAT_ATTACK, "someone is deauthing", NULL), 5000000);
+    CHECK(psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "reopened: a new episode");
     CHECK(psg_worst(&b, PH_CONF_MED) != NULL, "and back on the front page");
+    /* An attack that names its victim carries the victim's address: the
+     * acknowledge must clear it like any attack, not keep it like a tracker. */
+    {
+        uint8_t ap[6] = { 0x50, 0xee, 0x32, 0xac, 0x01, 0x7f };
+        psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "Deauth: Home-WiFi ch6", ap, 6000000);
+        CHECK(psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "a named attack, unacknowledged");
+        psg_acknowledge(&b);
+        CHECK(!psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED),
+              "acknowledged although it carries the victim's address");
+        /* A new peak of the same episode does not un-acknowledge it... */
+        psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "Deauth: Home-WiFi ch6", ap, 7000000);
+        CHECK(!psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "a new peak is not a new episode");
+        /* ...a reopen does: announced again, dated from now. */
+        const int idx = psg_find(&b, PCAT_ATTACK, "Deauth: Home-WiFi ch6", ap);
+        CHECK(idx >= 0, "found by its victim's address");
+        psg_reopen(&b, idx, 9000000);
+        CHECK(psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "reopened: a new episode");
+        CHECK(b.it[idx].alerted_us == 0 && b.it[idx].first_us == 9000000, "dated afresh");
+        /* The victim may be a device the book already lists by that address:
+         * the attack is its own entry, not a rename of the camera. */
+        psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", ap, 9500000);
+        CHECK(psg_find(&b, PCAT_CAMERA, "Wyze camera", ap) != idx, "a camera at the victim's address is another entry");
+        CHECK(psg_find(&b, PCAT_ATTACK, NULL, ap) == idx, "and the attack is still found");
+    }
     uint8_t m[6] = { 0x02, 1, 2, 3, 4, 5 };
     psg_note(&b, PCAT_LEAK, PH_CONF_MED, "leaks 1 network name", m, 1);
     psg_note(&b, PCAT_LEAK, PH_CONF_MED, "leaks 9 network names", m, 2);

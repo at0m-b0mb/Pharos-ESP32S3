@@ -133,6 +133,12 @@ typedef struct {
     ptw_state_t peak_state;
     uint8_t peak_score;
     uint64_t peak_us;
+
+    /* THE NEWEST HOSTILE FRAME THIS WATCH HEARD, if it counts them. The
+     * latch says something happened; this says whether it is still
+     * happening, which is the question somebody looking at a red screen
+     * asks next. Only ever moves forward; never cleared by acknowledge. */
+    uint64_t hostile_us;
 } ptw_watch_t;
 
 typedef struct {
@@ -144,6 +150,10 @@ typedef struct {
     uint32_t rotations;   /* completed passes round the ring     */
     uint32_t held;        /* consecutive slices the turn was held */
     bool advance;         /* the current watch left: move on now  */
+    /* The live lens itself asks for the hold (struct pharos_lens_display
+     * .hold): evidence is arriving now. Such a hold is not capped by
+     * PTW_MAX_HOLD_SLICES - it lasts while the lens keeps asking. */
+    bool lens_hold;
 } ptw_state_st;
 
 /* The one-line answer the middle of the dial shows. */
@@ -241,6 +251,19 @@ void ptw_summarise(const ptw_state_st *s, uint64_t now_us, ptw_summary_t *out);
  * thing that clears a high-water mark, because time passing is not the same as
  * somebody having looked. */
 void ptw_acknowledge(ptw_state_st *s);
+
+/* A watch heard a hostile frame at `us`; the newest is kept. */
+void ptw_hostile(ptw_state_st *s, const char *id, uint64_t us);
+
+/* The newest hostile frame any watch heard within `within_us` of now, or
+ * -1: "is an attack live right now", for the glass and the acknowledge. */
+int ptw_live_hostile(const ptw_state_st *s, uint64_t now_us, uint64_t within_us);
+
+/* HAND THE RADIO TO `id` NOW, out of turn: the radio reported disconnects
+ * and the watch that judges them is not listening. A fresh slice starts.
+ * Returns true when the watch is armed (whether or not the cursor moved:
+ * the caller switches lenses by the LIVE lens, which may differ). */
+bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us);
 
 const char *ptw_state_name(ptw_state_t st);
 

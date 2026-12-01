@@ -31,6 +31,7 @@
 #include "pharos_catalogue.h"
 #include "pharos_dial.h"
 #include "pharos_halo.h"
+#include "pharos_sight.h"
 #include "pharos_hud.h"
 #include "pharos_lens.h"
 #include "pharos_round.h"
@@ -1162,6 +1163,33 @@ static void test_the_keeper_says_something_useful(void)
     for (unsigned c = 0; c < PCAT_N; c++) {
         CHECK(ph_prop_of(c, NULL) != PH_PROP_NONE && ph_prop_of(c, NULL) < PH_PROP_N,
               "cat %u has a prop", c);
+    }
+
+    /* The attack's name on the glass: the victim when known, the watch's
+     * own words when not, and never longer than the book can hold. */
+    {
+        char nm[PSG_NAME];
+        ph_attack_name("wifi.watch", "someone is deauthing", "Home-WiFi", 6, nm, sizeof nm);
+        CHECK(strcmp(nm, "Deauth: Home-WiFi ch6") == 0, "%s", nm);
+        ph_attack_name("wifi.twin", "an evil twin", "Cafe", 11, nm, sizeof nm);
+        CHECK(strcmp(nm, "Twin: Cafe ch11") == 0, "%s", nm);
+        ph_attack_name("wifi.watch", "someone is deauthing", "", 1, nm, sizeof nm);
+        CHECK(strcmp(nm, "Deauth: unnamed net ch1") == 0, "%s", nm);
+        ph_attack_name("wifi.watch", "someone is deauthing", NULL, 0, nm, sizeof nm);
+        CHECK(strcmp(nm, "someone is deauthing") == 0, "no subject: the plain words");
+        ph_attack_name("wifi.mirage", "fake networks flooding", "Home", 6, nm, sizeof nm);
+        CHECK(strcmp(nm, "fake networks flooding") == 0, "no verb for this watch: plain words");
+        ph_attack_name("wifi.watch", "x", "ThirtyTwoCharactersOfNetworkName", 13, nm, sizeof nm);
+        CHECK(strlen(nm) <= PSG_NAME - 1u, "the longest name fits the book (%zu)", strlen(nm));
+        CHECK(strcmp(nm, "Deauth: ThirtyTwoChara ch13") == 0, "%s", nm);
+        /* A UTF-8 name is cut on a character boundary, never inside one. */
+        ph_attack_name("wifi.watch", "x", "Caf\xc3\xa9 M\xc3\xbcller-Haus", 6, nm, sizeof nm);
+        CHECK(strcmp(nm, "Deauth: Caf\xc3\xa9 M\xc3\xbcller- ch6") == 0, "%s", nm);
+        ph_attack_name("wifi.watch", "x", "ABCDEFGHIJKLM\xc3\xa9", 6, nm, sizeof nm);
+        CHECK(strcmp(nm, "Deauth: ABCDEFGHIJKLM ch6") == 0, "a lead byte at the cut is dropped: %s", nm);
+        CHECK(ph_glyph_of_category(PCAT_ATTACK, "Deauth: Glasses ch6") !=
+              ph_glyph_of_category(PCAT_CAMERA, "Meta device - glasses?"),
+              "an attack named after a network called Glasses keeps the attack glyph");
     }
 }
 

@@ -105,6 +105,20 @@ void pharos_lens_reset_for_test(void)
     s_count = 0;
 }
 
+static uint8_t s_channel_hint;
+
+void pharos_lens_hint_channel(uint8_t channel)
+{
+    s_channel_hint = channel;
+}
+
+uint8_t pharos_lens_take_channel_hint(void)
+{
+    const uint8_t h = s_channel_hint;
+    s_channel_hint = 0;
+    return h;
+}
+
 void pharos_lens_radio_down(struct pharos_lens_display *o)
 {
     if (!o) {
