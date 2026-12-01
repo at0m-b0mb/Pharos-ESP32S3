@@ -131,6 +131,9 @@ typedef struct {
     uint8_t recent_head;
 
     uint64_t last_move_us; /* when it was last anything but STILL   */
+    uint64_t move_start_us;/* when this stretch of real motion began */
+    uint64_t strong_move_us;/* last sample at or above the still band */
+    bool in_gait;          /* the recent intervals are a walk       */
     uint64_t last_us;
     bool present; /* an IMU actually answered */
 } pm_engine_t;

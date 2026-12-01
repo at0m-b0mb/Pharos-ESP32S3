@@ -8,6 +8,8 @@
 
 /* ----------------------------------------------------------------- probe */
 
+
+
 static pp_probe_t mk_probe(const uint8_t *addr, const char *ssid, uint16_t seq,
                            uint32_t fp, uint64_t t_us)
 {
@@ -657,8 +659,58 @@ void test_power(void)
  *
  * The suite's other grading cases all sit under 100 by arithmetic, so nothing
  * exercised the clamp. This walks the score up to saturation instead. */
+
+/* A CAFE OF STRANGERS' PHONES, every one randomising its address, every one
+ * with the same coarse fingerprint. Their counters run on independently;
+ * a 64-wide window caught strangers often enough to join them into one
+ * person (11 false links in 48). */
+static void test_probe_a_cafe_is_not_one_person(void)
+{
+    banner("probe: strangers with one fingerprint are not linked by chance");
+    pp_engine_t e;
+    pp_reset(&e);
+    const uint32_t fp = 0xA53Cu ^ 0x1000u; /* what every probe looks like */
+    uint32_t rng = 11u;
+    uint16_t ctr[24];
+    for (unsigned d = 0; d < 24; d++) { rng = rng * 1103515245u + 12345u; ctr[d] = (uint16_t)((rng >> 8) & 0xFFF); }
+    unsigned links = 0;
+    uint64_t t = 1000000ull;
+    for (unsigned scan = 0; scan < 20; scan++) {
+        for (unsigned d = 0; d < 24; d++) {
+            uint8_t a[6] = { 0x02, (uint8_t)scan, (uint8_t)d, 0x44, 0x55, 0x66 }; /* fresh each scan */
+            rng = rng * 1103515245u + 12345u;
+            ctr[d] = (uint16_t)((ctr[d] + 1u + ((rng >> 8) % 40u)) & 0xFFF);
+            pp_probe_t p = mk_probe(a, "Home", ctr[d], fp, t);
+            p.rssi = (int8_t)(-50 - (int)(d % 25));
+            const unsigned before = e.n_devices;
+            pp_observe(&e, &p);
+            if (e.n_devices == before && before >= 24u) links++;
+            t += 300000ull;
+        }
+        t += 10000000ull;
+    }
+    CHECK(links <= 2u, "%u of %u fresh addresses were joined to a stranger", links, 19u * 24u);
+
+    /* ...and a phone that renamed itself mid-scan, counter carrying on and
+     * standing in the same place, is still one phone. */
+    pp_reset(&e);
+    uint8_t a1[6] = { 0x02, 1, 2, 3, 4, 5 }, a2[6] = { 0x02, 9, 8, 7, 6, 5 };
+    for (unsigned d = 0; d < 6; d++) {
+        uint8_t o[6] = { 0x02, 0x33, (uint8_t)d, 1, 1, 1 };
+        pp_probe_t q = mk_probe(o, "Cafe", (uint16_t)(100 * d), fp, 1000000ull);
+        pp_observe(&e, &q);
+    }
+    pp_probe_t p1 = mk_probe(a1, "Home", 2000, fp, 5000000ull);
+    pp_observe(&e, &p1);
+    pp_probe_t p2 = mk_probe(a2, "Home", 2003, fp, 6000000ull);
+    const unsigned before = e.n_devices;
+    pp_observe(&e, &p2);
+    CHECK_EQ(e.n_devices, before);
+}
+
 void test_probe_exposure_ceiling(void)
 {
+    test_probe_a_cafe_is_not_one_person();
     banner("probe: the exposure score never exceeds the ceiling it is painted on");
     pp_engine_t e;
     pp_verdict_t v;

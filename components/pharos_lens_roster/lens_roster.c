@@ -119,8 +119,8 @@ static void roster_event(const pharos_event_t *ev)
                 /* The capability bit itself. Deriving it from "any RSN flag"
                  * made an open network with WPS read as WEP. */
                 .privacy = (d->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0,
-                .wpa1 = false,
-                .tkip = false,
+                .wpa1 = (d->sec_flags & PHAROS_SEC_F_WPA1_IE) != 0,
+                .tkip = (d->sec_flags & PHAROS_SEC_F_TKIP) != 0,
                 .rsn_flags = d->rsn_flags,
             };
             rd_observe_wifi(&s_roster, d->a3, true, ssid, &sec, d->channel,
