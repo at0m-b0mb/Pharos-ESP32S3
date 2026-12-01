@@ -111,13 +111,13 @@ extern "C" {
  * the one that first showed it. One unlucky bucket sits at the end of every
  * fit for a minute; a different crystal is still different a minute later. */
 
-/* A DIFFERENT RADIO ALSO HAS A DIFFERENT UPTIME. A clone that does not
- * synchronise to the real AP's TSF starts from its own boot, so the offset
- * jumps by seconds or days - not by the milliseconds reception delay can
- * add. A jump this large is a different clock outright: the samples before
- * it are dropped (they describe the other radio) and the next fit names the
- * new rate. An AP that reboots looks the same, and the row says only that
- * the clock behind the name changed. */
+/* A JUMP IN THE CLOCK STARTS THE MEASUREMENT OVER. A clone that does not
+ * copy the real AP's TSF starts from its own boot, so the offset jumps by
+ * seconds or days - but so does a router that reboots. The samples before
+ * the jump are dropped (they describe another clock), the baseline RATE is
+ * kept, and whatever beacons next is measured against it: a rebooted
+ * router has the same crystal and is never accused; a clone has its own
+ * and is, once its rate has been seen twice. */
 #define PSK_JUMP_US 250000ll
 
 /* THE TSF IS A NUMBER A STRANGER CHOSE, AND IT IS SIXTY-FOUR BITS WIDE.
@@ -160,7 +160,6 @@ typedef struct {
     bool have_last;
 
     /* A change seen once, waiting for an independent window to agree. */
-    bool jumped;            /* the clock jumped: the next fit is the finding */
     bool cand;
     uint64_t cand_after_us; /* the newest sample that showed it */
     int32_t cand_to;
