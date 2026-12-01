@@ -55,6 +55,9 @@
 #include "pharos_radio.h"
 #include "pharos_range.h"
 #include "pharos_watch.h"
+#include "pharos_twin.h"
+#include "pharos_census.h"
+#include "pharos_probe.h"
 
 static const char *TAG = "lens.footprint";
 
@@ -150,23 +153,117 @@ static void assess(pr_scenario_t scenario)
     pr_range_t r;
     pr_range_init(&r, &cfg);
 
+    /* EACH DRILL IS JUDGED BY THE WATCH BUILT FOR IT. Every drill used to
+     * go through the deauth engine alone, so "Evil twin" and "Probe leak"
+     * read GHOST 0 - true of that engine and useless as a drill. The twin
+     * drill is graded by the Twin watch, the probe leak by the Probe watch,
+     * and each gets a tell of its own; the grade keeps meaning "how a
+     * camped defender sees it" against "a hopping one". */
     pw_reset(&s_engine);
+    memset(&s_camped, 0, sizeof(s_camped));
+    memset(&s_hopping, 0, sizeof(s_hopping));
     pharos_event_t ev;
     uint64_t last = 0;
-    while (pr_range_next(&r, &ev)) {
-        if (ev.type == PHAROS_EV_DOT11) {
-            pw_observe(&s_engine, &ev.u.dot11, ev.t_us);
-        }
-        last = ev.t_us;
-    }
+    po_tell_t own_tell = PO_TELL_NONE;
 
-    pw_context_t camped = { .dwell_permil = 1000, .bus_yield_permil = 1000,
-                            .window_ms = 12000 };
-    pw_context_t hopping = { .dwell_permil = 71, .bus_yield_permil = 1000,
-                             .window_ms = 12000 };
-    pw_evaluate(&s_engine, last, &camped, &s_camped);
-    pw_evaluate(&s_engine, last, &hopping, &s_hopping);
+    if (scenario == PR_SCENARIO_EVIL_TWIN) {
+        static pc_ap_t aps[4];
+        unsigned n = 0;
+        memset(aps, 0, sizeof(aps));
+        while (pr_range_next(&r, &ev)) {
+            last = ev.t_us;
+            const pharos_ev_dot11_t *f = &ev.u.dot11;
+            if (ev.type != PHAROS_EV_DOT11 || f->subtype != PHAROS_ST_BEACON) continue;
+            pc_ap_t *ap = NULL;
+            for (unsigned i = 0; i < n; i++) {
+                if (memcmp(aps[i].bssid, f->a2, 6) == 0) { ap = &aps[i]; break; }
+            }
+            if (!ap && n < 4u) {
+                ap = &aps[n++];
+                memcpy(ap->bssid, f->a2, 6);
+                ap->ssid_len = f->ssid_len > PC_SSID_MAX ? PC_SSID_MAX : f->ssid_len;
+                memcpy(ap->ssid, f->ssid, ap->ssid_len);
+                ap->hidden = (ap->ssid_len == 0);
+            }
+            if (!ap) continue;
+            ap->beacons++;
+            ap->rssi = f->rssi;
+            ap->channel = f->channel;
+            ap->privacy = (f->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0;
+            if (f->rsn_flags & PHAROS_RSN_F_PRESENT) {
+                ap->rsn.has_rsn = true;
+                ap->rsn.has_psk = (f->rsn_flags & PHAROS_RSN_F_PSK) != 0;
+                ap->rsn.has_sae = (f->rsn_flags & PHAROS_RSN_F_SAE) != 0;
+                ap->rsn.mfp_capable = (f->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE) != 0;
+                ap->rsn.mfp_required = (f->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) != 0;
+                ap->ccmp_pairwise = (f->sec_flags & PHAROS_SEC_F_CCMP) != 0 ||
+                                    !(f->sec_flags & PHAROS_SEC_F_TKIP);
+            }
+        }
+        pt_profile_t prof;
+        pt_profile_reset(&prof);
+        pt_context_t cc, hc;
+        memset(&cc, 0, sizeof(cc)); cc.dwell_permil = 1000;
+        memset(&hc, 0, sizeof(hc)); hc.dwell_permil = 71;
+        pt_verdict_t tc, th;
+        pt_evaluate(aps, n, &prof, &cc, &tc);
+        pt_evaluate(aps, n, &prof, &hc, &th);
+        s_camped.score = tc.score;  s_camped.ceiling = tc.ceiling;  s_camped.families = tc.families;
+        s_hopping.score = th.score; s_hopping.ceiling = th.ceiling; s_hopping.families = th.families;
+        own_tell = PO_TELL_POSTURE;
+    } else if (scenario == PR_SCENARIO_PROBE_LEAK) {
+        EXT_RAM_BSS_ATTR static pp_engine_t probe;
+        pp_reset(&probe);
+        while (pr_range_next(&r, &ev)) {
+            last = ev.t_us;
+            const pharos_ev_dot11_t *f = &ev.u.dot11;
+            if (ev.type != PHAROS_EV_DOT11 || f->subtype != PHAROS_ST_PROBE_REQ) continue;
+            pp_probe_t p;
+            memset(&p, 0, sizeof(p));
+            memcpy(p.addr, f->a2, 6);
+            p.seq = f->seq;
+            p.rssi = f->rssi;
+            p.t_us = ev.t_us;
+            p.fingerprint = ((uint32_t)f->flags << 8) ^ f->rate_idx ^ 0xA53Cu;
+            p.ssid_len = f->ssid_len > PP_SSID_MAX ? PP_SSID_MAX : f->ssid_len;
+            memcpy(p.ssid, f->ssid, p.ssid_len);
+            pp_observe(&probe, &p);
+        }
+        /* The worst phone in the table is the drill's exposure. */
+        pp_verdict_t pv;
+        memset(&pv, 0, sizeof(pv));
+        for (unsigned i = 0; i < probe.n_devices; i++) {
+            if (!probe.devices[i].in_use) continue;
+            pp_verdict_t one;
+            pp_grade_device(&probe.devices[i], &one);
+            if (one.exposure >= pv.exposure) pv = one;
+        }
+        /* Exposure is the same whichever way the receiver listens: a name
+         * is a name. The hopping defender simply hears fewer of them. */
+        s_camped.score = pv.exposure;  s_camped.ceiling = 100;
+        s_camped.families = pv.exposure >= 40u ? 1u : 0u;
+        s_hopping.score = (uint8_t)((pv.exposure * 71u) / 1000u + pv.exposure / 2u);
+        s_hopping.ceiling = 100; s_hopping.families = s_camped.families;
+        own_tell = PO_TELL_NAMES;
+    } else {
+        while (pr_range_next(&r, &ev)) {
+            if (ev.type == PHAROS_EV_DOT11) {
+                pw_observe(&s_engine, &ev.u.dot11, ev.t_us);
+            }
+            last = ev.t_us;
+        }
+        pw_context_t camped = { .dwell_permil = 1000, .bus_yield_permil = 1000,
+                                .window_ms = 12000 };
+        pw_context_t hopping = { .dwell_permil = 71, .bus_yield_permil = 1000,
+                                 .window_ms = 12000 };
+        pw_evaluate(&s_engine, last, &camped, &s_camped);
+        pw_evaluate(&s_engine, last, &hopping, &s_hopping);
+    }
     po_assess(&s_camped, &s_hopping, &s_report);
+    if (own_tell != PO_TELL_NONE) {
+        s_report.dominant_tell = own_tell;
+        s_report.tell_name = po_tell_name(own_tell);
+    }
     s_scenario = scenario;
     s_drill = true;
 
@@ -251,11 +348,21 @@ static const char *footprint_action(void)
     return s_drill ? "GO LIVE" : "NEXT DRILL";
 }
 
+/* NEXT DRILL MEANS THE NEXT ONE. It replayed the same scenario every time -
+ * the deauth flood, for ever - because nothing advanced the index; the
+ * other five drills were unreachable from the glass. Now each press after
+ * GO LIVE steps through the whole set, calm controls included. */
+static bool s_played;
+
 static void footprint_select(void)
 {
     if (s_drill) {
         pharos_lens_footprint_live();
     } else {
+        if (s_played) {
+            s_scenario = (pr_scenario_t)((s_scenario + 1u) % PR_SCENARIO_COUNT);
+        }
+        s_played = true;
         pharos_lens_footprint_select(s_scenario);
     }
 }
