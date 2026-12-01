@@ -190,6 +190,9 @@ static uint8_t s_ribbon_level[PHAROS_DISP_HISTORY];
  * live as long as the widget does. */
 static lv_obj_t *s_l_glyph[PH_GLYPH_MAX];
 static lv_point_precise_t s_l_glyph_pts[PH_GLYPH_MAX][2];
+/* The card's picture of what was found, drawn at the keeper's side. */
+static lv_obj_t *s_c_glyph[PH_GLYPH_MAX];
+static lv_point_precise_t s_c_glyph_pts[PH_GLYPH_MAX][2];
 static lv_obj_t *s_l_name;
 static int s_l_glyph_dom = -1;   /* what is drawn now, so a repaint is free */
 /* ...and the name length it was placed against. The mark's x depends on how
@@ -319,6 +322,8 @@ static lv_obj_t *s_h_count;
 #define CARD_CAP   26
 #define CARD_STEP  24
 static lv_obj_t *s_c_keeper, *s_c_kicker, *s_c_title, *s_c_when, *s_c_pill;
+static lv_obj_t *s_c_prop;          /* the modelled thing, at the keeper's side */
+static uint8_t s_c_prop_kind;       /* ph_prop_t currently shown             */
 static lv_obj_t *s_c_line[CARD_LINES], *s_c_hint;
 static ph_mood_t s_c_mood = PH_MOOD_N;
 
@@ -1871,6 +1876,27 @@ bool pharos_hud_create(void)
                                    PH_CARD_TEXT_Y + (int)i * CARD_STEP, "");
         }
         s_c_hint = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_CARD_HINT_Y, "");
+        /* The thing itself, rendered: an image beside the keeper, floating
+         * with it. Hidden until a card names a kind that has a prop. */
+        s_c_prop = lv_image_create(p);
+        lv_obj_remove_flag(s_c_prop, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_c_prop, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(s_c_prop, PH_PROP_W, PH_PROP_H);
+        lv_obj_align(s_c_prop, LV_ALIGN_CENTER, PH_CARD_PROP_X, PH_CARD_PROP_Y);
+        show(s_c_prop, false);
+        s_c_prop_kind = 0;
+        for (unsigned i = 0; i < PH_GLYPH_MAX; i++) {
+            lv_obj_t *o = lv_line_create(p);
+            lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_line_width(o, 3, 0);
+            lv_obj_set_style_line_rounded(o, true, 0);
+            s_c_glyph_pts[i][0].x = 0; s_c_glyph_pts[i][0].y = 0;
+            s_c_glyph_pts[i][1].x = 0; s_c_glyph_pts[i][1].y = 0;
+            lv_line_set_points(o, s_c_glyph_pts[i], 2);
+            show(o, false);
+            s_c_glyph[i] = o;
+        }
     }
 
     /* ---- STORY ---- */
@@ -3109,6 +3135,44 @@ void pharos_hud_card(const struct pharos_hud_card *c)
     }
     set_line_fit(s_c_hint, PH_CARD_HINT_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
                  c->hint ? c->hint : "");
+
+    /* THE THING ITSELF, at the keeper's side: a camera, glasses, a drone, a
+     * tag, hacking hardware - the Blender prop when the kind has one, else
+     * the stroke glyph, drawn by the live face's identity renderer with the
+     * same anchoring (see that note). Never both. */
+    const lv_image_dsc_t *prop = pharos_prop_image((ph_prop_t)c->prop);
+    if (prop) {
+        if (c->prop != s_c_prop_kind) {
+            s_c_prop_kind = c->prop;
+            lv_image_set_src(s_c_prop, prop);
+        }
+        show(s_c_prop, true);
+    } else {
+        show(s_c_prop, false);
+    }
+    const ph_glyph_t *g = prop ? NULL : (const ph_glyph_t *)c->glyph;
+    for (unsigned i = 0; i < PH_GLYPH_MAX; i++) {
+        int16_t x0, y0, x1, y1;
+        if (!g || !ph_glyph_stroke(g, i, 98, (int16_t)(PH_CARD_KEEPER_Y + 30),
+                                   PH_GLYPH_SIZE + 10, &x0, &y0, &x1, &y1)) {
+            show(s_c_glyph[i], false);
+            continue;
+        }
+        const int16_t ax = (int16_t)(x0 < x1 ? x0 : x1);
+        const int16_t ay = (int16_t)(y0 < y1 ? y0 : y1);
+        const int16_t bw = (int16_t)(x0 < x1 ? x1 - x0 : x0 - x1);
+        const int16_t bh = (int16_t)(y0 < y1 ? y1 - y0 : y0 - y1);
+        s_c_glyph_pts[i][0].x = x0 - ax;
+        s_c_glyph_pts[i][0].y = y0 - ay;
+        s_c_glyph_pts[i][1].x = x1 - ax;
+        s_c_glyph_pts[i][1].y = y1 - ay;
+        lv_line_set_points(s_c_glyph[i], s_c_glyph_pts[i], 2);
+        lv_obj_set_style_line_color(s_c_glyph[i], lv_color_hex(c->rgb), 0);
+        lv_obj_set_size(s_c_glyph[i], (int16_t)(bw + 1), (int16_t)(bh + 1));
+        lv_obj_align(s_c_glyph[i], LV_ALIGN_CENTER,
+                     (int16_t)(ax + bw / 2), (int16_t)(ay + bh / 2));
+        show(s_c_glyph[i], true);
+    }
 }
 
 void pharos_hud_pager(int at)

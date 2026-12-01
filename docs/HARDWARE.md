@@ -73,7 +73,7 @@ definition and the vendor header.
 ## Storage
 
 Because a microSD slot is not confirmed, evidence defaults to a flash `evidence`
-partition (see [`partitions.csv`](../partitions.csv)) — 12 MB, SPIFFS, kept
+partition (see [`partitions.csv`](../partitions.csv)) — 8.9 MB, SPIFFS, kept
 separate from the app and NVS so a settings reset never touches evidence and an
 evidence wipe never risks the firmware. If a board revision routes SD, set
 `BSP_HAS_SD` and the SD pins in `board_pins.h`.

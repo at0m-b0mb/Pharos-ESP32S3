@@ -160,6 +160,44 @@ const ph_glyph_t *ph_glyph_of(const char *lens_id);
  * domain. */
 const ph_glyph_t *ph_glyph_of_domain(ph_domain_t d);
 
+/* THE THING THAT WAS FOUND, DRAWN. A camera, glasses with a camera, a drone,
+ * a tracker tag, hacking hardware, a phone leaking names, or an attack - so
+ * the card shows what it is talking about and not only a word. `cat` is a
+ * pcat_cat_t and `name` its catalogue line ("Meta device - glasses?"). */
+const ph_glyph_t *ph_glyph_of_category(unsigned cat, const char *name);
+
+/* THE THING THAT WAS FOUND, MODELLED. The item card shows a rendered prop at
+ * the keeper's side - a camera, a body camera, a plate reader on its pole,
+ * camera glasses, a drone, a tracker tag, the orange handheld, the pocket
+ * sniffer with its face, a box with antennas, a transmitting mast, a phone
+ * leaking names. Built in Blender by tools/avatar/build_props.py in the
+ * keeper's own studio, so the two sit in one picture. This is the choice;
+ * the pixels are device-only (pharos_prop_image in pharos_keeper.h). The
+ * stroke glyph above stays as the fallback for a kind with no prop. */
+typedef enum {
+    PH_PROP_NONE = 0,
+    PH_PROP_CAMERA,
+    PH_PROP_BODYCAM,
+    PH_PROP_PLATECAM,
+    PH_PROP_GLASSES,
+    PH_PROP_DRONE,
+    PH_PROP_TAG,
+    PH_PROP_FLIPPER,
+    PH_PROP_PWNAGOTCHI,
+    PH_PROP_TOOLBOX,
+    PH_PROP_ATTACK,
+    PH_PROP_LEAK,
+    PH_PROP_N
+} ph_prop_t;
+ph_prop_t ph_prop_of(unsigned cat, const char *name);
+
+/* The prop image on the card: its size and where it sits (relative to the
+ * centre of the glass), to the right of the keeper's lamp. */
+#define PH_PROP_W      84
+#define PH_PROP_H      84
+#define PH_CARD_PROP_X  108
+#define PH_CARD_PROP_Y  (-104)
+
 /* Place stroke `i` of a glyph at centre (cx, cy) scaled to `size` pixels
  * across. Returns false when i is past the end, so the caller loops on it. */
 bool ph_glyph_stroke(const ph_glyph_t *g, unsigned i, int16_t cx, int16_t cy,

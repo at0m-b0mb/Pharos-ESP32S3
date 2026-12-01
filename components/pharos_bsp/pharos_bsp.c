@@ -943,41 +943,70 @@ const char *pharos_disp_result_name(pharos_disp_result_t r)
  * fatal, and the checksum below catches anything the marker misses. */
 #define FB_MARK "FB:"
 
-static void fb_emit_base64(const uint8_t *p, size_t n)
+/* STREAMING BASE64, WITH THE 76-COLUMN LINE DISCIPLINE THE HOST EXPECTS.
+ *
+ * The first version encoded one whole-screen buffer in a single call. The
+ * dump now hands over the RLE bytes a row at a time (see the note on the two
+ * passes in pharos_bsp_screen_dump), and base64 works in groups of three
+ * bytes, so the encoder keeps up to two bytes of carry between calls: a row
+ * boundary must never force '=' padding into the middle of the stream, which
+ * the host would read as the end of it. */
+typedef struct {
+    uint8_t carry[3];
+    unsigned nc;
+    char line[80];
+    unsigned col;
+} fb_b64_t;
+
+static void fb_b64_group(fb_b64_t *s, const uint8_t *p, unsigned n)
 {
     static const char *T =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    char line[77];
-    unsigned col = 0;
-    size_t i = 0;
-    while (i < n) {
-        const uint32_t a = p[i];
-        const uint32_t b = (i + 1 < n) ? p[i + 1] : 0;
-        const uint32_t c = (i + 2 < n) ? p[i + 2] : 0;
-        const uint32_t v = (a << 16) | (b << 8) | c;
-        line[col++] = T[(v >> 18) & 63];
-        line[col++] = T[(v >> 12) & 63];
-        line[col++] = (i + 1 < n) ? T[(v >> 6) & 63] : '=';
-        line[col++] = (i + 2 < n) ? T[v & 63] : '=';
-        i += 3;
-        if (col >= 76u) {
-            line[col] = '\0';
-            printf(FB_MARK "%s\n", line);
-            col = 0;
+    const uint32_t a = p[0];
+    const uint32_t b = (n > 1u) ? p[1] : 0;
+    const uint32_t c = (n > 2u) ? p[2] : 0;
+    const uint32_t v = (a << 16) | (b << 8) | c;
+    s->line[s->col++] = T[(v >> 18) & 63];
+    s->line[s->col++] = T[(v >> 12) & 63];
+    s->line[s->col++] = (n > 1u) ? T[(v >> 6) & 63] : '=';
+    s->line[s->col++] = (n > 2u) ? T[v & 63] : '=';
+    if (s->col >= 76u) {
+        s->line[s->col] = '\0';
+        printf(FB_MARK "%s\n", s->line);
+        s->col = 0;
+    }
+}
+
+static void fb_b64_put(fb_b64_t *s, const uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        s->carry[s->nc++] = p[i];
+        if (s->nc == 3u) {
+            fb_b64_group(s, s->carry, 3u);
+            s->nc = 0;
         }
     }
-    if (col) {
-        line[col] = '\0';
-        printf(FB_MARK "%s\n", line);
+}
+
+static void fb_b64_finish(fb_b64_t *s)
+{
+    if (s->nc) {
+        fb_b64_group(s, s->carry, s->nc);
+        s->nc = 0;
+    }
+    if (s->col) {
+        s->line[s->col] = '\0';
+        printf(FB_MARK "%s\n", s->line);
+        s->col = 0;
     }
 }
 
 /* FNV-1a over the encoded bytes. Not a security hash - it is here so the
  * host can tell a clean frame from a mangled one rather than painting
  * whatever arrived. */
-static uint32_t fb_fnv1a(const uint8_t *p, size_t n)
+#define FB_FNV_SEED 2166136261u
+static uint32_t fb_fnv1a(uint32_t h, const uint8_t *p, size_t n)
 {
-    uint32_t h = 2166136261u;
     for (size_t i = 0; i < n; i++) {
         h ^= p[i];
         h *= 16777619u;
@@ -985,13 +1014,52 @@ static uint32_t fb_fnv1a(const uint8_t *p, size_t n)
     return h;
 }
 
+/* ONE PASS OVER THE SNAPSHOT, A ROW AT A TIME. The RLE bytes of each row go
+ * to `sink` as they are made (count LE16, pixel LE16; a run never crosses a
+ * row, so the decoder can resynchronise on a row boundary if a byte is lost
+ * on the wire). Returns the byte count. */
+typedef void (*fb_sink_t)(void *ctx, const uint8_t *p, size_t n);
+
+static size_t fb_rle_rows(const lv_draw_buf_t *buf, uint8_t *row_rle,
+                          fb_sink_t sink, void *ctx)
+{
+    size_t total = 0;
+    for (uint32_t y = 0; y < FB_H; y++) {
+        const uint16_t *row =
+            (const uint16_t *)((const uint8_t *)buf->data + (size_t)y * buf->header.stride);
+        size_t k = 0;
+        uint32_t x = 0;
+        while (x < FB_W) {
+            const uint16_t px = row[x];
+            uint32_t run = 1;
+            while (x + run < FB_W && row[x + run] == px && run < 0xFFFFu) {
+                run++;
+            }
+            row_rle[k++] = (uint8_t)(run & 0xFF);
+            row_rle[k++] = (uint8_t)(run >> 8);
+            row_rle[k++] = (uint8_t)(px & 0xFF);
+            row_rle[k++] = (uint8_t)(px >> 8);
+            x += run;
+        }
+        sink(ctx, row_rle, k);
+        total += k;
+    }
+    return total;
+}
+
+static void fb_sink_hash(void *ctx, const uint8_t *p, size_t n)
+{
+    uint32_t *h = ctx;
+    *h = fb_fnv1a(*h, p, n);
+}
+
+static void fb_sink_b64(void *ctx, const uint8_t *p, size_t n)
+{
+    fb_b64_put((fb_b64_t *)ctx, p, n);
+}
+
 bool pharos_bsp_screen_dump(void)
 {
-    lv_draw_buf_t *buf = NULL;
-    uint8_t *rle = NULL;
-    size_t out_n = 0;
-    bool encoded = false;
-
     if (!pharos_bsp_display_lock(1000)) {
         printf("dump: display busy\n");
         return false;
@@ -999,10 +1067,12 @@ bool pharos_bsp_screen_dump(void)
 
     /* Ours, in PSRAM, freed before we return. Holding half a megabyte for a
      * debug feature that is used occasionally would be the wrong trade. */
-    buf = lv_draw_buf_create(FB_W, FB_H, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
+    lv_draw_buf_t *buf = lv_draw_buf_create(FB_W, FB_H, LV_COLOR_FORMAT_RGB565,
+                                            LV_STRIDE_AUTO);
     if (!buf) {
         printf("dump: no buffer\n");
-        goto unlock;
+        pharos_bsp_display_unlock();
+        return false;
     }
     /* CLEARED FIRST, SO UNRENDERED PIXELS READ AS BLACK RATHER THAN AS
      * WHATEVER WAS IN PSRAM.
@@ -1014,75 +1084,59 @@ bool pharos_bsp_screen_dump(void)
      * real; if it goes black, the snapshot simply did not cover those rows
      * and the dump must say so rather than paint them. */
     lv_draw_buf_clear(buf, NULL);
+    const bool taken = lv_snapshot_take_to_draw_buf(lv_screen_active(),
+                                                    LV_COLOR_FORMAT_RGB565,
+                                                    buf) == LV_RESULT_OK;
 
-    if (lv_snapshot_take_to_draw_buf(lv_screen_active(), LV_COLOR_FORMAT_RGB565,
-                                     buf) != LV_RESULT_OK) {
-        printf("dump: snapshot failed\n");
-        goto unlock;
-    }
-
-    /* Worst case is four bytes per pixel - every pixel differing from its
-     * neighbour. The face is a circle on true black so the real figure is
-     * nearer a tenth of that, but sizing for the real figure meant a busy
-     * screen could not be captured at all. PSRAM can afford the honesty. */
-    /* HALF THE WORST CASE, NOT ALL OF IT. Shipping two keepers left 1.2 MB
-     * of PSRAM (the app image runs from PSRAM, and the images are in it), and
-     * the snapshot plus an 868 KB worst-case buffer no longer fitted, so no
-     * screen could be captured at all. Real faces encode to 10-17% of the
-     * worst case; a screen busy enough to need more still reports "overflow"
-     * below rather than sending a damaged frame. */
-    const size_t cap = (size_t)FB_W * FB_H * 2u + 1024u;
-    rle = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-    if (!rle) {
-        printf("dump: no rle buffer\n");
-        goto unlock;
-    }
-    /* Runs of identical pixels: count (16-bit) then the pixel (16-bit). A run
-     * never crosses a row, so the decoder can resynchronise on a row boundary
-     * if a byte is lost on the wire. */
-    for (uint32_t y = 0; y < FB_H; y++) {
-        const uint16_t *row =
-            (const uint16_t *)((const uint8_t *)buf->data + (size_t)y * buf->header.stride);
-        uint32_t x = 0;
-        while (x < FB_W) {
-            const uint16_t px = row[x];
-            uint32_t run = 1;
-            while (x + run < FB_W && row[x + run] == px && run < 0xFFFFu) {
-                run++;
-            }
-            if (out_n + 4u > cap) {
-                printf("dump: overflow\n");
-                goto unlock;
-            }
-            rle[out_n++] = (uint8_t)(run & 0xFF);
-            rle[out_n++] = (uint8_t)(run >> 8);
-            rle[out_n++] = (uint8_t)(px & 0xFF);
-            rle[out_n++] = (uint8_t)(px >> 8);
-            x += run;
-        }
-    }
-    encoded = true;
-
-unlock:
-    /* THE PANEL BUFFER GOES BACK BEFORE THE WIRE WORK STARTS, AND SO DOES THE
-     * LOCK. Emitting 70 KB of base64 takes seconds; the first version held the
-     * LVGL lock for all of it, so the UI task's own lock attempt timed out and
-     * logged a failure - which then landed in the middle of this payload. The
-     * capture is a snapshot, already copied, and owes the display nothing. */
-    if (buf) lv_draw_buf_destroy(buf);
+    /* THE LOCK GOES BACK THE MOMENT THE PIXELS ARE OURS. Encoding and
+     * emitting take seconds; the first version held the LVGL lock for all of
+     * it, so the UI task's own lock attempt timed out and logged a failure -
+     * which then landed in the middle of this payload. The capture is a
+     * snapshot, already copied, and owes the display nothing from here on. */
     pharos_bsp_display_unlock();
-
-    if (!encoded) {
-        if (rle) heap_caps_free(rle);
+    if (!taken) {
+        printf("dump: snapshot failed\n");
+        lv_draw_buf_destroy(buf);
         return false;
     }
 
+    /* TWO PASSES, NO SECOND BUFFER.
+     *
+     * The dump used to RLE the whole screen into a second PSRAM buffer sized
+     * at half the worst case - 425 KB - so the header could promise the
+     * length and the checksum before a byte went out. The app image is
+     * copied into PSRAM at boot (CONFIG_SPIRAM_XIP_FROM_PSRAM), so every
+     * image added to the firmware is also PSRAM gone at runtime, and the day
+     * the modelled props arrived that second buffer stopped fitting next to
+     * the snapshot: "dump: no rle buffer", no screen could be captured. The
+     * encoding is deterministic, so a first pass that only counts and hashes
+     * costs ten milliseconds and makes the same promise with a row's worth
+     * of memory. */
+    uint8_t *row_rle = heap_caps_malloc((size_t)FB_W * 4u, MALLOC_CAP_SPIRAM);
+    if (!row_rle) {
+        printf("dump: no row buffer\n");
+        lv_draw_buf_destroy(buf);
+        return false;
+    }
+    uint32_t hash = FB_FNV_SEED;
+    const size_t n = fb_rle_rows(buf, row_rle, fb_sink_hash, &hash);
     printf("PHAROSFB2 %u %u rgb565rle %u %08x\n", (unsigned)FB_W, (unsigned)FB_H,
-           (unsigned)out_n, (unsigned)fb_fnv1a(rle, out_n));
-    fb_emit_base64(rle, out_n);
+           (unsigned)n, (unsigned)hash);
+    fb_b64_t b64 = { .nc = 0, .col = 0 };
+    const size_t sent = fb_rle_rows(buf, row_rle, fb_sink_b64, &b64);
+    fb_b64_finish(&b64);
     printf("PHAROSFB END\n");
 
-    heap_caps_free(rle);
+    /* Only a free: lv_draw_buf_destroy touches nothing of LVGL's but this
+     * buffer, so it needs no lock. */
+    heap_caps_free(row_rle);
+    lv_draw_buf_destroy(buf);
+    if (sent != n) {
+        /* Cannot happen - the pixels did not change between passes - but a
+         * tool that promises a length owes a word when it misses it. */
+        printf("dump: pass mismatch %u != %u\n", (unsigned)sent, (unsigned)n);
+        return false;
+    }
     return true;
 }
 
