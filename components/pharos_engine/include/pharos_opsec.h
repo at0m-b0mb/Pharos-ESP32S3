@@ -51,6 +51,8 @@ typedef enum {
     PO_TELL_FORGERY,   /* claiming an address it cannot sustain  */
     PO_TELL_AFTERMATH, /* the clients it knocked off came back   */
     PO_TELL_REASON,    /* a monoculture of reason codes          */
+    PO_TELL_POSTURE,   /* a twin: same name, weaker security      */
+    PO_TELL_NAMES,     /* a phone naming the networks it knows    */
 } po_tell_t;
 
 typedef struct {

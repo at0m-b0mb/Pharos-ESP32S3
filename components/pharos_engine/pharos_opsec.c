@@ -54,6 +54,15 @@ static const char *guidance_for(po_tell_t tell, const pw_verdict_t *v)
         return "Every frame carries the same reason code - a monoculture no "
                "real network produces. It is a fingerprint of the tool, not "
                "of a disconnect.";
+    case PO_TELL_POSTURE:
+        return "A second radio carries the network's name while asking for "
+               "less security than the real one. The Twin watch compares every "
+               "radio that shares a name; the weaker sibling is the one it "
+               "points at.";
+    case PO_TELL_NAMES:
+        return "The phone asks by name for every network it remembers, and a "
+               "new address does not hide it when the counter keeps running. "
+               "The Probe watch reads those names straight off the air.";
     case PO_TELL_NONE:
     default:
         return "No single family dominates; the signature is diffuse. That is "
@@ -142,6 +151,8 @@ const char *po_tell_name(po_tell_t t)
     case PO_TELL_FORGERY:   return "forged identity";
     case PO_TELL_AFTERMATH: return "the clients came back";
     case PO_TELL_REASON:    return "reason-code monoculture";
+    case PO_TELL_POSTURE:   return "same name, weaker security";
+    case PO_TELL_NAMES:     return "the names it asked for";
     case PO_TELL_NONE:
     default:               return "no dominant tell";
     }
