@@ -254,18 +254,19 @@ static bool k_spectrum_row(unsigned index, struct pharos_lens_row *out)
     }
     xSemaphoreGive(s_lock);
 
-    /* A tiny bar so the map reads as a spectrum at a glance rather than as a
-     * column of numbers. Eight steps is all a 26-character cell can carry and
-     * all the eye needs to find the peak. */
-    char bar[9];
+    /* The load in a word. A row of hashes was a bar chart drawn in text,
+     * and it looked like one. */
     const unsigned fill = busiest ? (cell.frames * 8u) / busiest : 0u;
-    for (unsigned i = 0; i < 8; i++) {
-        bar[i] = (i < fill) ? '#' : '.';
+    const char *load = !cell.frames ? "quiet" : fill >= 8u ? "peak"
+                     : fill >= 4u ? "busy" : fill >= 1u ? "some" : "light";
+    /* A silent channel says so once, in the right-hand column. */
+    if (cell.frames) {
+        snprintf(out->left, sizeof(out->left), "ch %-2u  %u ap  %s", c,
+                 (unsigned)(cell.beacons > 999 ? 999 : cell.beacons), load);
+    } else {
+        snprintf(out->left, sizeof(out->left), "ch %-2u  %u ap", c,
+                 (unsigned)(cell.beacons > 999 ? 999 : cell.beacons));
     }
-    bar[8] = '\0';
-
-    snprintf(out->left, sizeof(out->left), "ch %-2u %s %3u ap", c, bar,
-             (unsigned)(cell.beacons > 999 ? 999 : cell.beacons));
     if (cell.frames) {
         snprintf(out->right, sizeof(out->right), "%d dBm", (int)cell.peak_rssi);
     } else {
