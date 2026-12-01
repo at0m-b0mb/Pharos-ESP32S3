@@ -165,6 +165,7 @@ typedef enum { VIEW_HOME = 0, VIEW_BROWSE, VIEW_LIVE, VIEW_ADVICE, VIEW_DETAIL,
                VIEW_TECH,   /* one find's technical details, as rows      */
                VIEW_QUICK,  /* the pull-down: brightness, sound, saver, keeper */
                VIEW_AWAY,   /* woke from dark: what happened meanwhile      */
+               VIEW_FAMILY, /* a place on the ring: its watches, as rows    */
 } view_t;
 
 static const pharos_lens_t *s_order[PHAROS_MAX_LENSES];
@@ -390,23 +391,51 @@ static unsigned s_cursor;
  * TOOLS is deliberately last and deliberately plain. Somebody who wants to
  * camp Harvest on channel 6 knows what they are doing and does not need the
  * front of the device arranged around them. */
+/* FOUR QUESTIONS, NOT TWENTY-ONE DETECTORS.
+ *
+ * A place on the ring is a question a person asks, and the detectors are the
+ * evidence under it. A place with `members` is a FAMILY: its page shows the
+ * worst of its watches' readings as the answer and one row per watch; a row
+ * opens that watch. A place with one `lens` opens it directly. The members
+ * are the watchtower's own readings, so the radio still serves one detector
+ * at a time and a watch that is not running says so rather than pretending. */
 typedef struct {
     const char *title;
-    const char *says;   /* the question, in a person's words */
-    const char *lens;   /* NULL for THE ROOM and TOOLS       */
+    const char *says;   /* the question, in a person's words   */
+    const char *lens;   /* a single detector, opened directly  */
+    const char *const *members; /* a family, NULL-terminated   */
 } ui_mode_t;
 
+static const char *const k_fam_attacked[] = {
+    "wifi.watch", "wifi.twin", "wifi.karma", "wifi.mirage", "wifi.harvest",
+    "wifi.squall", NULL };
+static const char *const k_fam_followed[] = {
+    "ble.vigil", "rf.rival", "mic.whisper", NULL };
+static const char *const k_fam_place[] = {
+    "wifi.census", "wifi.sentinel", "wifi.ward", "net.roster", "wifi.probe",
+    "wifi.spectrum", "sys.survey", NULL };
+static const char *const k_fam_more[] = {
+    "sys.audit", "sys.ring", "train.footprint", "sys.aegis", NULL };
+
 static const ui_mode_t k_modes[] = {
-    { "THE ROOM", "what is around me",        NULL },
-    { "WATCH",    "is anyone attacking",      "wifi.watch" },
-    { "FOLLOW",   "is anything following me", "ble.vigil" },
-    { "FIND",     "walk me to it",            "wifi.locate" },
-    { "TOOLS",    "every detector, by hand",  NULL },
+    { "THE ROOM",   "what is around me",          NULL,          NULL },
+    { "ATTACKED?",  "is anyone attacking",        NULL,          k_fam_attacked },
+    { "FOLLOWED?",  "is anything following me",   NULL,          k_fam_followed },
+    { "THIS PLACE", "what is here, is it safe",   NULL,          k_fam_place },
+    { "FIND IT",    "walk me to it",              "wifi.locate", NULL },
+    { "MORE",       "settings, drills, session",  NULL,          k_fam_more },
 };
 #define UI_MODE_N ((unsigned)(sizeof(k_modes) / sizeof(k_modes[0])))
 #define UI_MODE_TOOLS (UI_MODE_N - 1u)
 
 static unsigned s_mode_cursor;
+/* THE FAMILY PAGE. Which place, which page of its rows, when it was last
+ * painted (it repaints by itself: the readings on it move), and the last
+ * band word every watch reported - the tower keeps states, not words. */
+static unsigned s_fam;
+static unsigned s_fam_page;
+static uint64_t s_fam_paint_us;
+static char s_watch_band[PTW_MAX_WATCHES][24];
 /* false: the five choices. true: the old one-lens-at-a-time list, reached
  * through TOOLS and left with the back gesture. */
 static bool s_browse_tools;
@@ -723,6 +752,7 @@ static int pager_at(void)
     case VIEW_HOME:   return 0;
     case VIEW_LIVE:   return (s_stop > 0) ? s_stop : -1;
     case VIEW_BROWSE: return s_browse_tools ? (int)UI_MODE_TOOLS : -1;
+    case VIEW_FAMILY: return (int)s_fam;
     default:          return -1;
     }
 }
@@ -1450,6 +1480,9 @@ static void home_apply(void)
 
 static unsigned story_order(int16_t *idx, unsigned cap);
 static void open_entry(int entry, view_t back);
+static unsigned fam_count(unsigned fam);
+static void paint_family(void);
+static void family_open(unsigned at);
 
 /* WHAT THE GLASS SHOWS IS WHAT A TAP OPENS. The list is ordered by when each
  * entry was last heard, which changes all the time; re-sorting separately
@@ -1477,6 +1510,10 @@ static void row_apply(void)
     if (want >= 0 && s_view == VIEW_BROWSE && s_browse_tools && s_order_n) {
         drawer_open(((s_cursor % s_order_n) / PHAROS_HUD_ROWS) * PHAROS_HUD_ROWS +
                     (unsigned)want);
+        return;
+    }
+    if (want >= 0 && s_view == VIEW_FAMILY) {
+        family_open(s_fam_page * PHAROS_HUD_ROWS + (unsigned)want);
         return;
     }
     if (want >= 0 && s_view == VIEW_QUICK) {
@@ -1710,6 +1747,173 @@ static bool guide_nav(pharos_nav_t what)
     }
 }
 
+/* ---- a family page --------------------------------------------------- */
+
+static unsigned fam_count(unsigned fam)
+{
+    unsigned n = 0;
+    if (fam < UI_MODE_N && k_modes[fam].members) {
+        while (k_modes[fam].members[n]) n++;
+    }
+    return n;
+}
+
+/* What one member is saying right now: its band word, how old that is, and
+ * the ring level it amounts to. From the live face if it holds the radio,
+ * from the tower's last reading if it is in the rotation, else honestly
+ * "not watching". */
+static void member_reading(const pharos_lens_t *l, char *band, unsigned cap,
+                           char *age, unsigned agecap, uint8_t *level, uint64_t now)
+{
+    *level = 0;
+    const pharos_lens_t *live = pharos_lens_active();
+    if (live == l) {
+        struct pharos_lens_display d;
+        memset(&d, 0, sizeof(d));
+        if (l->display && l->display(&d)) {
+            snprintf(band, cap, "%s", d.band[0] ? d.band : "listening");
+            snprintf(age, agecap, "now");
+            const ptw_state_t st = tower_state_of(&d);
+            *level = (st >= PTW_ALARM) ? 3u : (st == PTW_ELEVATED) ? 2u
+                   : (st == PTW_NOTED) ? 1u : 0u;
+            return;
+        }
+    }
+    const int wi = ptw_find(&s_tower, l->id);
+    if (wi >= 0 && s_tower.w[wi].armed) {
+        const ptw_watch_t *w = &s_tower.w[wi];
+        if (!w->seen_us || !s_watch_band[wi][0]) {
+            snprintf(band, cap, "waiting its turn");
+            snprintf(age, agecap, "soon");
+            return;
+        }
+        snprintf(band, cap, "%s", s_watch_band[wi]);
+        const uint32_t s = (uint32_t)((now > w->seen_us ? now - w->seen_us : 0) / 1000000ull);
+        if (s < 10u)        snprintf(age, agecap, "now");
+        else if (s < 60u)   snprintf(age, agecap, "%us ago", (unsigned)s);
+        else if (s < 3600u) snprintf(age, agecap, "%um ago", (unsigned)(s / 60u));
+        else                snprintf(age, agecap, "%uh ago", (unsigned)(s / 3600u));
+        *level = (w->state >= PTW_ALARM) ? 3u : (w->state == PTW_ELEVATED) ? 2u
+               : (w->state == PTW_NOTED) ? 1u : 0u;
+        return;
+    }
+    snprintf(band, cap, "not watching");
+    snprintf(age, agecap, "start");
+}
+
+static void paint_family(void)
+{
+    const unsigned n = fam_count(s_fam);
+    if (!n || !pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        s_paint_misses++;
+        return;
+    }
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    s_fam_paint_us = now;
+    pharos_hud_create();
+    pharos_hud_pager((int)s_fam);
+    const unsigned per = PHAROS_HUD_ROWS;
+    const unsigned pages = (n + per - 1u) / per;
+    if (s_fam_page >= pages) s_fam_page = pages - 1u;
+
+    /* The answer first: the worst of what the family's watches say. */
+    uint8_t worst = 0;
+    static char worst_band[24];
+    worst_band[0] = '\0';
+    unsigned watching = 0;
+    for (unsigned i = 0; i < n; i++) {
+        const pharos_lens_t *l = pharos_lens_find(k_modes[s_fam].members[i]);
+        if (!l) continue;
+        char b[24], a[16];
+        uint8_t lv;
+        member_reading(l, b, sizeof b, a, sizeof a, &lv, now);
+        if (strcmp(b, "not watching") != 0 && strcmp(b, "waiting its turn") != 0) {
+            watching++;
+            if (lv >= worst && (lv > worst || !worst_band[0])) {
+                worst = lv;
+                snprintf(worst_band, sizeof worst_band, "%s", b);
+            }
+        }
+    }
+    struct pharos_hud_story_row rows[PHAROS_HUD_ROWS];
+    static char kick[PHAROS_HUD_ROWS][28], band[PHAROS_HUD_ROWS][24], age[PHAROS_HUD_ROWS][16];
+    unsigned k = 0;
+    for (; k < per; k++) {
+        const unsigned at = s_fam_page * per + k;
+        if (at >= n) break;
+        const pharos_lens_t *l = pharos_lens_find(k_modes[s_fam].members[at]);
+        if (!l) break;
+        char nm[16];
+        unsigned j = 0;
+        for (; l->name[j] && j + 1 < sizeof nm; j++) {
+            nm[j] = (char)((l->name[j] >= 'a' && l->name[j] <= 'z') ? l->name[j] - 32
+                                                                   : l->name[j]);
+        }
+        nm[j] = '\0';
+        uint8_t lv;
+        member_reading(l, band[k], sizeof band[k], age[k], sizeof age[k], &lv, now);
+        const bool off = (strcmp(band[k], "not watching") == 0);
+        /* Running: NAME over its verdict. Not running: NAME over what it
+         * looks for, so the row says what a tap would start. Both fit the
+         * row; "NAME - purpose" on one line was cut mid-word. */
+        snprintf(kick[k], sizeof kick[k], "%s", nm);
+        if (off) {
+            snprintf(band[k], sizeof band[k], "%.23s", l->purpose ? l->purpose : l->summary);
+        }
+        rows[k].kicker = kick[k];
+        rows[k].name = band[k];
+        rows[k].age = age[k];
+        rows[k].rgb = off ? pharos_theme()->dimmer : ps_alert_colour(lv);
+    }
+    static char sum[48];
+    if (!k_modes[s_fam].members || s_fam == UI_MODE_TOOLS) {
+        snprintf(sum, sizeof sum, "%s", k_modes[s_fam].says);
+    } else if (!watching) {
+        snprintf(sum, sizeof sum, "%s", "nothing watching yet");
+    } else {
+        /* The ring's words, not one member's band: "worst of 19" is what
+         * Census says, "worth a look" is what it means here. */
+        static const char *const k_word[4] = { "all quiet", "worth a look",
+                                               "something is up", "act on this" };
+        snprintf(sum, sizeof sum, "%s - %u watching", k_word[worst > 3u ? 3u : worst],
+                 watching);
+    }
+    (void)worst_band;
+    const uint8_t mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, worst, UINT32_MAX),
+                                                (uint32_t)(now / 1000ull));
+    pharos_hud_story(k_modes[s_fam].title, sum, rows, k, s_fam_page, pages, mood,
+                     pages > 1u ? "tap a row to open it - strip turns the page"
+                                : "tap a row to open it");
+    pharos_bsp_display_unlock();
+}
+
+/* Open member `at` of the current family: its live face, with the family
+ * as the place to come back to. */
+static void family_open(unsigned at)
+{
+    const unsigned n = fam_count(s_fam);
+    if (at >= n) return;
+    const pharos_lens_t *l = pharos_lens_find(k_modes[s_fam].members[at]);
+    if (!l) return;
+    if (!lens_launchable(l)) {
+        if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+            pharos_hud_toast("radio locked");
+            pharos_bsp_display_unlock();
+        }
+        return;
+    }
+    if (lens_switch(l->id)) {
+        s_tower_on = false;
+        s_tower_pending = NULL;
+        s_view = VIEW_LIVE;
+        s_stop = (int)s_fam; /* back climbs to the family, edges move along */
+        ESP_LOGI(TAG, "%s -> %s", k_modes[s_fam].title, l->id);
+    } else if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        pharos_hud_toast("would not start");
+        pharos_bsp_display_unlock();
+    }
+}
+
 /* Arrive at place `to` of the row, moving in direction `dir` (+1/-1). A
  * place whose lens cannot start right now is stepped over rather than
  * stranding the operator on a toast. */
@@ -1725,11 +1929,17 @@ static void go_stop(int to, int dir)
             s_stop = 0;
             return;
         }
-        if ((unsigned)to == UI_MODE_TOOLS) {
-            s_browse_tools = true;
-            s_view = VIEW_BROWSE;
+        if (k_modes[to].members) {
+            /* A family page reads the watchtower, so the ring keeps turning
+             * underneath it; whatever lens was open by hand is let go. */
+            lens_halt();
+            s_tower_on = true;
+            s_browse_tools = false;
+            s_view = VIEW_FAMILY;
             s_stop = to;
-            paint_browse();
+            s_fam = (unsigned)to;
+            s_fam_page = 0;
+            paint_family();
             return;
         }
         const pharos_lens_t *m = pharos_lens_find(k_modes[to].lens);
@@ -2104,7 +2314,7 @@ static void nav_apply(void)
     /* ALONG THE ROW. From home, from a place's live face, and - by swipe
      * only - from the drawer, whose edges step its own list. */
     if ((nav == PHAROS_NAV_NEXT || nav == PHAROS_NAV_PREV) &&
-        (s_view == VIEW_HOME ||
+        (s_view == VIEW_HOME || s_view == VIEW_FAMILY ||
          (s_view == VIEW_LIVE && s_stop != -2) ||
          (s_view == VIEW_BROWSE && s_browse_tools && swipe))) {
         const int dir = (nav == PHAROS_NAV_NEXT) ? 1 : -1;
@@ -2116,6 +2326,41 @@ static void nav_apply(void)
                      : (s_stop < 0 ? 0 : s_stop);
         go_stop(at + dir, dir);
         return;
+    }
+
+    if (s_view == VIEW_FAMILY) {
+        const unsigned n = fam_count(s_fam);
+        const unsigned pages = (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS;
+        switch (nav) {
+        case PHAROS_NAV_DETAIL:
+            /* The bottom strip turns the page; the edges stay the ring's. */
+            if (pages > 1u) {
+                s_fam_page = (s_fam_page + 1u) % pages;
+                paint_family();
+            }
+            return;
+        case PHAROS_NAV_SELECT: {
+            /* The middle opens the member that has the most to say. */
+            const uint64_t now = (uint64_t)esp_timer_get_time();
+            unsigned best = 0;
+            uint8_t best_lv = 0;
+            bool any = false;
+            for (unsigned i = 0; i < n; i++) {
+                const pharos_lens_t *l = pharos_lens_find(k_modes[s_fam].members[i]);
+                if (!l) continue;
+                char b[24], a[16];
+                uint8_t lv;
+                member_reading(l, b, sizeof b, a, sizeof a, &lv, now);
+                if (!any || lv > best_lv) { best = i; best_lv = lv; any = true; }
+            }
+            if (any) family_open(best);
+            return;
+        }
+        case PHAROS_NAV_HOME:
+        default:
+            go_home();
+            return;
+        }
     }
 
     if (s_view == VIEW_HOME) {
@@ -2408,6 +2653,13 @@ static void nav_apply(void)
          * thing meant to come back to the five choices, not to be thrown out
          * to the ring - and being thrown out is how a list you went into
          * deliberately starts feeling like somewhere you got lost. */
+        /* Back climbs one level: a member opened from a family returns to
+         * the family page, not all the way home. */
+        if (s_view == VIEW_LIVE && s_stop > 0 && (unsigned)s_stop < UI_MODE_N &&
+            k_modes[s_stop].members) {
+            go_stop(s_stop, 1);
+            return;
+        }
         /* The drawer is one of the five places now, so a hold out of it
          * goes home like a hold out of any other. */
         s_browse_tools = false;
@@ -3231,6 +3483,13 @@ static void tower_rotate(void)
         if (live->display && live->display(&d)) {
             const ptw_state_t st = tower_state_of(&d);
             ptw_report(&s_tower, live->id, st, d.score, d.ceiling, now);
+            {
+                const int wi = ptw_find(&s_tower, live->id);
+                if (wi >= 0) {
+                    snprintf(s_watch_band[wi], sizeof s_watch_band[wi], "%s",
+                             d.band[0] ? d.band : "listening");
+                }
+            }
             /* ONLY AN ALARM KEEPS THE RADIO.
              *
              * "Above background" was the rule, and it was too loose: the
@@ -3437,7 +3696,11 @@ static const char *about_line(const pharos_lens_t *active)
 static const char *place_id(const pharos_lens_t *active)
 {
     static char id[32];
-    if (!active || s_stop <= 0 || (unsigned)s_stop >= UI_MODE_TOOLS) {
+    /* A member of a family keeps its own name on its face; the family's
+     * question is the caption under the number. Only a place that IS one
+     * detector (FIND IT) borrows the place's name. */
+    if (!active || s_stop <= 0 || (unsigned)s_stop >= UI_MODE_TOOLS ||
+        k_modes[s_stop].members) {
         return active ? active->id : "";
     }
     const char *dot = strchr(active->id, '.');
@@ -3696,6 +3959,17 @@ static void paint(const pharos_lens_t *active)
         paint_home();
         return;
     }
+    if (s_view == VIEW_FAMILY) {
+        /* Its readings move with the ring, so it repaints once a second. */
+        const uint64_t now = (uint64_t)esp_timer_get_time();
+        if (now - s_fam_paint_us >= 1000000ull) {
+            paint_family();
+        } else if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+            pharos_hud_tick();
+            pharos_bsp_display_unlock();
+        }
+        return;
+    }
     if (s_view == VIEW_BROWSE) {
         /* The drawer is painted when the cursor moves - but a paint that
          * missed the lock is retried, and the toasts still time out here (a
@@ -3724,6 +3998,7 @@ static void paint(const pharos_lens_t *active)
                 (void)active->display(&d);
             }
             pharos_hud_advice_page(active ? lens_caps(active) : "PHAROS",
+                                   d.band[0] ? d.band : "",
                                    d.advice[0] ? d.advice
                                                : "Nothing to act on yet.");
         }

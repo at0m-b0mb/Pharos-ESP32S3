@@ -831,7 +831,7 @@ static const pharos_lens_t k_census = {
     .ingest = census_ingest,
     .display = k_census_display,
     .row = k_census_row,
-    .row_head_left = "NETWORK  CH dBm",
+    .row_head_left = "NETWORK, CH",
     .row_head_right = "GRADE",
     .row_expand = k_census_expand,
 };
@@ -967,8 +967,12 @@ static bool k_twin_row(unsigned index, struct pharos_lens_row *out)
         out->tone = PHAROS_TONE_DIM; return true;
     case 2:
         snprintf(out->left, sizeof(out->left), "suspect radio");
-        snprintf(out->right, sizeof(out->right), "%02x:%02x:%02x",
-                 v.suspect[3], v.suspect[4], v.suspect[5]);
+        if (v.members) {
+            snprintf(out->right, sizeof(out->right), "%02x:%02x:%02x",
+                     v.suspect[3], v.suspect[4], v.suspect[5]);
+        } else {
+            snprintf(out->right, sizeof(out->right), "--"); /* not 00:00:00 */
+        }
         out->tone = v.score >= 40 ? PHAROS_TONE_BAD : PHAROS_TONE_DIM; return true;
     case 3:
         snprintf(out->left, sizeof(out->left), "security gap");

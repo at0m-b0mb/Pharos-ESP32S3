@@ -68,7 +68,7 @@ When the room is quiet it gets on with its day - it listens on headphones, has a
 | Do this | And you get |
 |---|---|
 | **Look at it** | The keeper, one word (*all quiet* / *worth a look* / *act on this*), what is happening and what to do about it |
-| **Swipe, or tap an edge** | The five places in a row - **The Room, Watch, Follow, Find**, and the drawer of every detector - with dots on the rim to say where you are |
+| **Swipe, or tap an edge** | The places in a row, each a question - **The Room, Attacked?, Followed?, This place, Find it, More** - with dots on the rim to say where you are. A question's page lists its watches: a row opens one, the middle opens the one with the most to say, and back climbs one level |
 | **Tap the keeper** | **What I found**: every finding by name, most serious first, and every detector that has something to say |
 | **Tap a finding** | Its card - what it is, how long, how sure, what to do - and tap again for **technical details**: which detector saw it, its address and maker, score against ceiling, first and last seen |
 | **Press and hold anywhere** | Home |
