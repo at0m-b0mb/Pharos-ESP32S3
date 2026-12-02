@@ -73,6 +73,13 @@ void pharos_fan_deliver(const pharos_event_t *ev, const pharos_lens_t *active,
         if (l[i] == active || !(l[i]->wants & cls) || !l[i]->on_event) {
             continue;
         }
+        /* TWO LENSES, ONE HANDLER, ONE TABLE. Census and Twin are two faces
+         * of the same table and share an on_event; with Twin listening and
+         * Census holding the radio, every beacon would be counted twice.
+         * The handler has already heard this event - once is the rule. */
+        if (active && active->on_event == l[i]->on_event) {
+            continue;
+        }
         l[i]->on_event(ev);
         if (st) {
             st->overheard++;

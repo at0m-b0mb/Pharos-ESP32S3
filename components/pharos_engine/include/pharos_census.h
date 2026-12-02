@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include "pharos_dot11.h"
+#include "pharos_event.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -129,6 +130,39 @@ const char *pc_grade_advice(const pc_verdict_t *v);
  * <0 if a should sort before b. */
 int pc_compare(const pc_ap_t *a, const pc_verdict_t *va,
                const pc_ap_t *b, const pc_verdict_t *vb);
+
+/* ---- THE TABLE OF ACCESS POINTS, KEPT FOR AS LONG AS IT IS TRUE ---------
+ *
+ * The census table used to be wiped every time its lens was given the
+ * radio, so it only ever held what five seconds of hopping could hear - and
+ * an evil twin needs BOTH radios, the real one and the copy, in the table
+ * at once, which on different channels a five-second sweep rarely managed.
+ * The table now lives across turns and is fed every beacon the receiver
+ * hears, so three rules that a wiped table never needed are stated here,
+ * in pure C, where the host suite can hold them:
+ *
+ *   - one frame updates one record (pc_ap_observe);
+ *   - a full table gives up the record heard longest ago (pc_table_admit),
+ *     because refusing newcomers is how the copy would be the one left out;
+ *   - a record not heard for PC_TABLE_AGE_US leaves (pc_table_age), so the
+ *     table describes the air now, and a twin that has gone stops being
+ *     accused.
+ *
+ * `last_us` runs parallel to `aps`: when each was last heard. */
+#define PC_TABLE_AGE_US 120000000ull
+
+/* Apply one beacon or probe response to its record. */
+void pc_ap_observe(pc_ap_t *ap, const pharos_ev_dot11_t *f);
+/* Index of `bssid`, or n when it is not there. */
+unsigned pc_table_find(const pc_ap_t *aps, unsigned n, const uint8_t bssid[6]);
+/* Find or add; stamps last_us. On a full table the least recently heard
+ * record is replaced. Returns the index (never fails when cap > 0). */
+unsigned pc_table_admit(pc_ap_t *aps, uint64_t *last_us, unsigned *n, unsigned cap,
+                        const uint8_t bssid[6], uint64_t now_us);
+/* Drop every record not heard for max_age_us, keeping order. Returns the
+ * new count. */
+unsigned pc_table_age(pc_ap_t *aps, uint64_t *last_us, unsigned n,
+                      uint64_t now_us, uint64_t max_age_us);
 
 #ifdef __cplusplus
 }

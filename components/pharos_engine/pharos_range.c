@@ -231,8 +231,12 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
 
     case PR_SCENARIO_EVIL_TWIN:
         /* Real AP (protected) and a twin (open, software address, louder) both
-         * beacon. Feed these into the census/twin table, not the watch. */
-        if (r->emitted >= 60) return false;
+         * beacon. Feed these into the census/twin table, not the watch.
+         * Eleven seconds of it: a twin overheard while hopping is a finding
+         * that has to be camped on before it may be called, and a scenario
+         * that ended after five seconds stopped before the receiver had
+         * earned the claim. */
+        if (r->emitted >= 120) return false;
         r->t_us += 90000;
         if (r->emitted & 1) {
             mk_mgmt(out, r->t_us, PHAROS_ST_BEACON, BCAST, r->ap_bssid,
@@ -242,9 +246,13 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
                                      PHAROS_RSN_F_MFP_CAPABLE | PHAROS_RSN_F_MFP_REQUIRED |
                                      PHAROS_RSN_F_PRIVACY;
             out->u.dot11.sec_flags = PHAROS_SEC_F_CCMP;
+            /* A real router says a great deal about itself in a beacon... */
+            out->u.dot11.ie_count = 14;
         } else {
             mk_mgmt(out, r->t_us, PHAROS_ST_BEACON, BCAST, r->twin_bssid,
                     jitter(r, -38, 3), 0, 0 /* open: undercuts its sibling */);
+            /* ...and a copy stood up in a hurry says the bare minimum. */
+            out->u.dot11.ie_count = 5;
         }
         /* One name on both radios: that is what makes it a twin. */
         memcpy(out->u.dot11.ssid, "Home-WiFi", 9);

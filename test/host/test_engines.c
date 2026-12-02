@@ -7,6 +7,7 @@
 #include "pharos_lens.h"
 #include "pharos_report.h"
 #include "pharos_twin.h"
+#include "pharos_range.h"
 #include "test_support.h"
 
 /* ---------------------------------------------------------------- census */
@@ -271,8 +272,296 @@ static void test_twin_a_signal_true_of_everyone_scores_nothing(void)
           "a radio alone among siblings that share a channel is still noticed");
 }
 
+/* THE TABLE THAT LIVES ACROSS TURNS (see pharos_census.h). */
+static pharos_ev_dot11_t beacon_of(const char *ssid, uint8_t chan, bool protected_ap)
+{
+    pharos_ev_dot11_t f;
+    memset(&f, 0, sizeof f);
+    f.type = PHAROS_FT_MGMT;
+    f.subtype = PHAROS_ST_BEACON;
+    f.channel = chan;
+    f.rssi = -55;
+    f.ie_count = 12;
+    f.ssid_len = (uint8_t)strlen(ssid);
+    memcpy(f.ssid, ssid, f.ssid_len);
+    if (protected_ap) {
+        f.rsn_flags = PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK | PHAROS_RSN_F_PRIVACY |
+                      PHAROS_RSN_F_MFP_CAPABLE | PHAROS_RSN_F_MFP_REQUIRED;
+        f.sec_flags = PHAROS_SEC_F_CCMP;
+    }
+    return f;
+}
+
+static void test_the_census_table_lives_across_turns(void)
+{
+    banner("census: the table admits, ages and never refuses a newcomer");
+    enum { CAP = 4 };
+    pc_ap_t aps[CAP];
+    uint64_t last[CAP];
+    unsigned n = 0;
+    memset(aps, 0, sizeof aps);
+    memset(last, 0, sizeof last);
+    const uint8_t a[6] = { 0xAC, 1, 1, 1, 1, 1 }, b[6] = { 0xAC, 2, 2, 2, 2, 2 };
+    const uint8_t c[6] = { 0xAC, 3, 3, 3, 3, 3 }, d[6] = { 0xAC, 4, 4, 4, 4, 4 };
+    const uint8_t e[6] = { 0x02, 5, 5, 5, 5, 5 };
+    const uint64_t t0 = 1000000ull;
+
+    CHECK(pc_table_find(aps, n, a) == 0u, "an empty table finds nothing (n)");
+    const unsigned ia = pc_table_admit(aps, last, &n, CAP, a, t0);
+    CHECK(ia == 0u && n == 1u && last[0] == t0, "the first radio takes the first row");
+    CHECK(pc_table_admit(aps, last, &n, CAP, a, t0 + 5u) == 0u && n == 1u && last[0] == t0 + 5u,
+          "heard again: same row, newer stamp");
+    pc_table_admit(aps, last, &n, CAP, b, t0 + 10u);
+    pc_table_admit(aps, last, &n, CAP, c, t0 + 20u);
+    pc_table_admit(aps, last, &n, CAP, d, t0 + 30u);
+    CHECK(n == CAP, "four radios fill it");
+    CHECK(pc_table_find(aps, n, c) == 2u && pc_table_find(aps, n, e) == n, "find by address");
+
+    /* Full: the newcomer is NOT refused - the one heard longest ago gives way. */
+    pc_table_admit(aps, last, &n, CAP, b, t0 + 40u); /* b is fresh again */
+    pc_table_admit(aps, last, &n, CAP, a, t0 + 50u); /* a is fresh again */
+    const unsigned ie = pc_table_admit(aps, last, &n, CAP, e, t0 + 60u);
+    CHECK(n == CAP, "the table does not grow");
+    CHECK(pc_table_find(aps, n, e) == ie, "the newcomer is in");
+    CHECK(pc_table_find(aps, n, c) == n, "the row heard longest ago (c) gave way");
+    CHECK(aps[ie].beacons == 0u && aps[ie].ssid_len == 0u, "and its record starts clean");
+
+    /* One frame updates one record, and the count cannot wrap. */
+    pharos_ev_dot11_t f = beacon_of("Home-WiFi", 6, true);
+    pc_ap_observe(&aps[ie], &f);
+    CHECK(aps[ie].beacons == 1u && aps[ie].channel == 6u, "one beacon, on its channel");
+    CHECK(strcmp(aps[ie].ssid, "Home-WiFi") == 0 && aps[ie].rsn.mfp_required && aps[ie].privacy,
+          "its name and posture are read off the frame");
+    f.ap_channel = 11;
+    pc_ap_observe(&aps[ie], &f);
+    CHECK(aps[ie].channel == 11u, "the AP's own channel wins over where we were tuned");
+    aps[ie].beacons = 0xFFFFu;
+    pc_ap_observe(&aps[ie], &f);
+    CHECK(aps[ie].beacons == 0xFFFFu, "a count that has filled stays full, never zero");
+    pc_ap_observe(NULL, &f);
+    pc_ap_observe(&aps[ie], NULL); /* must not crash */
+
+    /* Ageing: what has not been heard for two minutes leaves, order kept. */
+    const uint64_t later = t0 + 60u + PC_TABLE_AGE_US; /* e exactly at the limit */
+    last[pc_table_find(aps, n, d)] = later - 1000u;    /* d was heard a moment ago */
+    n = pc_table_age(aps, last, n, later, PC_TABLE_AGE_US);
+    CHECK(pc_table_find(aps, n, d) < n, "the one just heard stays");
+    CHECK(pc_table_find(aps, n, e) < n, "exactly at the limit is not yet too old");
+    CHECK(pc_table_find(aps, n, a) == n && pc_table_find(aps, n, b) == n,
+          "the two unheard for longer than the limit are gone");
+    CHECK(n == 2u, "two remain (%u)", n);
+    CHECK(memcmp(aps[0].bssid, e, 6) == 0 || memcmp(aps[0].bssid, d, 6) == 0, "packed to the front");
+    n = pc_table_age(aps, last, n, later + PC_TABLE_AGE_US * 2u, PC_TABLE_AGE_US);
+    CHECK(n == 0u, "and in the end an unheard table is empty");
+}
+
+/* THE COMMONEST EVIL TWIN THERE IS: one genuine access point, one copy.
+ *
+ * Two families of evidence could not see it. "Louder than its siblings"
+ * compared the copy with a median that, of two, WAS the copy. "Built
+ * differently" needed two measured siblings. So a pair stopped at 58 -
+ * a finding, never a call - however long the receiver camped on it. */
+static pc_ap_t pair_member(const uint8_t bssid[6], bool open, int8_t rssi, uint8_t ies)
+{
+    pc_ap_t ap;
+    memset(&ap, 0, sizeof ap);
+    memcpy(ap.bssid, bssid, 6);
+    memcpy(ap.ssid, "Home-WiFi", 9);
+    ap.ssid_len = 9;
+    ap.channel = 6;
+    ap.rssi = rssi;
+    ap.beacons = 20;
+    ap.ie_count = ies;
+    if (!open) {
+        ap.privacy = true;
+        ap.ccmp_pairwise = true;
+        ap.rsn.has_rsn = true;
+        ap.rsn.has_psk = true;
+        ap.rsn.mfp_capable = true;
+        ap.rsn.mfp_required = true;
+    }
+    return ap;
+}
+
+static void test_twin_a_pair_can_be_called(void)
+{
+    banner("twin: one genuine access point and one copy can be called");
+    const uint8_t real[6] = { 0xAC, 0x22, 0x0B, 0x10, 0x20, 0x30 };
+    const uint8_t copy[6] = { 0x02, 0xDE, 0xAD, 0xBE, 0xEF, 0x01 };
+    const uint8_t mate[6] = { 0xAC, 0x22, 0x0B, 0x10, 0x20, 0x31 };
+    pt_context_t camped = { .dwell_permil = 1000 };
+    pt_verdict_t v;
+
+    /* Open copy on a made-up address, same level, same build: two families.
+     * A finding - and no more than that. */
+    pc_ap_t pair[2] = { pair_member(real, false, -55, 14), pair_member(copy, true, -55, 14) };
+    pt_evaluate(pair, 2, NULL, &camped, &v);
+    CHECK(v.band == PT_BAND_ANOMALOUS, "posture and identity alone: a finding (%s %u)",
+          pt_band_name(v.band), v.score);
+    CHECK(v.rssi_excess == 0, "same level: no excess");
+
+    /* Louder than the genuine one by 22 dB: measured against its SIBLING. */
+    pair[1] = pair_member(copy, true, -33, 14);
+    pt_evaluate(pair, 2, NULL, &camped, &v);
+    CHECK(v.rssi_excess == 22, "the copy is 22 dB over its sibling, not over itself (%d)",
+          (int)v.rssi_excess);
+    CHECK(v.families & PT_FAM_BEHAVIOUR, "which is a family");
+    CHECK(v.band == PT_BAND_TWIN_LIKELY, "three families: called (%s %u/%u)",
+          pt_band_name(v.band), v.score, v.ceiling);
+    CHECK(memcmp(v.suspect, copy, 6) == 0, "and it is the copy that is named");
+
+    /* Same level, but its beacon is built differently (5 elements to 14). */
+    pair[1] = pair_member(copy, true, -55, 5);
+    pt_evaluate(pair, 2, NULL, &camped, &v);
+    CHECK(v.families & PT_FAM_BEHAVIOUR, "a pair's one comparison counts");
+    CHECK(v.band == PT_BAND_TWIN_LIKELY, "three families: called (%s %u/%u)",
+          pt_band_name(v.band), v.score, v.ceiling);
+    /* ...but not when either was never measured, */
+    pair[0].ie_count = 0;
+    pt_evaluate(pair, 2, NULL, &camped, &v);
+    CHECK(!(v.families & PT_FAM_BEHAVIOUR) && v.band == PT_BAND_ANOMALOUS,
+          "an unmeasured sibling proves nothing");
+    /* ...and never by itself: two PROTECTED radios built differently (a
+     * router and somebody's range extender) are not an attack. */
+    pc_ap_t honest[2] = { pair_member(real, false, -55, 14), pair_member(mate, false, -50, 6) };
+    pt_evaluate(honest, 2, NULL, &camped, &v);
+    CHECK(v.band <= PT_BAND_MIXED, "a router and its extender are not accused (%s %u)",
+          pt_band_name(v.band), v.score);
+    /* A louder honest sibling is roaming, not an attack. */
+    honest[1] = pair_member(mate, false, -30, 14);
+    pt_evaluate(honest, 2, NULL, &camped, &v);
+    CHECK(v.band <= PT_BAND_MIXED, "a nearer node of the same network is not accused (%s %u)",
+          pt_band_name(v.band), v.score);
+
+    /* While hopping the pair is a finding, however many families agree. */
+    pt_context_t hopping = { .dwell_permil = 77 };
+    pair[0] = pair_member(real, false, -55, 14);
+    pair[1] = pair_member(copy, true, -33, 5);
+    pt_evaluate(pair, 2, NULL, &hopping, &v);
+    CHECK(v.score >= 45u && v.band < PT_BAND_TWIN_LIKELY,
+          "hopping: a finding that needs camping (%s %u/%u)", pt_band_name(v.band),
+          v.score, v.ceiling);
+}
+
+static uint16_t dwell_all(uint8_t ch, void *arg) { (void)ch; return *(uint16_t *)arg; }
+static uint16_t dwell_only_6(uint8_t ch, void *arg) { (void)arg; return ch == 6 ? 1000 : 77; }
+
+/* The drill's own evil twin, fed the way the lens feeds it. */
+static void test_twin_the_worst_group_in_a_table(void)
+{
+    banner("twin: the worst group in a table, with the ceiling keyed to the copy's channel");
+    enum { CAP = 16 };
+    static pc_ap_t aps[CAP];
+    static uint64_t last[CAP];
+    unsigned n = 0;
+    memset(aps, 0, sizeof aps);
+    memset(last, 0, sizeof last);
+
+    pt_verdict_t v;
+    unsigned first = 9, gen = 9, sus = 9;
+    uint16_t share = 1000;
+    CHECK(!pt_worst(aps, 0, NULL, dwell_all, &share, &v, &first, &gen, &sus) && v.score == 0u,
+          "an empty table has no group");
+
+    /* A neighbour alone, and an honest pair on one name: nothing to say. */
+    const uint8_t nb[6] = { 0xAC, 9, 9, 9, 9, 9 };
+    const uint8_t r1[6] = { 0xAC, 0x22, 0x0B, 0x10, 0x20, 0x30 };
+    const uint8_t r2[6] = { 0xAC, 0x22, 0x0B, 0x10, 0x20, 0x31 };
+    uint64_t t = 1000000ull;
+    for (unsigned k = 0; k < 6; k++) {
+        pharos_ev_dot11_t f = beacon_of("Neighbour", 1, true);
+        pc_ap_observe(&aps[pc_table_admit(aps, last, &n, CAP, nb, t += 100000)], &f);
+        f = beacon_of("Office", 11, true);
+        pc_ap_observe(&aps[pc_table_admit(aps, last, &n, CAP, r1, t += 100000)], &f);
+        pc_ap_observe(&aps[pc_table_admit(aps, last, &n, CAP, r2, t += 100000)], &f);
+    }
+    CHECK(pt_worst(aps, n, NULL, dwell_all, &share, &v, &first, &gen, &sus), "one group of two");
+    CHECK(v.band <= PT_BAND_MIXED, "an honest pair on one name is not accused (%s %u)",
+          pt_band_name(v.band), v.score);
+
+    /* Now the drill: the real AP, protected, and an open copy on a software
+     * address, louder, both saying "Home-WiFi" on channel 6. */
+    pr_range_t r;
+    pr_config_t c;
+    memset(&c, 0, sizeof c);
+    c.scenario = PR_SCENARIO_EVIL_TWIN;
+    c.seed = 0xBEEF;
+    c.dwell_permil = 1000;
+    pr_range_init(&r, &c);
+    pharos_event_t ev;
+    unsigned frames = 0;
+    uint64_t d0 = 0, d1 = 0;
+    while (pr_range_next(&r, &ev)) {
+        if (!d0) d0 = ev.t_us;
+        d1 = ev.t_us;
+        const unsigned i = pc_table_admit(aps, last, &n, CAP, ev.u.dot11.a2, t + ev.t_us);
+        pc_ap_observe(&aps[i], &ev.u.dot11);
+        frames++;
+    }
+    CHECK(frames == 120u, "the scenario is 120 beacons (%u)", frames);
+    CHECK(d1 - d0 >= 10000000ull, "long enough to camp on and confirm (%u ms)",
+          (unsigned)((d1 - d0) / 1000ull));
+
+    share = 1000;
+    CHECK(pt_worst(aps, n, NULL, dwell_all, &share, &v, &first, &gen, &sus), "groups exist");
+    CHECK(v.band == PT_BAND_TWIN_LIKELY, "camped, it is called (%s %u/%u)",
+          pt_band_name(v.band), v.score, v.ceiling);
+    CHECK(strcmp(aps[first].ssid, "Home-WiFi") == 0, "the group is the copied name (%s)",
+          aps[first].ssid);
+    CHECK(memcmp(aps[sus].bssid, r.twin_bssid, 6) == 0, "the suspect is the copy");
+    CHECK(memcmp(v.suspect, r.twin_bssid, 6) == 0, "and the verdict names the same radio");
+    CHECK(memcmp(aps[gen].bssid, r.ap_bssid, 6) == 0, "the genuine one is the network copied");
+
+    share = 77;
+    pt_worst(aps, n, NULL, dwell_all, &share, &v, &first, &gen, &sus);
+    CHECK(v.score >= 45u && v.band < PT_BAND_TWIN_LIKELY,
+          "overheard while hopping it is a finding, not yet a call (%s %u/%u)",
+          pt_band_name(v.band), v.score, v.ceiling);
+
+    /* The ceiling follows the SUSPECT's channel, not wherever else we sat. */
+    pt_worst(aps, n, NULL, dwell_only_6, NULL, &v, &first, &gen, &sus);
+    CHECK(v.band == PT_BAND_TWIN_LIKELY, "camped on the copy's channel: called (%u/%u)",
+          v.score, v.ceiling);
+    aps[sus].channel = 3; /* the copy is somewhere we only pass through */
+    pt_worst(aps, n, NULL, dwell_only_6, NULL, &v, &first, &gen, &sus);
+    CHECK(v.band < PT_BAND_TWIN_LIKELY,
+          "camped on the genuine AP's channel instead: not called (%s %u/%u)",
+          pt_band_name(v.band), v.score, v.ceiling);
+
+    /* A TWIN IS A CLAIM ABOUT NOW. The copy is switched off; its row stays
+     * in the table for two minutes, and it must not be accused for them. */
+    {
+        aps[sus].channel = 6;
+        const uint64_t end = t + d1; /* when the last drill beacon was stamped */
+        share = 1000;
+        CHECK(pt_worst_heard(aps, last, n, end + 1000000ull, PT_FRESH_US, NULL, dwell_all,
+                             &share, &v, &first, &gen, &sus) &&
+              v.band == PT_BAND_TWIN_LIKELY, "a second after its last beacon: still called");
+        last[gen] = end + PT_FRESH_US + 5000000ull; /* the genuine AP keeps beaconing */
+        pt_worst_heard(aps, last, n, end + PT_FRESH_US + 5000000ull, PT_FRESH_US, NULL,
+                       dwell_all, &share, &v, &first, &gen, &sus);
+        CHECK(v.band <= PT_BAND_MIXED,
+              "25 s after the copy fell silent it is no longer accused (%s %u)",
+              pt_band_name(v.band), v.score);
+        CHECK(pc_table_find(aps, n, r.twin_bssid) < n, "though its row is still in the table");
+        /* Heard again: accused again, at once. */
+        last[pc_table_find(aps, n, r.twin_bssid)] = end + PT_FRESH_US + 6000000ull;
+        pt_worst_heard(aps, last, n, end + PT_FRESH_US + 6000000ull, PT_FRESH_US, NULL,
+                       dwell_all, &share, &v, &first, &gen, &sus);
+        CHECK(v.band == PT_BAND_TWIN_LIKELY, "and when it comes back, so does the call");
+    }
+
+    /* No dwell function: judged as camped, like the trainer does. */
+    aps[sus].channel = 6;
+    pt_worst(aps, n, NULL, NULL, NULL, &v, NULL, NULL, NULL);
+    CHECK(v.band == PT_BAND_TWIN_LIKELY, "no dwell function means camped");
+}
+
 void test_twin(void)
 {
+    test_the_census_table_lives_across_turns();
+    test_twin_a_pair_can_be_called();
+    test_twin_the_worst_group_in_a_table();
     test_twin_a_signal_true_of_everyone_scores_nothing();
     banner("twin: rogue access point detection");
     pt_context_t ctx = { .dwell_permil = 1000 };

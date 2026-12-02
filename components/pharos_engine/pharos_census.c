@@ -254,3 +254,110 @@ int pc_compare(const pc_ap_t *a, const pc_verdict_t *va,
     }
     return memcmp(a->bssid, b->bssid, 6);
 }
+
+/* ---- the table; see pharos_census.h ----------------------------------- */
+
+void pc_ap_observe(pc_ap_t *ap, const pharos_ev_dot11_t *f)
+{
+    if (!ap || !f) {
+        return;
+    }
+    if (ap->beacons < 0xFFFFu) {
+        ap->beacons++; /* a table that lives for hours must not wrap to zero */
+    }
+    ap->rssi = f->rssi;
+    ap->channel = f->ap_channel ? f->ap_channel : f->channel; /* the AP's own */
+    if (f->ie_count) {
+        ap->ie_count = f->ie_count;
+    }
+    ap->privacy = (f->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0; /* the capability bit */
+    if (f->ssid_len) {
+        const uint8_t n = f->ssid_len > PC_SSID_MAX ? PC_SSID_MAX : f->ssid_len;
+        memcpy(ap->ssid, f->ssid, n);
+        ap->ssid[n] = '\0';
+        ap->ssid_len = n;
+        ap->hidden = false;
+    } else if (ap->ssid_len == 0) {
+        ap->hidden = true; /* beaconing without a name */
+    }
+    if (f->rsn_flags & PHAROS_RSN_F_PRESENT) {
+        ap->rsn.has_rsn = true;
+        ap->rsn.mfp_capable  = (f->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE) != 0;
+        ap->rsn.mfp_required = (f->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) != 0;
+        ap->rsn.has_sae = (f->rsn_flags & PHAROS_RSN_F_SAE) != 0;
+        ap->rsn.has_psk = (f->rsn_flags & PHAROS_RSN_F_PSK) != 0;
+        ap->rsn.has_owe = (f->rsn_flags & PHAROS_RSN_F_OWE) != 0;
+        ap->tkip_pairwise = (f->sec_flags & PHAROS_SEC_F_TKIP) != 0;
+        ap->ccmp_pairwise = (f->sec_flags & PHAROS_SEC_F_CCMP) != 0 ||
+                            !(f->sec_flags & PHAROS_SEC_F_TKIP);
+        ap->akm_8021x = (f->sec_flags & PHAROS_SEC_F_AKM_8021X) != 0;
+    }
+    if (f->sec_flags & PHAROS_SEC_F_WPA1_IE) {
+        ap->wpa1_ie = true;
+    }
+    if (f->rsn_flags & PHAROS_RSN_F_WPS) {
+        ap->wps_present = true;
+    }
+    if (f->flags & PHAROS_DOT11_F_MFP_SEEN) {
+        ap->rsn.mfp_capable = true;
+    }
+}
+
+unsigned pc_table_find(const pc_ap_t *aps, unsigned n, const uint8_t bssid[6])
+{
+    for (unsigned i = 0; aps && bssid && i < n; i++) {
+        if (memcmp(aps[i].bssid, bssid, 6) == 0) {
+            return i;
+        }
+    }
+    return n;
+}
+
+unsigned pc_table_admit(pc_ap_t *aps, uint64_t *last_us, unsigned *n, unsigned cap,
+                        const uint8_t bssid[6], uint64_t now_us)
+{
+    if (!aps || !last_us || !n || !cap || !bssid) {
+        return 0;
+    }
+    unsigned i = pc_table_find(aps, *n, bssid);
+    if (i == *n) {
+        if (*n < cap) {
+            i = (*n)++;
+        } else {
+            i = 0;
+            for (unsigned k = 1; k < *n; k++) {
+                if (last_us[k] < last_us[i]) {
+                    i = k;
+                }
+            }
+        }
+        memset(&aps[i], 0, sizeof(aps[i]));
+        memcpy(aps[i].bssid, bssid, 6);
+    }
+    last_us[i] = now_us;
+    return i;
+}
+
+unsigned pc_table_age(pc_ap_t *aps, uint64_t *last_us, unsigned n,
+                      uint64_t now_us, uint64_t max_age_us)
+{
+    if (!aps || !last_us) {
+        return 0;
+    }
+    unsigned keep = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (now_us > last_us[i] && now_us - last_us[i] > max_age_us) {
+            continue;
+        }
+        if (keep != i) {
+            aps[keep] = aps[i];
+            last_us[keep] = last_us[i];
+        }
+        keep++;
+    }
+    for (unsigned i = keep; i < n; i++) {
+        memset(&aps[i], 0, sizeof(aps[i]));
+        last_us[i] = 0;
+    }
+    return keep;
+}

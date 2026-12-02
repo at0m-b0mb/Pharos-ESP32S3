@@ -19,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "pharos_air.h"
 #include "pharos_bus.h"
 #include "pharos_census.h"
 #include "pharos_dot11.h"
@@ -49,42 +50,55 @@ static pt_profile_t s_profile;
 static pt_verdict_t s_twin_worst;
 static char s_twin_ssid[PC_SSID_MAX + 1];
 
+/* When each row was last heard, parallel to s_aps. See the table notes in
+ * pharos_census.h: the table now lives across turns, so rows have to be
+ * able to leave. */
+EXT_RAM_BSS_ATTR static uint64_t s_last_us[CENSUS_MAX_AP];
+
 static pc_ap_t *table_find(const uint8_t bssid[6])
 {
-    for (unsigned i = 0; i < s_n_aps; i++) {
-        if (memcmp(s_aps[i].bssid, bssid, 6) == 0) {
-            return &s_aps[i];
-        }
-    }
-    return NULL;
+    const unsigned i = pc_table_find(s_aps, s_n_aps, bssid);
+    return (i < s_n_aps) ? &s_aps[i] : NULL;
 }
 
-static pc_ap_t *table_admit(const uint8_t bssid[6])
+/* ---- ONE TABLE, KEPT, FOR TWO LENSES ------------------------------------
+ *
+ * Census and Twin are two faces of this table. It used to be wiped every
+ * time either was given the radio, so it only ever held what one
+ * five-second sweep could hear - and an evil twin needs BOTH radios in the
+ * table at once, the genuine one and the copy, which on different channels
+ * one sweep rarely managed.
+ *
+ * Twin now asks to overhear every beacon (`wants`), so the table is fed
+ * all the time, whichever detector holds the radio:
+ *   - it is zeroed ONCE (census_arm) and never by a mount;
+ *   - rows unheard for two minutes leave, and a full table gives up its
+ *     stalest row to a newcomer (pc_table_*, host-tested in the engine);
+ *   - the event path takes the lock for real (one tick): it now runs while
+ *     the UI task may be reading rows under another lens;
+ *   - the two lenses share this on_event, and the fan-out delivers an
+ *     event to a shared handler once (see pharos_fan.c). */
+static bool census_arm(void)
 {
-    pc_ap_t *ap = table_find(bssid);
-    if (ap) {
-        return ap;
+    static bool s_primed;
+    if (!s_lock) {
+        s_lock = xSemaphoreCreateMutex();
     }
-    if (s_n_aps >= CENSUS_MAX_AP) {
-        return NULL; /* full: the UI shows the count so this is never silent */
+    if (!s_primed && s_lock) {
+        memset(s_aps, 0, sizeof(s_aps));
+        memset(s_grades, 0, sizeof(s_grades));
+        memset(s_last_us, 0, sizeof(s_last_us));
+        s_n_aps = 0;
+        memset(&s_twin_worst, 0, sizeof(s_twin_worst));
+        s_twin_ssid[0] = '\0';
+        s_primed = true;
     }
-    ap = &s_aps[s_n_aps++];
-    memset(ap, 0, sizeof(*ap));
-    memcpy(ap->bssid, bssid, 6);
-    return ap;
+    return s_lock != NULL;
 }
 
 static bool census_mount(void)
 {
-    memset(s_aps, 0, sizeof(s_aps));
-    memset(s_grades, 0, sizeof(s_grades));
-    s_n_aps = 0;
-    memset(&s_twin_worst, 0, sizeof(s_twin_worst));
-    s_twin_ssid[0] = '\0';
-    if (!s_lock) {
-        s_lock = xSemaphoreCreateMutex();
-    }
-    return s_lock != NULL && pharos_bus_init(&s_bus, s_slots, CENSUS_RING);
+    return census_arm() && pharos_bus_init(&s_bus, s_slots, CENSUS_RING);
 }
 
 static bool census_start(void)
@@ -137,70 +151,31 @@ static void census_event(const pharos_event_t *ev)
     }
 
     pharos_pulse_note(&s_pulse, ev->t_us);
-
-    if (ev->u.dot11.tsf) {
-        psk_observe(&s_skew, ev->u.dot11.a3, ev->u.dot11.tsf, ev->t_us);
-    }
     const pharos_ev_dot11_t *f = &ev->u.dot11;
-    if (f->type != PHAROS_FT_MGMT) {
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
         return;
     }
-    if (f->subtype != PHAROS_ST_BEACON && f->subtype != PHAROS_ST_PROBE_RESP) {
-        return;
+    if (f->tsf) {
+        psk_observe(&s_skew, f->a3, f->tsf, ev->t_us);
     }
+    if (f->type == PHAROS_FT_MGMT &&
+        (f->subtype == PHAROS_ST_BEACON || f->subtype == PHAROS_ST_PROBE_RESP)) {
+        const unsigned i = pc_table_admit(s_aps, s_last_us, &s_n_aps, CENSUS_MAX_AP,
+                                          f->a2, ev->t_us);
+        pc_ap_observe(&s_aps[i], f);
+    }
+    xSemaphoreGive(s_lock);
+}
 
-    pc_ap_t *ap = table_admit(f->a2);
-    if (!ap) {
-        return;
-    }
-    ap->beacons++;
-    ap->rssi = f->rssi;
-    ap->channel = f->ap_channel ? f->ap_channel : f->channel; /* the AP's own */
-    if (f->ie_count) {
-        ap->ie_count = f->ie_count;
-    }
-    ap->privacy = (f->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0; /* the capability bit */
-
-    /* Name and posture, now that the hot path carries them. Before v1.13.0
-     * this record was left empty and the grading engines - which correctly
-     * refuse to grade what they cannot see - returned nothing at all. */
-    if (f->ssid_len) {
-        const uint8_t n = f->ssid_len > PC_SSID_MAX ? PC_SSID_MAX : f->ssid_len;
-        memcpy(ap->ssid, f->ssid, n);
-        ap->ssid[n] = '\0';
-        ap->ssid_len = n;
-        ap->hidden = false;
-    } else if (ap->ssid_len == 0) {
-        ap->hidden = true; /* beaconing without a name */
-    }
-    if (f->rsn_flags & PHAROS_RSN_F_PRESENT) {
-        ap->rsn.has_rsn = true;
-        ap->rsn.mfp_capable  = (f->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE) != 0;
-        ap->rsn.mfp_required = (f->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) != 0;
-        ap->rsn.has_sae = (f->rsn_flags & PHAROS_RSN_F_SAE) != 0;
-        ap->rsn.has_psk = (f->rsn_flags & PHAROS_RSN_F_PSK) != 0;
-        ap->rsn.has_owe = (f->rsn_flags & PHAROS_RSN_F_OWE) != 0;
-        /* An RSN element means a modern cipher suite in practice; TKIP-only
-         * networks are vanishingly rare and would need the full pairwise list
-         * to prove, so this is left as CCMP rather than guessed at. */
-        /* The ciphers and the AKM, from the frame. "An RSN element means
-         * CCMP" graded WPA2 mixed mode as pure CCMP. */
-        ap->tkip_pairwise = (f->sec_flags & PHAROS_SEC_F_TKIP) != 0;
-        ap->ccmp_pairwise = (f->sec_flags & PHAROS_SEC_F_CCMP) != 0 ||
-                            !(f->sec_flags & PHAROS_SEC_F_TKIP);
-        ap->akm_8021x = (f->sec_flags & PHAROS_SEC_F_AKM_8021X) != 0;
-    }
-    if (f->sec_flags & PHAROS_SEC_F_WPA1_IE) {
-        ap->wpa1_ie = true;
-    }
-    /* Sticky: some routers put WPS in their probe responses and not their
-     * beacons (or the reverse), and re-reading it per frame swung the grade
-     * seven points back and forth - Sentinel called that a downgrade. */
-    if (f->rsn_flags & PHAROS_RSN_F_WPS) {
-        ap->wps_present = true;
-    }
-    if (f->flags & PHAROS_DOT11_F_MFP_SEEN) {
-        ap->rsn.mfp_capable = true;
+/* Let rows that have gone leave, then grade what is left. Caller holds
+ * s_lock. The grades are rebuilt in the same breath because ageing packs
+ * the table, and a grade left at its old index would describe another
+ * network. */
+static void census_refresh(uint64_t now)
+{
+    s_n_aps = pc_table_age(s_aps, s_last_us, s_n_aps, now, PC_TABLE_AGE_US);
+    for (unsigned i = 0; i < s_n_aps; i++) {
+        pc_grade(&s_aps[i], &s_grades[i]);
     }
 }
 
@@ -210,9 +185,7 @@ static void census_tick(uint32_t dt_ms)
     if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
         return;
     }
-    for (unsigned i = 0; i < s_n_aps; i++) {
-        pc_grade(&s_aps[i], &s_grades[i]);
-    }
+    census_refresh((uint64_t)esp_timer_get_time());
     xSemaphoreGive(s_lock);
 }
 
@@ -277,66 +250,142 @@ bool pharos_lens_census_report(char *buf, size_t cap, prt_redact_t redact, uint3
 
 /* ---- Twin: the same table, read as groups --------------------------- */
 
+/* ---- TWIN, LISTENING ALL THE TIME ---------------------------------------
+ *
+ * What the ring needs from a twin that is overheard rather than surveyed:
+ * which name is being copied, which radio is the copy, where it is, and
+ * whether it is still there. */
+#define TWIN_SPAN_MS   8000u       /* the stretch of listening a ceiling is earned over */
+#define TWIN_LIVE_US   5000000ull  /* the copy heard this recently: still here */
+static uint8_t s_twin_suspect_ch;  /* where the copy beacons */
+static uint64_t s_twin_suspect_us; /* when the copy was last heard */
+static uint8_t s_twin_genuine[6];  /* the network being copied */
+static bool s_twin_has_genuine;
+
+static uint16_t twin_dwell(uint8_t channel, void *arg)
+{
+    (void)arg;
+    return pharos_radio_air_permil(channel, TWIN_SPAN_MS);
+}
+
+/* One judgement, shared by the turn (active) and the background. Caller
+ * holds s_lock. */
+static void twin_evaluate(uint64_t now, bool active)
+{
+    census_refresh(now);
+    pt_verdict_t worst;
+    unsigned first = 0, genuine = 0, suspect = 0;
+    /* Only radios heard in the last PT_FRESH_US: a twin is a claim about
+     * now, and a copy that has been switched off is not accused for the
+     * two minutes its row takes to leave the table. */
+    const bool any = pt_worst_heard(s_aps, s_last_us, s_n_aps, now, PT_FRESH_US,
+                                    &s_profile, twin_dwell, NULL, &worst,
+                                    &first, &genuine, &suspect);
+    if (any) {
+        memcpy(s_twin_ssid, s_aps[first].ssid, s_aps[first].ssid_len);
+        s_twin_ssid[s_aps[first].ssid_len] = '\0';
+        s_twin_suspect_ch = s_aps[suspect].channel;
+        s_twin_suspect_us = s_last_us[suspect];
+        s_twin_has_genuine = (genuine != suspect);
+        memcpy(s_twin_genuine, s_aps[genuine].bssid, 6);
+    } else {
+        s_twin_ssid[0] = '\0';
+        s_twin_suspect_ch = 0;
+        s_twin_suspect_us = 0;
+        s_twin_has_genuine = false;
+    }
+    if (worst.band != s_twin_worst.band) {
+        ESP_LOGI(TAG, "twin: %s \"%s\" score=%u/%u families=0x%02x ch%u %s",
+                 pt_band_name(worst.band), s_twin_ssid, worst.score, worst.ceiling,
+                 worst.families, (unsigned)s_twin_suspect_ch,
+                 active ? "on its turn" : "overheard");
+    }
+    s_twin_worst = worst;
+}
+
+/* Judged while NOT holding the radio: on the analytics task, a few times a
+ * second, from the beacons overheard under whichever lens does hold it. */
+static void twin_judge(uint64_t now_us)
+{
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
+        return;
+    }
+    twin_evaluate(now_us, false);
+    xSemaphoreGive(s_lock);
+}
+
+/* 0 = the survey sweep; otherwise the channel this turn is camped on.
+ * Touched only on the UI task (start and tick), like the radio itself. */
+static uint8_t s_twin_camp;
+static uint32_t s_twin_camped_ms;
+
+static bool twin_rx(uint8_t camp)
+{
+    pharos_scan_plan_t plan = camp ? pharos_scan_plan_camp(camp)
+                                   : pharos_scan_plan_survey();
+    if (!camp) {
+        plan.dwell_ms = 350; /* beacons arrive every ~100 ms; three per visit */
+    }
+    plan.want_mgmt = true;
+    return pharos_radio_rx_start(&plan, &s_bus);
+}
+
+static bool twin_start(void)
+{
+    /* Handed the radio because a copy was overheard: camp on the copy's
+     * channel, since only time there can raise the ceiling. On an ordinary
+     * turn, the survey sweep as before. */
+    s_twin_camp = pharos_lens_take_channel_hint();
+    s_twin_camped_ms = 0;
+    if (s_twin_camp) {
+        ESP_LOGI(TAG, "twin: handed the radio with a hint: camping on channel %u",
+                 (unsigned)s_twin_camp);
+    }
+    return twin_rx(s_twin_camp);
+}
+
 static void twin_tick(uint32_t dt_ms)
 {
-    census_tick(dt_ms);
     if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
         return;
     }
-
-    pt_context_t ctx = {
-        .dwell_permil = pharos_radio_dwell_permil(pharos_radio_channel()),
-    };
-    pt_verdict_t worst;
-    memset(&worst, 0, sizeof(worst));
-
-    for (unsigned i = 0; i < s_n_aps; i++) {
-        if (s_aps[i].ssid_len == 0) {
-            continue; /* hidden networks cannot be grouped by name */
-        }
-        /* Only evaluate a group from its first member, so each SSID is
-         * judged once per pass. */
-        bool first = true;
-        for (unsigned k = 0; k < i; k++) {
-            if (s_aps[k].ssid_len == s_aps[i].ssid_len &&
-                memcmp(s_aps[k].ssid, s_aps[i].ssid, s_aps[i].ssid_len) == 0) {
-                first = false;
-                break;
-            }
-        }
-        if (!first) {
-            continue;
-        }
-
-        pc_ap_t group[PT_MAX_GROUP];
-        unsigned n = 0;
-        for (unsigned j = 0; j < s_n_aps && n < PT_MAX_GROUP; j++) {
-            if (s_aps[j].ssid_len == s_aps[i].ssid_len &&
-                memcmp(s_aps[j].ssid, s_aps[i].ssid, s_aps[i].ssid_len) == 0) {
-                group[n++] = s_aps[j];
-            }
-        }
-        if (n < 2) {
-            continue;
-        }
-
-        pt_verdict_t v;
-        pt_evaluate(group, n, &s_profile, &ctx, &v);
-        if (v.score > worst.score) {
-            worst = v;
-            memcpy(s_twin_ssid, s_aps[i].ssid, s_aps[i].ssid_len);
-            s_twin_ssid[s_aps[i].ssid_len] = '\0';
-        }
-    }
-
-    if (worst.band != s_twin_worst.band) {
-        ESP_LOGI(TAG, "twin: %s \"%s\" score=%u/%u families=0x%02x",
-                 pt_band_name(worst.band), s_twin_ssid, worst.score, worst.ceiling,
-                 worst.families);
-    }
-    s_twin_worst = worst;
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    twin_evaluate(now, true);
+    const bool finding = s_twin_worst.score >= 45u;
+    const bool live = s_twin_suspect_us && now >= s_twin_suspect_us &&
+                      now - s_twin_suspect_us <= TWIN_LIVE_US;
+    const uint8_t where = s_twin_suspect_ch;
     xSemaphoreGive(s_lock);
+
+    /* LOCK ON, AND LET GO - on the UI task, the only one that may retune.
+     * A finding whose copy is still beaconing camps the copy's channel,
+     * where the ceiling can be earned; once the finding has gone, or the
+     * copy has, the sweep resumes - a camped Twin sees no other channel. */
+    if (s_twin_camp) {
+        s_twin_camped_ms += dt_ms;
+        if ((!finding || !live) && s_twin_camped_ms >= 5000u) {
+            pharos_radio_rx_stop();
+            s_twin_camp = 0;
+            s_twin_camped_ms = 0;
+            if (!twin_rx(0)) {
+                ESP_LOGE(TAG, "twin: the receiver would not restart its sweep");
+            } else {
+                ESP_LOGI(TAG, "twin: nothing to confirm here: back to the sweep");
+            }
+        }
+    } else if (finding && live && where) {
+        pharos_radio_rx_stop();
+        if (twin_rx(where)) {
+            s_twin_camp = where;
+            s_twin_camped_ms = 0;
+            ESP_LOGI(TAG, "twin: the copy is still there: camping on channel %u to confirm",
+                     (unsigned)where);
+        } else if (!twin_rx(0)) {
+            ESP_LOGE(TAG, "twin: the receiver would not restart");
+        }
+    }
 }
+
 
 bool pharos_lens_twin_snapshot(pt_verdict_t *out, char *ssid, size_t ssid_cap)
 {
@@ -875,20 +924,44 @@ static bool k_twin_stage(uint8_t *stage, uint8_t *score, uint8_t *ceiling)
 
 static bool k_twin_display(struct pharos_lens_display *o)
 {
-    pt_verdict_t v = s_twin_worst;
+    pt_verdict_t v;
+    char name[PC_SSID_MAX + 1];
+    uint8_t where = 0, genuine[6];
+    uint64_t last_heard = 0;
+    bool has_genuine = false;
+    if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
+        return false;
+    }
+    v = s_twin_worst;
+    snprintf(name, sizeof(name), "%s", s_twin_ssid);
+    where = s_twin_suspect_ch;
+    last_heard = s_twin_suspect_us;
+    has_genuine = s_twin_has_genuine;
+    memcpy(genuine, s_twin_genuine, 6);
+    xSemaphoreGive(s_lock);
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pt_band_name(v.band));
     /* EMPTY QUOTATION MARKS ARE NOT A NAME. Before any network has been
      * named this printed a bare pair of quotes next to the ceiling, which on
      * the glass reads as a rendering fault rather than as "nothing yet". */
-    if (s_twin_ssid[0]) {
+    if (name[0]) {
         snprintf(o->detail, sizeof(o->detail), "\"%s\"  ceil %u",
-                 s_twin_ssid, v.ceiling);
+                 name, v.ceiling);
     } else {
         snprintf(o->detail, sizeof(o->detail), "no name yet  ceil %u",
                  v.ceiling);
     }
-    snprintf(o->advice, sizeof(o->advice), "%s", pt_band_advice(v.band));
+    /* The band's own sentence for 45-69 says the odd radio "is not asking
+     * for less" - true when the oddness is its address or its level, and
+     * exactly wrong for a copy overheard while hopping, which IS asking for
+     * less and is only held under the alarm by how little it was heard. */
+    if (v.band == PT_BAND_ANOMALOUS && (v.families & PT_FAM_POSTURE)) {
+        snprintf(o->advice, sizeof(o->advice), "%s",
+                 "One radio with this name asks for less security than the "
+                 "others. Do not join it while I listen longer.");
+    } else {
+        snprintf(o->advice, sizeof(o->advice), "%s", pt_band_advice(v.band));
+    }
     o->score = v.score; o->ceiling = v.ceiling; o->has_score = true;
 
     /* Three heuristics and one measurement. The fourth chip is lit only by
@@ -902,12 +975,16 @@ static bool k_twin_display(struct pharos_lens_display *o)
     o->fam_label[3] = "CLOCK";
     o->has_history = pharos_pulse_fill(&s_pulse, (uint64_t)esp_timer_get_time(),
                                        o->history);
-    /* WHO AND AT WHOM (see pharos_lens_display.actor). The suspect is the
-     * one member of the group that does not look like its siblings; its
-     * address is a real fact about a real transmitter, so it is printed.
-     * The aim is whoever joins the name. Only once the verdict is a
-     * finding: a group of honest repeaters has a "most different" member
-     * too, and naming it would be an accusation. */
+    /* FOR THE RING, once the verdict is a finding - a group of honest
+     * repeaters has a "most different" member too, and naming it would be
+     * an accusation:
+     *   the network being copied (its name, the GENUINE radio's address),
+     *   who is doing it (the copy's own address - it is a real transmitter,
+     *   so it is printed) and at whom,
+     *   where the copy is (the channel to camp on) and when it was last
+     *   heard (so the card can say LIVE, then STOPPED),
+     *   and, while the copy is still beaconing, a request for the radio:
+     *   only time on its channel can turn a finding into a call. */
     if (v.score >= 45u &&
         (v.suspect[0] | v.suspect[1] | v.suspect[2] | v.suspect[3] |
          v.suspect[4] | v.suspect[5])) {
@@ -923,8 +1000,24 @@ static bool k_twin_display(struct pharos_lens_display *o)
                      v.suspect[4], v.suspect[5]);
         }
         snprintf(o->target, sizeof(o->target), "Anyone joining %.32s",
-                 s_twin_ssid[0] ? s_twin_ssid : "that network");
+                 name[0] ? name : "that network");
+        if (has_genuine) {
+            o->has_subject = true;
+            snprintf(o->subject, sizeof(o->subject), "%s", name);
+            memcpy(o->subject_addr, genuine, 6);
+        }
+        o->subject_channel = where;
+        o->hostile_us = last_heard;
+        const uint64_t now = (uint64_t)esp_timer_get_time();
+        o->hold = last_heard && now >= last_heard && now - last_heard <= TWIN_LIVE_US &&
+                  v.score < 70u; /* already called: nothing more to earn */
     }
+    /* WHAT THIS MEANS ON THE HOME RING, stated rather than read off the
+     * score: a mixed estate or a migration in progress (20-44) is ordinary,
+     * and with the table now kept for minutes rather than seconds every
+     * such group in range would sit at "worth a look" for good. */
+    o->has_alert = true;
+    o->alert = (v.score >= 70u) ? 3u : (v.score >= 45u) ? 2u : 0u;
     return true;
 }
 
@@ -1025,10 +1118,15 @@ static const pharos_lens_t k_twin = {
     .caps = PHAROS_CAP_WIFI_RX | PHAROS_CAP_WIFI_CHAN | PHAROS_CAP_STORAGE_W,
     .budget_ma = 130,
     .on_mount = census_mount,
-    .on_start = census_start,
+    .on_start = twin_start,
     .on_stop = census_stop,
     .on_tick = twin_tick,
     .on_event = census_event,
+    /* Every beacon and probe response, whichever detector holds the radio:
+     * the table both faces read is fed all the time. */
+    .wants = PHAROS_WANT_BEACON,
+    .on_arm = census_arm,
+    .on_judge = twin_judge,
     .ingest = census_ingest,
     .stage_report = k_twin_stage,
     .display = k_twin_display,

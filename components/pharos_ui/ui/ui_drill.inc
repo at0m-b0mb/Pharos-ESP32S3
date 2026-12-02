@@ -112,7 +112,9 @@ void pharos_ui_drill_stop(void)
     s_drill_on = false;
     s_drill_have = false;
     s_drill_end_us = now;               /* still in effect while windows drain */
-    s_drill_clear_us = now + 18000000ull;
+    /* 25 s: past Watch's 15 s window and past the 20 s for which Twin
+     * still counts a radio as here (PT_FRESH_US). */
+    s_drill_clear_us = now + 25000000ull;
     ESP_LOGW(TAG, "DRILL: stopped; its findings clear in 18 s, once the engines' "
                   "windows have drained");
 }

@@ -91,19 +91,36 @@ static bool addr_lower(const uint8_t *a, const uint8_t *b, unsigned len)
     return memcmp(a, b, len) < 0;
 }
 
-static int8_t median_rssi(const pc_ap_t *aps, unsigned n)
+/* The median level of the suspect's SIBLINGS - everyone in the group but
+ * the suspect itself.
+ *
+ * It used to be the median of the whole group, suspect included. With the
+ * commonest evil twin there is - one genuine access point and one copy -
+ * the "median" of two was the louder of the two, which is the copy: it was
+ * being compared with itself, its excess was always zero, and the family
+ * that says "it shouts where its siblings do not" could not fire for the
+ * very case it was written for. A two-radio twin therefore stopped at 58
+ * however long it was camped on. Found by feeding the drill's twin through
+ * the table the way the lens does. */
+static int8_t median_rssi_others(const pc_ap_t *aps, unsigned n, unsigned suspect)
 {
     int8_t v[PT_MAX_GROUP];
+    unsigned m = 0;
     for (unsigned i = 0; i < n; i++) {
-        v[i] = aps[i].rssi;
+        if (i != suspect) {
+            v[m++] = aps[i].rssi;
+        }
     }
-    for (unsigned i = 1; i < n; i++) { /* insertion sort; n <= 16 */
+    if (m == 0) {
+        return aps[suspect].rssi; /* alone: no excess */
+    }
+    for (unsigned i = 1; i < m; i++) { /* insertion sort; n <= 16 */
         const int8_t k = v[i];
         unsigned j = i;
         while (j > 0 && v[j - 1] > k) { v[j] = v[j - 1]; j--; }
         v[j] = k;
     }
-    return v[n / 2];
+    return v[m / 2];
 }
 
 void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
@@ -243,7 +260,7 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
     out->c_identity = (uint8_t)clamp_u32(suspect_weight, 0, 30);
 
     /* ---- behaviour: where the suspect sits, and how loud it is --------- */
-    const int8_t med = median_rssi(aps, n);
+    const int8_t med = median_rssi_others(aps, n, suspect);
     uint32_t behaviour = 0;
 
     /* Alone on a channel none of its siblings use.
@@ -317,22 +334,34 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
      * unusual but genuine deployment: every sibling is the control. Only the
      * suspect standing apart from ALL of them counts, and only when there are
      * enough siblings for "all of them" to mean something. */
-    if (n > 2 && aps[suspect].ie_count) {
+    /* BUILT DIFFERENTLY. A roaming group is one configuration pushed to
+     * every radio, so its beacons carry the same elements; a copy stood up
+     * on other hardware or software does not.
+     *
+     * This used to need three or more members (the suspect against at
+     * least two measured siblings), which left out the commonest evil twin
+     * there is: ONE genuine access point and ONE copy. With a pair there is
+     * exactly one comparison to make, and it is made. It is worth 12 - a
+     * family of its own - because it is the third independent thing a
+     * two-radio twin can be caught on (after asking for less, and wearing
+     * an address no vendor issued), and three families agreeing is what
+     * this engine means by "likely". It cannot alarm by itself: without
+     * the posture gap the score is capped below, as before. */
+    if (aps[suspect].ie_count) {
         unsigned measured = 0, differing = 0;
         for (unsigned i = 0; i < n; i++) {
             if (i == suspect || !aps[i].ie_count) {
                 continue;
             }
             measured++;
-            /* A couple of elements is ordinary drift between firmware
-             * revisions of the same product; a different build is further. */
             const int d = (int)aps[i].ie_count - (int)aps[suspect].ie_count;
             if (d > 3 || d < -3) {
                 differing++;
             }
         }
-        if (measured >= 2 && differing == measured) {
-            behaviour += 10;
+        const unsigned need = (n > 2) ? 2u : 1u;
+        if (measured >= need && differing == measured) {
+            behaviour += 12;
         }
     }
     out->c_behaviour = (uint8_t)clamp_u32(behaviour, 0, 30);
@@ -410,4 +439,91 @@ const char *pt_band_advice(pt_band_t band)
     default:
         return "";
     }
+}
+
+/* ---- the whole table; see pharos_twin.h -------------------------------- */
+
+static bool same_name(const pc_ap_t *a, const pc_ap_t *b)
+{
+    return a->ssid_len == b->ssid_len && memcmp(a->ssid, b->ssid, a->ssid_len) == 0;
+}
+
+static bool is_here(const uint64_t *last_us, unsigned i, uint64_t now_us,
+                    uint64_t fresh_us)
+{
+    return !last_us || now_us <= last_us[i] || now_us - last_us[i] <= fresh_us;
+}
+
+bool pt_worst(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
+              pt_dwell_fn dwell, void *arg, pt_verdict_t *out,
+              unsigned *first, unsigned *genuine, unsigned *suspect_at)
+{
+    return pt_worst_heard(aps, NULL, n, 0, 0, profile, dwell, arg, out, first,
+                          genuine, suspect_at);
+}
+
+bool pt_worst_heard(const pc_ap_t *aps, const uint64_t *last_us, unsigned n,
+                    uint64_t now_us, uint64_t fresh_us, const pt_profile_t *profile,
+                    pt_dwell_fn dwell, void *arg, pt_verdict_t *out,
+                    unsigned *first, unsigned *genuine, unsigned *suspect_at)
+{
+    pt_verdict_t worst;
+    memset(&worst, 0, sizeof(worst));
+    unsigned w_first = 0, w_gen = 0, w_sus = 0;
+    bool any = false;
+    for (unsigned i = 0; aps && i < n; i++) {
+        if (aps[i].ssid_len == 0 || !is_here(last_us, i, now_us, fresh_us)) {
+            continue; /* hidden networks cannot be grouped by name */
+        }
+        bool seen = false;
+        for (unsigned k = 0; k < i && !seen; k++) {
+            seen = aps[k].ssid_len && is_here(last_us, k, now_us, fresh_us) &&
+                   same_name(&aps[k], &aps[i]);
+        }
+        if (seen) {
+            continue;
+        }
+        pc_ap_t group[PT_MAX_GROUP];
+        unsigned at[PT_MAX_GROUP];
+        unsigned g = 0;
+        for (unsigned j = i; j < n && g < PT_MAX_GROUP; j++) {
+            if (aps[j].ssid_len && is_here(last_us, j, now_us, fresh_us) &&
+                same_name(&aps[j], &aps[i])) {
+                at[g] = j;
+                group[g++] = aps[j];
+            }
+        }
+        if (g < 2) {
+            continue;
+        }
+        /* Who the suspect is does not depend on the dwell - only how much
+         * may be claimed about it does. So: find it, then judge again with
+         * the share of ITS channel. */
+        pt_context_t ctx = { .dwell_permil = 1000 };
+        pt_verdict_t v;
+        pt_evaluate(group, g, profile, &ctx, &v);
+        const unsigned si = (v.suspect_index < g) ? v.suspect_index : 0u;
+        if (dwell) {
+            ctx.dwell_permil = dwell(group[si].channel, arg);
+            pt_evaluate(group, g, profile, &ctx, &v);
+        }
+        if (!any || v.score > worst.score) {
+            any = true;
+            worst = v;
+            w_first = i;
+            w_sus = at[(v.suspect_index < g) ? v.suspect_index : si];
+            w_gen = i;
+            for (unsigned k = 0; k < g; k++) {
+                if (at[k] != w_sus) {
+                    w_gen = at[k];
+                    break;
+                }
+            }
+        }
+    }
+    if (out) *out = worst;
+    if (first) *first = w_first;
+    if (genuine) *genuine = w_gen;
+    if (suspect_at) *suspect_at = w_sus;
+    return any;
 }
