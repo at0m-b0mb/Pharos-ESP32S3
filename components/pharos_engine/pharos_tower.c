@@ -150,6 +150,53 @@ bool ptw_disconnect_trigger(uint32_t recent, uint64_t last_us, uint64_t now_us,
     return true;
 }
 
+uint64_t ptw_grab_last(const ptw_grabs_t *g)
+{
+    uint64_t last = 0;
+    for (unsigned i = 0; g && i < PTW_GRAB_MAX; i++) {
+        if (g->t[i] > last) {
+            last = g->t[i];
+        }
+    }
+    return last;
+}
+
+bool ptw_grab_allowed(const ptw_grabs_t *g, uint64_t now_us)
+{
+    if (!g) {
+        return false;
+    }
+    unsigned recent = 0;
+    for (unsigned i = 0; i < PTW_GRAB_MAX; i++) {
+        const uint64_t t = g->t[i];
+        if (!t || now_us < t) {
+            continue;
+        }
+        if (now_us - t <= PTW_TRIG_COOLDOWN_US) {
+            return false;
+        }
+        if (now_us - t <= PTW_GRAB_WINDOW_US) {
+            recent++;
+        }
+    }
+    return recent < PTW_GRAB_MAX;
+}
+
+void ptw_grab_note(ptw_grabs_t *g, uint64_t now_us)
+{
+    if (!g) {
+        return;
+    }
+    /* Overwrite the oldest. */
+    unsigned oldest = 0;
+    for (unsigned i = 1; i < PTW_GRAB_MAX; i++) {
+        if (g->t[i] < g->t[oldest]) {
+            oldest = i;
+        }
+    }
+    g->t[oldest] = now_us;
+}
+
 bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us)
 {
     const int i = s ? ptw_find(s, id) : -1;

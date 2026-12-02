@@ -293,6 +293,12 @@ typedef struct pharos_lens {
      * Left 0, a lens hears only while active, exactly as before. */
     uint16_t wants;
     bool (*on_arm)(void);
+    /* Judge what was overheard. Called on the analytics task, a few times a
+     * second, for a listening lens that is NOT holding the radio; the lens
+     * updates the verdict its display() returns. It must never touch the
+     * radio - a background lens that retunes pulls the receiver out from
+     * under whoever holds it. NULL: the lens is judged only on its own turn. */
+    void (*on_judge)(uint64_t now_us);
 
     /* The ingest ring the analytics loop should drain for this lens, calling
      * on_event once per popped event, or NULL for a lens with no radio (the

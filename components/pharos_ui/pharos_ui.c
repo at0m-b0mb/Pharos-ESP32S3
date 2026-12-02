@@ -3136,6 +3136,9 @@ static void boot_button_poll(uint32_t dt_ms)
  * by lenses that were not holding the radio. Read by the `air` console word. */
 static pharos_fan_stats_t s_fan;
 static uint32_t s_fan_pass_us_max;
+static volatile uint32_t s_rx_stack_min;
+
+uint32_t pharos_ui_rx_stack_min(void) { return s_rx_stack_min; }
 
 void pharos_ui_fan_stats(uint32_t *events, uint32_t *overheard, uint32_t *pass_us_max)
 {
@@ -3206,6 +3209,23 @@ unsigned pharos_ui_pump(void)
             }
         }
     }
+    /* JUDGE THE LISTENERS THAT ARE NOT HOLDING THE RADIO, four times a
+     * second. They have been handed the frames; this is what turns that
+     * into a verdict the ring can read while another lens is on the glass.
+     * Here, on the task that feeds them, so an engine still has one writer. */
+    {
+        static uint64_t s_judged_us;
+        if (pass_t0 - s_judged_us >= 250000ull) {
+            s_judged_us = pass_t0;
+            const pharos_lens_t *ls[PHAROS_LISTEN_MAX];
+            const unsigned ln = pharos_lens_listeners(ls, PHAROS_LISTEN_MAX);
+            for (unsigned i = 0; i < ln; i++) {
+                if (ls[i] != lens && ls[i]->on_judge) {
+                    ls[i]->on_judge(pass_t0);
+                }
+            }
+        }
+    }
     if (n) {
         const uint32_t us = (uint32_t)((uint64_t)esp_timer_get_time() - pass_t0);
         if (us > s_fan_pass_us_max) {
@@ -3261,6 +3281,10 @@ static void analytics_task(void *arg)
     (void)arg;
     s_analytics_run = true;
     while (s_analytics_run) {
+        /* The least stack this task has ever had left: it now judges as
+         * well as feeds, and the number belongs on the bench, not in a
+         * guess. Read by `air`. */
+        s_rx_stack_min = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
         const unsigned n = pharos_ui_pump();
         /* Sleep a little longer when idle, stay hot under load. */
         vTaskDelay(pdMS_TO_TICKS(n ? 2 : 10));
@@ -3920,6 +3944,9 @@ static void theme_sync(void)
  * The switch itself is deferred to the top of the loop rather than done here,
  * for the same reason nav intents are: activating a lens restarts the radio,
  * and doing that from inside a paint is how the device used to reboot. */
+/* The radio taken out of turn, whoever asked: one budget for all of it. */
+static ptw_grabs_t s_grabs;
+
 static void tower_rotate(void)
 {
     if (!s_tower.n) {
@@ -3979,10 +4006,85 @@ static void tower_rotate(void)
             s_tower.lens_hold = false;
         }
     }
+    /* ...AND WHAT THE WATCHES THAT ARE NOT HOLDING THE RADIO ARE SAYING.
+     *
+     * A listening watch is judged in the background from the frames it
+     * overhears. Its reading goes on the ring like the live one's - with
+     * the ceiling its real airtime earned, so a burst caught in one hopping
+     * visit is a "possible attack", never an alarm, unless the evidence is
+     * a contradiction that needs no airtime (an unprotected disconnect on a
+     * network that demands protection). That is the short attack the owner
+     * asked about: heard under another lens, named on the glass at once,
+     * and confirmed by handing the watch the radio. Four times a second;
+     * display() takes the lens' own lock for a copy and nothing more. */
+    const pharos_lens_t *wants_radio = NULL;
+    uint8_t wants_channel = 0;
+    {
+        static uint64_t s_overheard_us;
+        if (now - s_overheard_us >= 250000ull) {
+            s_overheard_us = now;
+            const pharos_lens_t *ls[PHAROS_LISTEN_MAX];
+            const unsigned ln = pharos_lens_listeners(ls, PHAROS_LISTEN_MAX);
+            for (unsigned i = 0; i < ln; i++) {
+                const pharos_lens_t *l = ls[i];
+                if (l == live || !l->on_judge || !l->display) {
+                    continue;
+                }
+                struct pharos_lens_display d;
+                memset(&d, 0, sizeof(d));
+                if (!l->display(&d)) {
+                    continue;
+                }
+                const ptw_state_t st = tower_state_of(&d);
+                ptw_report(&s_tower, l->id, st, d.score, d.ceiling, now);
+                if (d.hostile_us) {
+                    ptw_hostile(&s_tower, l->id, d.hostile_us);
+                }
+                const int wi = ptw_find(&s_tower, l->id);
+                if (wi >= 0) {
+                    snprintf(s_watch_band[wi], sizeof s_watch_band[wi], "%s",
+                             d.band[0] ? d.band : "listening");
+                    if (d.has_subject && st >= PTW_ELEVATED) {
+                        if (!s_watch_subject[wi].known ||
+                            memcmp(s_watch_subject[wi].addr, d.subject_addr, 6) != 0) {
+                            s_watch_subject[wi].gen++;
+                        }
+                        s_watch_subject[wi].known = true;
+                        snprintf(s_watch_subject[wi].ssid, sizeof s_watch_subject[wi].ssid,
+                                 "%s", d.subject);
+                        memcpy(s_watch_subject[wi].addr, d.subject_addr, 6);
+                        s_watch_subject[wi].channel = d.subject_channel;
+                    }
+                }
+                /* It wants the radio: evidence is arriving and only time on
+                 * the channel can confirm it. */
+                if (d.hold && !wants_radio) {
+                    wants_radio = l;
+                    wants_channel = d.subject_channel;
+                }
+            }
+        }
+    }
+
     /* The reading above is kept even while the ring is paused - a watch the
      * operator opened by hand still feeds the latch and the frame clock -
      * but a paused ring is not turned. */
     if (!s_tower_on) {
+        return;
+    }
+
+    /* A background watch asked for the radio. Within the grab budget, it
+     * gets it - with the channel its own verdict names, which is the
+     * network's, not merely where the frames were heard. */
+    if (wants_radio && ptw_grab_allowed(&s_grabs, now) &&
+        ptw_preempt(&s_tower, wants_radio->id, now)) {
+        ptw_grab_note(&s_grabs, now);
+        if (wants_channel) {
+            pharos_lens_hint_channel(wants_channel);
+        }
+        ESP_LOGW(TAG, "%s heard something under %s: it takes the radio (ch%u)",
+                 wants_radio->id, live ? live->id : "nobody", (unsigned)wants_channel);
+        s_tower_pending = wants_radio->id;
         return;
     }
 
@@ -3994,12 +4096,12 @@ static void tower_rotate(void)
      * heard on, and Watch camps there at once. Once per fifteen seconds, so
      * a flood that Watch has already judged quiet cannot bounce the ring. */
     {
-        static uint64_t s_preempt_us;
         pharos_disconnect_tally_t t;
         pharos_radio_disconnects(&t);
-        if (ptw_disconnect_trigger(t.recent, t.last_us, now, s_preempt_us) &&
+        if (ptw_disconnect_trigger(t.recent, t.last_us, now, ptw_grab_last(&s_grabs)) &&
+            ptw_grab_allowed(&s_grabs, now) &&
             (!live || strcmp(live->id, "wifi.watch") != 0)) {
-            s_preempt_us = now;
+            ptw_grab_note(&s_grabs, now);
             if (ptw_preempt(&s_tower, "wifi.watch", now)) {
                 pharos_lens_hint_channel(t.channel);
                 ESP_LOGW(TAG, "%u disconnects on ch%u: Watch takes the radio",

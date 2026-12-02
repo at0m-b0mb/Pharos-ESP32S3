@@ -126,6 +126,9 @@ unsigned pharos_ui_pump(void);
  * single pump pass in microseconds. For the `air` console word. */
 void pharos_ui_fan_stats(uint32_t *events, uint32_t *overheard, uint32_t *pass_us_max);
 
+/* The least stack, in bytes, the analytics task has ever had left. */
+uint32_t pharos_ui_rx_stack_min(void);
+
 #ifdef __cplusplus
 }
 #endif

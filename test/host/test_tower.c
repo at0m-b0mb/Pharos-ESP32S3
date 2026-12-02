@@ -329,6 +329,23 @@ static void test_tower_hostile_and_preempt(void)
           "nor inside the cooldown of the last hand-over");
     CHECK(ptw_disconnect_trigger(9, t, t + 100000ull, t - 16ull * SEC), "after it, again");
 
+    /* The grab budget: one in fifteen seconds, three in a minute. */
+    {
+        ptw_grabs_t g;
+        memset(&g, 0, sizeof g);
+        const uint64_t b = 1000ull * SEC;
+        CHECK(ptw_grab_allowed(&g, b), "the first grab is allowed");
+        ptw_grab_note(&g, b);
+        CHECK(!ptw_grab_allowed(&g, b + 10ull * SEC), "not again inside fifteen seconds");
+        CHECK(ptw_grab_allowed(&g, b + 16ull * SEC), "after it, yes");
+        ptw_grab_note(&g, b + 16ull * SEC);
+        ptw_grab_note(&g, b + 32ull * SEC);
+        CHECK(!ptw_grab_allowed(&g, b + 48ull * SEC), "a fourth inside the minute is refused");
+        CHECK(ptw_grab_allowed(&g, b + 61ull * SEC), "once the first has aged out, allowed");
+        CHECK(ptw_grab_last(&g) == b + 32ull * SEC, "the newest grab is remembered");
+        CHECK(!ptw_grab_allowed(NULL, b), "no budget, no grab");
+    }
+
     /* Pre-emption: the radio goes to Watch now, with a fresh slice. */
     const unsigned before = s.w[0].visits;
     CHECK(ptw_preempt(&s, "wifi.watch", t + 1ull * SEC), "pre-empted");
