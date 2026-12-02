@@ -196,6 +196,20 @@ static bool k_karma_display(struct pharos_lens_display *o)
      * why. */
     o->fam_label[3] = "STOLEN";
     o->has_history = pharos_pulse_fill(&s_pulse, (uint64_t)esp_timer_get_time(), o->history);
+    /* WHO AND AT WHOM (see pharos_lens_display.actor): the responder's own
+     * address - it is the one transmitting, so this address IS the actor -
+     * and the phones whose remembered names it is agreeing to be. */
+    if (v.score >= 45u &&
+        (v.suspect[0] | v.suspect[1] | v.suspect[2] | v.suspect[3] |
+         v.suspect[4] | v.suspect[5])) {
+        snprintf(o->actor, sizeof(o->actor),
+                 "The radio at %02X:%02X:%02X:%02X:%02X:%02X",
+                 v.suspect[0], v.suspect[1], v.suspect[2], v.suspect[3],
+                 v.suspect[4], v.suspect[5]);
+        snprintf(o->target, sizeof(o->target),
+                 "Phones asking for saved networks: %u name%s answered",
+                 (unsigned)v.answered_ssids, pharos_plural(v.answered_ssids));
+    }
     return true;
 }
 

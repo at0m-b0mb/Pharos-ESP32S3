@@ -209,6 +209,39 @@ ph_prop_t ph_prop_of(unsigned cat, const char *name);
 void ph_attack_name(const char *watch_id, const char *say, const char *ssid,
                     unsigned channel, char *out, size_t cap);
 
+/* ---- A CHECK, IN WORDS SOMEBODY WHO DID NOT WRITE IT WOULD USE --------
+ *
+ * The detectors have evocative names - Watch, Mirage, Karma - and their own
+ * page used to be a gauge, a number and a code word under that name. A
+ * person who opens one wants three things: what is this looking for, is it
+ * finding it, and what do I do. So every check has a plain title, one
+ * sentence of what it looks for, and the picture of the thing it finds;
+ * the page is built from these and from the verdict, and the numbers move
+ * one step further in (who is doing it, what they are aiming at), then one
+ * more (the detector's own figures).
+ *
+ * `title` is held to PH_CHECK_TITLE_MAX so it draws at the card's title
+ * step without shrinking; `looks_for` to PH_CHECK_TEXT_MAX, which is four
+ * card lines. Both are asserted over the whole table in test_halo.c. */
+#define PH_CHECK_TITLE_MAX 22
+#define PH_CHECK_TEXT_MAX  96
+typedef struct {
+    const char *id;        /* the lens id: "wifi.watch"                   */
+    const char *title;     /* "Kicked off Wi-Fi"                          */
+    const char *looks_for; /* one sentence, in the keeper's voice         */
+    uint8_t prop;          /* ph_prop_t, PH_PROP_NONE to use the glyph    */
+} ph_check_t;
+/* NULL for a lens that is a tool rather than a check (settings, the ring
+ * editor, the trainers): those keep their own name and summary. */
+const ph_check_t *ph_check_of(const char *lens_id);
+unsigned ph_check_count(void);
+const ph_check_t *ph_check_at(unsigned i);
+
+/* THE ONE LADDER OF WORDS. Level 0..3 as the ring counts it; anything else
+ * is "LISTENING", which is what a check that has not had a turn yet says
+ * instead of claiming a calm it has not earned. */
+const char *ph_verdict_word(unsigned level);
+
 /* The prop image on the card: its size and where it sits (relative to the
  * centre of the glass), to the right of the keeper's lamp. */
 #define PH_PROP_W      84

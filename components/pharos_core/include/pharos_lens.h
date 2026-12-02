@@ -129,6 +129,17 @@ struct pharos_lens_display {
     uint8_t subject_addr[6];
     uint8_t subject_channel;
 
+    /* WHO IS DOING IT, AND WHAT THEY ARE AIMING AT, in a sentence each.
+     *
+     * The page one step behind the verdict answers the two questions a
+     * person asks next. A lens fills these only from what it measured: "A
+     * sender posing as this network" is an honest `actor` for a forged
+     * disconnect, where an address would be the victim's own; "Everyone on
+     * Home-WiFi" is an honest `target` when the frames are broadcast. Left
+     * empty, the page simply has no such row - it never guesses. Long is
+     * fine: the row scrolls a line that does not fit. */
+    char actor[56];
+    char target[56];
     /* When this lens last heard a hostile frame; 0 = never, or a lens that
      * does not count them. The ring keeps the newest, and the glass turns
      * ACT ON THIS into ATTACK STOPPED from it rather than waiting for the

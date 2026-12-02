@@ -668,6 +668,30 @@ static bool k_watch_display(struct pharos_lens_display *o)
         snprintf(o->subject, sizeof(o->subject), "%s", v.ssid);
         memcpy(o->subject_addr, v.src, 6);
         o->subject_channel = v.channel;
+        /* WHO, AND AT WHOM - only what the frames themselves establish.
+         *
+         * A disconnect names its sender, and in an attack that name is the
+         * victim's own router: the address is the forgery. So this never
+         * prints an address as "the attacker". When a forgery test fired,
+         * the sender is provably not the network it claims to be; when none
+         * did, the honest answer is that it could be either. The aim is
+         * read off the destinations: broadcast is everyone, one address is
+         * one device. */
+        const char *net = v.ssid[0] ? v.ssid : "this network";
+        if (v.forgery) {
+            snprintf(o->actor, sizeof(o->actor), "A sender posing as %.32s", net);
+        } else {
+            snprintf(o->actor, sizeof(o->actor),
+                     "Not proven: the router or a forger");
+        }
+        if (v.broadcast_permil >= 500u) {
+            snprintf(o->target, sizeof(o->target), "Everyone on %.32s", net);
+        } else if (v.distinct_victims <= 1u) {
+            snprintf(o->target, sizeof(o->target), "One device on %.32s", net);
+        } else {
+            snprintf(o->target, sizeof(o->target), "%u devices on %.32s",
+                     (unsigned)v.distinct_victims, net);
+        }
     }
     /* The frame clock only while there is something to judge: a lone
      * disconnect from a healthy router is not an attack coming back. */

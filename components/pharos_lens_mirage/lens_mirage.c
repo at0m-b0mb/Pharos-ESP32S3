@@ -188,6 +188,18 @@ static bool k_mirage_display(struct pharos_lens_display *o)
     o->fam_label[2] = "SYNTH";
     o->fam_label[3] = "BARE";
     o->has_history = pharos_pulse_fill(&s_pulse, (uint64_t)esp_timer_get_time(), o->history);
+    /* WHO AND AT WHOM (see pharos_lens_display.actor). A flood has no one
+     * address - inventing them is the method - so the actor is described,
+     * not named, and only as far as the families go. */
+    if (v.score >= 45u) {
+        snprintf(o->actor, sizeof(o->actor), "%s",
+                 v.synthetic_permil >= 500u
+                     ? "One radio inventing networks on made-up addresses"
+                     : "A radio announcing networks that are not there");
+        snprintf(o->target, sizeof(o->target),
+                 "Every Wi-Fi list in range: %u names so far",
+                 (unsigned)v.distinct_ssids);
+    }
     return true;
 }
 

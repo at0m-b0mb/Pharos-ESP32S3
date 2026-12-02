@@ -1214,6 +1214,62 @@ static void test_the_keeper_says_something_useful(void)
     }
 }
 
+/* THE CHECK PAGE IS BUILT FROM THIS TABLE, SO THE TABLE HAS TO FIT IT.
+ *
+ * A title that needs shrinking, or a sentence that needs a fifth line, is
+ * a page that looks different for one detector than for the rest - and the
+ * only way that was ever found before was a photograph. */
+static void test_every_check_has_plain_words_that_fit(void)
+{
+    printf("\n== halo: every check has plain words that fit its page\n");
+    CHECK(ph_check_count() >= 12u, "the table carries the detectors");
+    for (unsigned i = 0; i < ph_check_count(); i++) {
+        const ph_check_t *c = ph_check_at(i);
+        CHECK(c && c->id && c->title && c->looks_for, "row %u is whole", i);
+        if (!c || !c->id || !c->title || !c->looks_for) continue;
+        CHECK(ph_check_of(c->id) == c, "%s is found by its id, once", c->id);
+        CHECK(strlen(c->title) <= PH_CHECK_TITLE_MAX, "%s: title is %u long",
+              c->id, (unsigned)strlen(c->title));
+        CHECK(strlen(c->looks_for) <= PH_CHECK_TEXT_MAX, "%s: sentence is %u long",
+              c->id, (unsigned)strlen(c->looks_for));
+        CHECK(c->prop < PH_PROP_N, "%s: a real picture", c->id);
+        /* The title draws whole on the card's title line... */
+        char out[64];
+        bool whole = false;
+        (void)ph_fit_line(c->title, PH_CARD_TITLE_Y, PH_BAND, PS_TYPE_TITLE,
+                          PS_TYPE_LABEL, out, sizeof out, &whole);
+        CHECK(whole, "%s: \"%s\" fits the title line", c->id, c->title);
+        /* ...and the sentence in the card's four lines of 26, so a quiet
+         * check never has to turn a page to say what it is. */
+        char lines[6][32];
+        const unsigned n = ps_wrap(c->looks_for, 26, &lines[0][0], 6, 32);
+        CHECK(n >= 1u && n <= 4u, "%s: the sentence takes %u lines", c->id, n);
+        /* It speaks as the keeper, to a person. */
+        CHECK(c->looks_for[0] == 'I' || strncmp(c->looks_for, "Walk", 4) == 0,
+              "%s: in the keeper's voice", c->id);
+        CHECK(c->looks_for[strlen(c->looks_for) - 1] == '.', "%s: a full sentence", c->id);
+    }
+    CHECK(ph_check_of("sys.audit") == NULL, "settings is a tool, not a check");
+    CHECK(ph_check_of("nope") == NULL && ph_check_of(NULL) == NULL, "unknown is NULL");
+    /* The detectors that raise attacks each show their own picture. */
+    CHECK(ph_check_of("wifi.watch")->prop == PH_PROP_DEAUTH, "watch: the kicked phone");
+    CHECK(ph_check_of("wifi.twin")->prop == PH_PROP_TWIN, "twin: the horned copy");
+    CHECK(ph_check_of("wifi.mirage")->prop == PH_PROP_FLOOD, "mirage: the heap");
+    CHECK(ph_check_of("wifi.karma")->prop == PH_PROP_KARMA, "karma: the hook");
+    CHECK(ph_check_of("wifi.harvest")->prop == PH_PROP_HARVEST, "harvest: lock and key");
+    /* One ladder, four distinct rungs, and no rung for "not yet". */
+    for (unsigned a = 0; a < 4u; a++) {
+        CHECK(strlen(ph_verdict_word(a)) <= 12u, "rung %u fits the pill", a);
+        for (unsigned b = a + 1u; b < 4u; b++) {
+            CHECK(strcmp(ph_verdict_word(a), ph_verdict_word(b)) != 0,
+                  "rungs %u and %u differ", a, b);
+        }
+    }
+    CHECK(strcmp(ph_verdict_word(4), "LISTENING") == 0 &&
+          strcmp(ph_verdict_word(99), "LISTENING") == 0,
+          "no verdict yet is LISTENING, never ALL QUIET");
+}
+
 void test_halo(void)
 {
     test_accents_are_not_verdicts();
@@ -1236,4 +1292,5 @@ void test_halo(void)
     test_the_keeper_blinks_only_when_calm();
     test_the_keeper_fits_the_room();
     test_the_keeper_says_something_useful();
+    test_every_check_has_plain_words_that_fit();
 }

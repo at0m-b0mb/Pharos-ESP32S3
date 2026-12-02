@@ -321,11 +321,15 @@ static lv_obj_t *s_h_count;
 #define CARD_LINES 4
 #define CARD_CAP   26
 #define CARD_STEP  24
+#define CARD_PAGES 3      /* twelve lines hold the longest advice written */
+#define CARD_PAGE_MS 7000u
 static lv_obj_t *s_c_keeper, *s_c_kicker, *s_c_title, *s_c_when, *s_c_pill;
 static lv_obj_t *s_c_prop;          /* the modelled thing, at the keeper's side */
 static uint8_t s_c_prop_kind;       /* ph_prop_t currently shown             */
 static lv_obj_t *s_c_line[CARD_LINES], *s_c_hint;
+static lv_obj_t *s_c_act, *s_c_act_txt; /* the card's one button, when it has one */
 static ph_mood_t s_c_mood = PH_MOOD_N;
+static int16_t s_st_txt_w[PHAROS_HUD_ROWS], s_st_full_w[PHAROS_HUD_ROWS];
 
 /* WHAT I FOUND, as a page of its own rather than a borrowed table.
  *
@@ -741,6 +745,55 @@ static void set_line_fit(lv_obj_t *o, int16_t dy, ps_type_t max,
         lv_obj_set_style_text_font(o, want, 0);
     }
     set_text(o, buf);
+}
+
+/* A LINE TOO LONG FOR ITS PLACE SCROLLS; IT IS NOT CUT.
+ *
+ * A network name runs to thirty-two characters and the title of a card
+ * holds about twenty. Cutting it showed "Deauth: MyVeryLongNetw." - and the
+ * part that was cut is the part that tells two networks apart. The line
+ * still steps down the type scale first (see set_line_fit); only a string
+ * that does not fit at the smallest step is handed to LVGL's own circular
+ * scroll, in a box as wide as the glass allows at that height.
+ *
+ * The box is pinned in both directions for the reason every fixed label in
+ * this file is: a label whose size follows its text moves the invalidated
+ * region. set_text() compares before it writes, so the scroll is not
+ * restarted by a repaint that says the same thing. */
+static void set_line_scroll(lv_obj_t *o, int16_t dy, ps_type_t max,
+                            ps_type_t min, const char *src)
+{
+    if (!o) {
+        return;
+    }
+    if (!src) {
+        src = "";
+    }
+    char buf[96];
+    bool whole = false;
+    const ps_type_t t = ph_fit_line(src, dy, PH_BAND, max, min, buf,
+                                    sizeof(buf), &whole);
+    const lv_font_t *want = font_of(t);
+    if (lv_obj_get_style_text_font(o, LV_PART_MAIN) != want) {
+        lv_obj_set_style_text_font(o, want, 0);
+    }
+    const bool scrolling =
+        lv_label_get_long_mode(o) == LV_LABEL_LONG_SCROLL_CIRCULAR;
+    if (whole) {
+        if (scrolling) {
+            lv_label_set_long_mode(o, LV_LABEL_LONG_CLIP);
+            lv_obj_set_size(o, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        }
+        set_text(o, buf);
+        return;
+    }
+    if (!scrolling) {
+        const unsigned cap = ps_capacity(t, dy, PR_SAFE_R);
+        lv_obj_set_size(o, ps_text_w(t, cap ? cap : 1u),
+                        lv_font_get_line_height(want));
+        lv_label_set_long_mode(o, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    }
+    set_text(o, src);
 }
 
 /* ---- HALO components --------------------------------------------------- */
@@ -1881,6 +1934,15 @@ bool pharos_hud_create(void)
                                    PH_CARD_TEXT_Y + (int)i * CARD_STEP, "");
         }
         s_c_hint = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_CARD_HINT_Y, "");
+        /* The one thing you can DO from a card, as a drawn button in the
+         * hint's place - a control is a pill, a hint is a line of text, and
+         * the two never share the spot. The touch zone is the live face's
+         * own (s_zone_act), so the press arrives as PHAROS_NAV_ACTION. */
+        s_c_act = mk_surface(p, 190, 34, 0, PH_CARD_HINT_Y - 4, C_ACCENT,
+                             LV_OPA_COVER, 17);
+        s_c_act_txt = mk_label(p, PS_TYPE_LABEL, PS_VOID, 0, PH_CARD_HINT_Y - 4, "");
+        show(s_c_act, false);
+        show(s_c_act_txt, false);
         /* The thing itself, rendered: an image beside the keeper, floating
          * with it. Hidden until a card names a kind that has a prop. */
         s_c_prop = lv_image_create(p);
@@ -1925,6 +1987,10 @@ bool pharos_hud_create(void)
 
             const int age_w = 74, pad = 22, chev_w = 16;
             const int txt_w = w - pad - age_w - chev_w - 16;
+            /* A fact has no age and no chevron, so its value gets the
+             * whole card: more of a long name shows before it scrolls. */
+            s_st_txt_w[i] = (int16_t)txt_w;
+            s_st_full_w[i] = (int16_t)(w - pad - 14);
             lv_obj_t *const lab[2] = { NULL, NULL };
             (void)lab;
             s_st_kick[i] = lv_label_create(s_st_card[i]);
@@ -1940,7 +2006,10 @@ bool pharos_hud_create(void)
                 /* One line, pinned - see the LONG_DOT note on the detail
                  * page: a free height lets it wrap out of the card. */
                 lv_obj_set_size(two[k], txt_w, lv_font_get_line_height(font_of(ty[k])));
-                lv_label_set_long_mode(two[k], LV_LABEL_LONG_DOT);
+                /* The kicker is ours and short; the name is the world's
+                 * (a network, a device) and scrolls when it is long. */
+                lv_label_set_long_mode(two[k], k ? LV_LABEL_LONG_SCROLL_CIRCULAR
+                                                 : LV_LABEL_LONG_DOT);
                 lv_obj_set_style_text_align(two[k], LV_TEXT_ALIGN_LEFT, 0);
                 lv_label_set_text(two[k], "");
                 lv_obj_align(two[k], LV_ALIGN_LEFT_MID, pad, oy[k]);
@@ -2052,7 +2121,10 @@ bool pharos_hud_create(void)
              * change can never move the invalidated region. */
             lv_obj_set_size(s_d_left[i], lab_w,
                             lv_font_get_line_height(font_of(PS_TYPE_LABEL)));
-            lv_label_set_long_mode(s_d_left[i], LV_LABEL_LONG_DOT);
+            /* ...and a name that is too long for the row scrolls there
+             * rather than ending in dots: the tail of an address or a
+             * network name is the half that tells two of them apart. */
+            lv_label_set_long_mode(s_d_left[i], LV_LABEL_LONG_SCROLL_CIRCULAR);
             lv_obj_set_style_text_align(s_d_left[i], LV_TEXT_ALIGN_LEFT, 0);
             lv_label_set_text(s_d_left[i], "");
             lv_obj_align(s_d_left[i], LV_ALIGN_LEFT_MID, pad, 0);
@@ -3072,6 +3144,13 @@ void pharos_hud_story(const char *title, const char *summary,
         set_fg(s_st_kick[i], c);
         set_text(s_st_name[i], rows[i].name ? rows[i].name : "");
         set_text(s_st_age[i], rows[i].age ? rows[i].age : "");
+        show(s_st_chev[i], !rows[i].plain);
+        {
+            const int16_t want = rows[i].plain ? s_st_full_w[i] : s_st_txt_w[i];
+            if (lv_obj_get_width(s_st_name[i]) != want) {
+                lv_obj_set_width(s_st_name[i], want);
+            }
+        }
     }
     char foot[24];
     if (pages > 1) {
@@ -3127,20 +3206,50 @@ void pharos_hud_card(const struct pharos_hud_card *c)
         }
         set_bg(s_c_pill, ps_tint(c->rgb, 22));
     }
-    set_line_fit(s_c_title, PH_CARD_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
-                 c->title ? c->title : "");
+    set_line_scroll(s_c_title, PH_CARD_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
+                    c->title ? c->title : "");
     set_line_fit(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
                  c->when ? c->when : "");
 
-    char lines[CARD_LINES][CARD_CAP + 4];
+    /* MORE TO SAY THAN FOUR LINES HOLD: THE TEXT TURNS ITS OWN PAGE.
+     *
+     * The engines write advice up to 256 characters and the card has room
+     * for about a hundred. The rest used to be cut with a dot, and the page
+     * that held the whole of it was a second screen nobody knew was there.
+     * The block now wraps the whole sentence and shows it four lines at a
+     * time, seven seconds a page - long enough to read a full page twice -
+     * with "..." closing a page that has another behind it. */
+    static char lines[CARD_PAGES * CARD_LINES][CARD_CAP + 4];
     const unsigned n = ps_wrap(c->explain ? c->explain : "", CARD_CAP,
-                               &lines[0][0], CARD_LINES,
+                               &lines[0][0], CARD_PAGES * CARD_LINES,
                                (unsigned)sizeof lines[0]);
+    const unsigned pages = n ? (n + CARD_LINES - 1u) / CARD_LINES : 1u;
+    const unsigned page = (pages > 1u)
+        ? (unsigned)((lv_tick_get() / CARD_PAGE_MS) % pages) : 0u;
     for (unsigned i = 0; i < CARD_LINES; i++) {
-        set_text(s_c_line[i], (i < n) ? lines[i] : "");
+        const unsigned at = page * CARD_LINES + i;
+        if (at >= n) {
+            set_text(s_c_line[i], "");
+            continue;
+        }
+        if (i == CARD_LINES - 1u && page + 1u < pages) {
+            char more[CARD_CAP + 8];
+            snprintf(more, sizeof more, "%s...", lines[at]);
+            set_text(s_c_line[i], more);
+        } else {
+            set_text(s_c_line[i], lines[at]);
+        }
     }
+    const bool act = c->action && c->action[0];
     set_line_fit(s_c_hint, PH_CARD_HINT_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
-                 c->hint ? c->hint : "");
+                 (!act && c->hint) ? c->hint : "");
+    show(s_c_act, act);
+    show(s_c_act_txt, act);
+    show(s_zone_act, act);
+    if (act) {
+        set_text(s_c_act_txt, c->action);
+        set_bg(s_c_act, C_ACCENT);
+    }
 
     /* THE THING ITSELF, at the keeper's side: a camera, glasses, a drone, a
      * tag, hacking hardware - the Blender prop when the kind has one, else
