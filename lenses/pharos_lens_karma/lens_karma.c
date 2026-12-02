@@ -345,6 +345,20 @@ static bool k_karma_display(struct pharos_lens_display *o)
     if (v.score >= 45u) {
         o->hostile_us = last_answer;
     }
+    /* WHAT THIS MEANS ON THE HOME RING, stated rather than read off the
+     * score. Listening all the time, a ten-minute soak in an ordinary room
+     * showed the score touch 28 six times for a few seconds each: a mesh
+     * node answering a probe before its own beacon had been heard, which
+     * looks for that moment like "answers for a name another radio
+     * announces". The engine already refuses to call that a finding
+     * (UNHEARD caps it at 44); it must not be "worth a look" on the ring
+     * either, or the ring cries wolf every few minutes. Below the finding
+     * line, only a radio whose own beacons HAVE been heard is worth a look. */
+    o->has_alert = true;
+    o->alert = (v.score >= 70u) ? 3u
+             : (v.score >= 45u) ? 2u
+             : (v.score >= 20u && !(v.notes & (PK_NOTE_UNHEARD | PK_NOTE_MULTI_SSID))) ? 1u
+             : 0u;
     /* The radio is asked for on the weaker sign too (pk_worth_camping):
      * standing still is how the claim is earned, and it costs nothing to
      * be wrong about - the ring rations grabs and this lets go after five

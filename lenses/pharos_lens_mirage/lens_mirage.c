@@ -328,6 +328,17 @@ static bool k_mirage_display(struct pharos_lens_display *o)
         o->hostile_us = last_new;
         o->hold = live && (v.families & PF_FAM_VOLUME);
     }
+    /* WHAT THIS MEANS ON THE HOME RING, stated rather than read off the
+     * score. For the first half-minute after boot the engine is LEARNING:
+     * every network in the street is new to it, the score sits in the
+     * thirties, and the ring - which now hears this lens from the first
+     * second, not from its first turn - said "worth a look" at every
+     * start-up. Meeting the neighbours is not a finding. */
+    o->has_alert = true;
+    o->alert = (v.score >= 70u) ? 3u
+             : (v.score >= 45u) ? 2u
+             : (v.score >= 20u && !(v.notes & PF_NOTE_LEARNING)) ? 1u
+             : 0u;
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pf_band_name(v.band));
     snprintf(o->detail, sizeof(o->detail), "%u names  ceil %u",
