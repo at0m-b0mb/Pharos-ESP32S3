@@ -161,6 +161,53 @@ void pk_observe_response(pk_engine_t *e, const uint8_t bssid[6], const char *ssi
 /* Grade the worst responder currently in the table. */
 void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *out);
 
+/* WORTH STANDING STILL FOR.
+ *
+ * A hopping receiver may not say "this radio never announced that name" -
+ * it was not there to hear the announcement - so an overheard trap stays
+ * under the finding line, and nothing would ever make the receiver stand
+ * still to earn the claim. This is the weaker, specific sign that is worth
+ * a few seconds of the radio: ONE address answering promptly for TWO OR
+ * MORE different names. An honest access point answers for its own name;
+ * one that serves several networks uses an address for each. It is a reason
+ * to listen harder, never a finding by itself. */
+static inline bool pk_worth_camping(const pk_verdict_t *v)
+{
+    return v && (v->score >= 45u || (v->answered_ssids >= 2u && v->echoed >= 2u));
+}
+
+/* ---- LISTENING ALL THE TIME: fixed windows instead of mounts -----------
+ *
+ * Karma used to be reset every time it was given the radio, so it judged
+ * only what it heard inside one five-second turn. It now hears every probe,
+ * answer and beacon the receiver hears, and the engine has no clocks of its
+ * own (a radio seen once stays in the table), so the lens forgets on a
+ * schedule instead: the engine is reset when a window closes.
+ *
+ * A window is PK_WINDOW_US long. While the verdict is a finding and its
+ * suspect answered inside PK_WINDOW_LIVE_US the window stays open - the
+ * case is still being made. A finding whose suspect has said nothing for
+ * PK_WINDOW_OVER_US is over and the window closes at once, so "a radio is
+ * answering to anything" does not outlive the radio by a minute. Nothing
+ * is held past PK_WINDOW_MAX_US. */
+#define PK_WINDOW_US       60000000ull
+#define PK_WINDOW_LIVE_US  10000000ull
+#define PK_WINDOW_OVER_US  30000000ull
+#define PK_WINDOW_MAX_US  180000000ull
+typedef struct {
+    uint64_t start_us;        /* 0 = not started                         */
+    uint64_t last_answer_us;  /* the suspect's newest answer, 0 = none   */
+    uint8_t answer_channel;   /* where the receiver was tuned for it     */
+} pk_window_t;
+/* The current suspect answered a probe (the caller checks it IS the suspect
+ * of a finding - honest access points answer probes all day). */
+void pk_window_answer(pk_window_t *w, uint8_t channel, uint64_t t_us);
+bool pk_window_live(const pk_window_t *w, uint64_t now_us);
+bool pk_window_due(const pk_window_t *w, uint64_t now_us, bool finding);
+/* Close it: the caller resets the engine alongside. Keeps when the suspect
+ * last answered, so "it stopped N seconds ago" survives the boundary. */
+void pk_window_roll(pk_window_t *w, uint64_t now_us);
+
 uint8_t pk_ceiling(const pk_context_t *ctx);
 const char *pk_band_name(pk_band_t band);
 const char *pk_band_advice(pk_band_t band);

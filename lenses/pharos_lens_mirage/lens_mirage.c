@@ -18,6 +18,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "pharos_air.h"
 #include "pharos_bus.h"
 #include "pharos_dot11.h"
 #include "pharos_flood.h"
@@ -36,33 +37,83 @@ EXT_RAM_BSS_ATTR static pf_engine_t s_engine;
 static pf_verdict_t s_verdict;
 static SemaphoreHandle_t s_lock;
 
-static bool mirage_mount(void)
+/* ---- LISTENING ALL THE TIME --------------------------------------------
+ *
+ * Mirage used to hear beacons for the five seconds a lap of the watchtower
+ * gave it, and a flood that started and stopped inside somebody else's turn
+ * was never counted. It now asks to overhear every beacon (`wants`), is
+ * armed once, and is judged four times a second in the background from
+ * whatever the receiver hears under the detector that does hold the radio.
+ *
+ * What that changes here:
+ *   - the engine is primed once (mirage_arm) and never wiped by a mount;
+ *   - counting runs over fixed windows on the clock, not over turns
+ *     (pf_window_*, host-tested in the engine);
+ *   - the ceiling is earned from the receiver's real share of the channel
+ *     the beacons came from, read from the air ledger - so a flood heard
+ *     in passing while hopping is a finding worth the radio (it asks to
+ *     hold), and becomes an alarm only once something has camped on it;
+ *   - on_event takes the lock for real (one tick), because it now runs
+ *     while the UI task may be reading the verdict under another lens.
+ *
+ * on_event and on_judge both run on the one analytics task, so the engine
+ * keeps a single writer; on_tick (UI task, only while active) evaluates
+ * under the same lock. */
+static pf_window_t s_window;
+static uint8_t s_heard_channel;   /* where this window's beacons came from */
+static uint64_t s_last_new_us;    /* the newest never-met name, while a finding */
+
+static bool mirage_arm(void)
 {
-    /* ONCE, not every turn: see the TURNS note in pharos_flood.h. A reset
-     * here made every lap of the watchtower meet the whole street afresh
-     * and call it a flood. */
-    static bool s_learned;
-    if (!s_learned) {
-        pf_reset(&s_engine);
-        memset(&s_verdict, 0, sizeof(s_verdict));
-        s_learned = true;
-    }
+    static bool s_primed;
     if (!s_lock) {
         s_lock = xSemaphoreCreateMutex();
     }
-    return s_lock && pharos_bus_init(&s_bus, s_slots, MIRAGE_RING);
+    if (!s_primed && s_lock) {
+        pf_reset(&s_engine);
+        /* Marked once so the engine counts by window from the start: one
+         * that is never told about a turn uses lifetime totals instead. */
+        pf_turn_begin(&s_engine);
+        memset(&s_verdict, 0, sizeof(s_verdict));
+        memset(&s_window, 0, sizeof(s_window));
+        s_primed = true;
+    }
+    return s_lock != NULL;
+}
+
+static bool mirage_mount(void)
+{
+    return mirage_arm() && pharos_bus_init(&s_bus, s_slots, MIRAGE_RING);
+}
+
+/* 0 = the brisk survey sweep; otherwise the channel this turn is camped on.
+ * Touched only on the UI task (start and tick), like the radio itself. */
+static uint8_t s_camp_channel;
+static uint32_t s_camped_ms;
+
+static bool mirage_rx(uint8_t camp)
+{
+    pharos_scan_plan_t plan = camp ? pharos_scan_plan_camp(camp)
+                                   : pharos_scan_plan_survey();
+    if (!camp) {
+        plan.dwell_ms = 150;
+    }
+    plan.want_mgmt = true;
+    return pharos_radio_rx_start(&plan, &s_bus);
 }
 
 static bool mirage_start(void)
 {
-    if (s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(50)) == pdTRUE) {
-        pf_turn_begin(&s_engine);
-        xSemaphoreGive(s_lock);
+    /* Handed the radio because a flood was overheard: camp where it was
+     * heard, since only time on that channel can raise the ceiling. On an
+     * ordinary turn, the brisk survey sweep as before. */
+    s_camp_channel = pharos_lens_take_channel_hint();
+    s_camped_ms = 0;
+    if (s_camp_channel) {
+        ESP_LOGI(TAG, "handed the radio with a hint: camping on channel %u",
+                 (unsigned)s_camp_channel);
     }
-    pharos_scan_plan_t plan = pharos_scan_plan_survey();
-    plan.dwell_ms = 150;
-    plan.want_mgmt = true;
-    return pharos_radio_rx_start(&plan, &s_bus);
+    return mirage_rx(s_camp_channel);
 }
 
 static void mirage_stop(void) { pharos_radio_rx_stop(); }
@@ -82,7 +133,7 @@ static void mirage_event(const pharos_event_t *ev)
     if (f->type != PHAROS_FT_MGMT || f->subtype != PHAROS_ST_BEACON) {
         return;
     }
-    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
         return;
     }
     /* Mirage counts DISTINCT NAMES per unit time - that is the whole detector.
@@ -90,32 +141,115 @@ static void mirage_event(const pharos_event_t *ev)
      * meant a flood of 300 fake names off one radio counted as one "name" and
      * the lens could never fire. A beacon with no SSID element is passed as a
      * genuine empty name rather than skipped: hidden networks are real. */
+    const uint32_t before = pf_new_names(&s_engine);
     pf_observe_ies(&s_engine, f->a2, f->ssid_len ? f->ssid : NULL,
                    f->ssid_len, f->ie_count, ev->t_us);
+    pf_window_note(&s_window, f->channel, pf_new_names(&s_engine) != before,
+                   ev->t_us);
+    xSemaphoreGive(s_lock);
+}
+
+/* One judgement, shared by the turn (active) and the background. Caller
+ * holds s_lock. */
+static void mirage_evaluate(uint64_t now, bool active)
+{
+    if (!s_window.start_us) {
+        s_window.start_us = now;
+    }
+    if (pf_window_due(&s_window, now, s_verdict.score >= 45u)) {
+        pf_turn_begin(&s_engine);
+        pf_window_roll(&s_window, now);
+    }
+    const uint8_t ch = pf_window_channel(&s_window);
+    if (ch) {
+        s_heard_channel = ch;
+    }
+    const uint8_t judged = s_heard_channel ? s_heard_channel : pharos_radio_channel();
+    uint16_t yield = pharos_radio_air_yield_permil((uint32_t)(PF_WINDOW_US / 1000ull));
+    if (active) {
+        const uint16_t own = pharos_bus_yield_permil(&s_bus);
+        if (own < yield) {
+            yield = own;
+        }
+    }
+    pf_context_t ctx = {
+        .dwell_permil = pharos_radio_air_permil(judged,
+                                                (uint32_t)(PF_WINDOW_US / 1000ull)),
+        .bus_yield_permil = yield,
+        .window_ms = (uint32_t)(PF_WINDOW_US / 1000ull),
+    };
+    pf_verdict_t v;
+    pf_evaluate(&s_engine, &ctx, &v);
+    if (v.band != s_verdict.band) {
+        ESP_LOGI(TAG, "%s score=%u/%u ssids=%u new/min=%u.%u synth=%u%% ch%u %s",
+                 pf_band_name(v.band), v.score, v.ceiling, v.distinct_ssids,
+                 v.new_per_min_x10 / 10, v.new_per_min_x10 % 10,
+                 v.synthetic_permil / 10, (unsigned)judged,
+                 active ? "on its turn" : "overheard");
+    }
+    s_verdict = v;
+    /* "When did it last invent a name" only means something while the
+     * verdict is a finding: an ordinary street meets a new network now and
+     * then, and that is not an attack coming back. */
+    s_last_new_us = (v.score >= 45u) ? s_window.last_new_us : 0u;
+}
+
+/* Judged while NOT holding the radio: on the analytics task, a few times a
+ * second, from the beacons overheard under whichever lens does hold it. */
+static void mirage_judge(uint64_t now_us)
+{
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
+        return;
+    }
+    mirage_evaluate(now_us, false);
     xSemaphoreGive(s_lock);
 }
 
 static void mirage_tick(uint32_t dt_ms)
 {
-    (void)dt_ms;
     if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
         return;
     }
-    pf_context_t ctx = {
-        .dwell_permil = pharos_radio_dwell_permil(pharos_radio_channel()),
-        .bus_yield_permil = pharos_bus_yield_permil(&s_bus),
-        .window_ms = 12000,
-    };
-    pf_verdict_t v;
-    pf_evaluate(&s_engine, &ctx, &v);
-    if (v.band != s_verdict.band) {
-        ESP_LOGI(TAG, "%s score=%u/%u ssids=%u new/min=%u.%u synth=%u%%",
-                 pf_band_name(v.band), v.score, v.ceiling, v.distinct_ssids,
-                 v.new_per_min_x10 / 10, v.new_per_min_x10 % 10,
-                 v.synthetic_permil / 10);
-    }
-    s_verdict = v;
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    mirage_evaluate(now, true);
+    const bool finding = s_verdict.score >= 45u;
+    const bool live = pf_window_live(&s_window, now);
+    const uint8_t heard = s_heard_channel;
     xSemaphoreGive(s_lock);
+
+    /* LOCK ON, AND LET GO. Outside the verdict lock, on the UI task - the
+     * only task that may retune.
+     *
+     * A flood met on this lens's own sweeping turn reached SUSPICIOUS and
+     * stopped there: 58 is all a hopping receiver may claim, and nothing
+     * made it stand still (the drill, first run). So a finding whose names
+     * are still arriving camps the channel they came from, where the
+     * ceiling can be earned; and once no new name has come for a while it
+     * goes back to the sweep, because a camped Mirage is deaf to a flood
+     * on any other channel. */
+    if (s_camp_channel) {
+        s_camped_ms += dt_ms;
+        if (!live && s_camped_ms >= 5000u) {
+            pharos_radio_rx_stop();
+            s_camp_channel = 0;
+            s_camped_ms = 0;
+            if (!mirage_rx(0)) {
+                ESP_LOGE(TAG, "the receiver would not restart its sweep");
+            } else {
+                ESP_LOGI(TAG, "no new names for a while: back to the sweep");
+            }
+        }
+    } else if (finding && live && heard) {
+        pharos_radio_rx_stop();
+        if (mirage_rx(heard)) {
+            s_camp_channel = heard;
+            s_camped_ms = 0;
+            ESP_LOGI(TAG, "names still arriving: camping on channel %u to confirm",
+                     (unsigned)heard);
+        } else if (!mirage_rx(0)) {
+            ESP_LOGE(TAG, "the receiver would not restart");
+        }
+    }
 }
 
 bool pharos_lens_mirage_snapshot(pf_verdict_t *out)
@@ -172,7 +306,39 @@ static bool k_mirage_stage(uint8_t *stage, uint8_t *score, uint8_t *ceiling)
 
 static bool k_mirage_display(struct pharos_lens_display *o)
 {
-    pf_verdict_t v = s_verdict;
+    pf_verdict_t v;
+    uint8_t heard = 0;
+    uint64_t last_new = 0;
+    bool live = false;
+    if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
+        return false;
+    }
+    v = s_verdict;
+    heard = s_heard_channel;
+    last_new = s_last_new_us;
+    live = pf_window_live(&s_window, (uint64_t)esp_timer_get_time());
+    xSemaphoreGive(s_lock);
+    /* For the ring: where it was heard (the channel to camp on), when the
+     * last invented name arrived (so the card can say LIVE, then STOPPED),
+     * and - while names are still arriving - a request to keep the radio,
+     * because only time on that channel can confirm it. The request ends
+     * by itself three seconds after the last new name. */
+    if (v.score >= 45u) {
+        o->subject_channel = heard;
+        o->hostile_us = last_new;
+        o->hold = live && (v.families & PF_FAM_VOLUME);
+    }
+    /* WHAT THIS MEANS ON THE HOME RING, stated rather than read off the
+     * score. For the first half-minute after boot the engine is LEARNING:
+     * every network in the street is new to it, the score sits in the
+     * thirties, and the ring - which now hears this lens from the first
+     * second, not from its first turn - said "worth a look" at every
+     * start-up. Meeting the neighbours is not a finding. */
+    o->has_alert = true;
+    o->alert = (v.score >= 70u) ? 3u
+             : (v.score >= 45u) ? 2u
+             : (v.score >= 20u && !(v.notes & PF_NOTE_LEARNING)) ? 1u
+             : 0u;
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pf_band_name(v.band));
     snprintf(o->detail, sizeof(o->detail), "%u names  ceil %u",
@@ -286,6 +452,10 @@ static const pharos_lens_t k_mirage = {
     .on_stop = mirage_stop,
     .on_tick = mirage_tick,
     .on_event = mirage_event,
+    /* Every beacon, whichever detector holds the radio. */
+    .wants = PHAROS_WANT_BEACON,
+    .on_arm = mirage_arm,
+    .on_judge = mirage_judge,
     .ingest = mirage_ingest,
     .stage_report = k_mirage_stage,
     .display = k_mirage_display,

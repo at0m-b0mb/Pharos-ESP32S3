@@ -100,6 +100,9 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
      * counted even when the table is full - we just cannot keep the detail. */
     e->distinct_created++;
     e->turn_created++;
+    if (bssid[0] & 0x02u) {
+        e->local_created++;
+    }
 
     pf_oui_t *o = oui_admit(e, bssid);
     if (o) {
@@ -151,6 +154,7 @@ void pf_turn_begin(pf_engine_t *e)
      * turn keeps the ratios, forgets the old evidence, and lets a prefix
      * nobody has used lately leave the table. */
     e->distinct_created /= 2u;
+    e->local_created /= 2u;
     e->ie_measured /= 2u;
     e->ie_poor /= 2u;
     unsigned keep = 0;
@@ -165,6 +169,72 @@ void pf_turn_begin(pf_engine_t *e)
         memset(&e->ouis[i], 0, sizeof(e->ouis[i]));
     }
     e->n_ouis = keep;
+}
+
+void pf_window_note(pf_window_t *w, uint8_t channel, bool was_new, uint64_t t_us)
+{
+    if (!w) return;
+    if (!w->start_us) {
+        w->start_us = t_us ? t_us : 1u;
+    }
+    if (channel < PF_WINDOW_CHANNELS && w->heard[channel] < 0xFFFFu) {
+        w->heard[channel]++;
+    }
+    if (was_new) {
+        w->last_new_us = t_us;
+    }
+}
+
+bool pf_window_live(const pf_window_t *w, uint64_t now_us)
+{
+    return w && w->last_new_us && now_us >= w->last_new_us &&
+           now_us - w->last_new_us <= PF_WINDOW_LIVE_US;
+}
+
+bool pf_window_due(const pf_window_t *w, uint64_t now_us, bool finding)
+{
+    if (!w || !w->start_us || now_us < w->start_us) {
+        return false;
+    }
+    const uint64_t age = now_us - w->start_us;
+    if (age < PF_WINDOW_US) {
+        return false;
+    }
+    if (age >= PF_WINDOW_MAX_US) {
+        return true;
+    }
+    /* Held open only for a flood that is a finding AND still arriving. */
+    return !(finding && pf_window_live(w, now_us));
+}
+
+void pf_window_roll(pf_window_t *w, uint64_t now_us)
+{
+    if (!w) return;
+    const uint64_t keep = w->last_new_us; /* "when did it stop" outlives a window */
+    memset(w, 0, sizeof(*w));
+    w->start_us = now_us ? now_us : 1u;
+    w->last_new_us = keep;
+}
+
+uint8_t pf_window_channel(const pf_window_t *w)
+{
+    uint8_t best = 0;
+    uint16_t most = 0;
+    for (uint8_t c = 1; w && c < PF_WINDOW_CHANNELS; c++) {
+        if (w->heard[c] > most) {
+            most = w->heard[c];
+            best = c;
+        }
+    }
+    return best;
+}
+
+uint32_t pf_new_names(const pf_engine_t *e)
+{
+    /* distinct_created is halved at each turn, but between two calls that
+     * do not straddle pf_turn_begin it rises by exactly one per never-met
+     * name, which is all the caller needs. */
+    return e ? e->distinct_created : 0u;
 }
 
 uint8_t pf_ceiling(const pf_context_t *ctx)
@@ -361,6 +431,14 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
         if (e->ouis[i].names > widest) widest = (uint8_t)clamp_u32(e->ouis[i].names, 0, 255);
     }
     out->widest_oui_names = widest;
+    /* The engine's own count wins when it is larger: the prefix table can
+     * only speak for the prefixes it had room for (see local_created). */
+    if (e->local_created > local_names) {
+        local_names = e->local_created;
+    }
+    if (local_names > e->distinct_created) {
+        local_names = e->distinct_created;
+    }
     out->synthetic_permil = e->distinct_created
                                 ? (uint16_t)((local_names * 1000u) / e->distinct_created)
                                 : 0;

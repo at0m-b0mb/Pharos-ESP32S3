@@ -10,8 +10,25 @@
 static void subject_capture(int wi, const struct pharos_lens_display *d,
                             ptw_state_t st)
 {
-    if (wi < 0 || wi >= (int)PTW_MAX_WATCHES || !d->has_subject ||
-        st < PTW_ELEVATED) {
+    if (wi < 0 || wi >= (int)PTW_MAX_WATCHES || st < PTW_ELEVATED) {
+        return;
+    }
+    /* Who and at whom, whenever the lens says: a flood of invented networks
+     * has an actor and an aim but no one victim to name, and its finding's
+     * page was left without either. */
+    if (d->actor[0] || d->target[0]) {
+        if (!s_watch_who) {
+            s_watch_who = heap_caps_calloc(PTW_MAX_WATCHES, sizeof(*s_watch_who),
+                                           MALLOC_CAP_SPIRAM);
+        }
+        if (s_watch_who) {
+            snprintf(s_watch_who[wi].actor, sizeof s_watch_who[wi].actor, "%s",
+                     d->actor);
+            snprintf(s_watch_who[wi].target, sizeof s_watch_who[wi].target, "%s",
+                     d->target);
+        }
+    }
+    if (!d->has_subject) {
         return;
     }
     if (!s_watch_subject[wi].known ||
@@ -23,16 +40,6 @@ static void subject_capture(int wi, const struct pharos_lens_display *d,
              d->subject);
     memcpy(s_watch_subject[wi].addr, d->subject_addr, 6);
     s_watch_subject[wi].channel = d->subject_channel;
-    if (!s_watch_who) {
-        s_watch_who = heap_caps_calloc(PTW_MAX_WATCHES, sizeof(*s_watch_who),
-                                       MALLOC_CAP_SPIRAM);
-    }
-    if (s_watch_who) {
-        snprintf(s_watch_who[wi].actor, sizeof s_watch_who[wi].actor, "%s",
-                 d->actor);
-        snprintf(s_watch_who[wi].target, sizeof s_watch_who[wi].target, "%s",
-                 d->target);
-    }
 }
 
 /* The tower watch behind a book entry, or -1. */
@@ -194,7 +201,10 @@ static void tower_arm_all(void)
         { "rf.rival",     1, true  }, /* Flippers and pentest hardware     */
         { "net.roster",   1, true  }, /* every device here - and the cameras
                                        * the catalogue names out of it     */
-        { "wifi.karma",   1, false }, /* a radio answering to any name     */
+        /* On, now that it listens under every other watch: the hearing
+         * costs no radio time. Its own turn (a slow sweep that learns
+         * which names each radio announces) comes every third lap. */
+        { "wifi.karma",   3, true  }, /* a radio answering to any name     */
         { "wifi.harvest", 1, false }, /* handshake and PMKID collection    */
         { "wifi.ward",    1, false }, /* one network, guarded specifically */
 

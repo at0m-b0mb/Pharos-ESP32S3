@@ -21,6 +21,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "pharos_air.h"
 #include "pharos_bus.h"
 #include "pharos_dot11.h"
 #include "pharos_karma.h"
@@ -39,24 +40,79 @@ EXT_RAM_BSS_ATTR static pk_engine_t s_engine;
 static pk_verdict_t s_verdict;
 static SemaphoreHandle_t s_lock;
 
-static bool karma_mount(void)
+/* ---- LISTENING ALL THE TIME --------------------------------------------
+ *
+ * Karma was reset every time it was given the radio and judged only what it
+ * heard inside that one five-second turn - and a phone has to probe, and
+ * the trap has to answer, inside those same five seconds. It now asks to
+ * overhear every probe, answer and beacon (`wants`), is armed once, and is
+ * judged four times a second in the background.
+ *
+ *   - The engine is primed once and is NOT wiped by a mount; it is reset
+ *     when a listening window closes (pk_window_*, host-tested in the
+ *     engine), which is how it forgets radios that have gone.
+ *   - The ceiling is earned from the receiver's real share of the channel
+ *     the suspect answered on, read from the air ledger. Overheard while
+ *     hopping it is a finding that asks for the radio; the alarm needs
+ *     something to have camped there.
+ *   - Handed the radio with a channel hint it camps on it; meeting the
+ *     trap on its own sweeping turn it locks on by itself.
+ *   - on_event takes the lock for real (one tick): it now runs while the
+ *     UI may be reading the verdict under another lens.
+ *
+ * on_event and on_judge both run on the one analytics task, so the engine
+ * keeps a single writer. */
+static pk_window_t s_window;
+static uint64_t s_last_answer_us; /* the suspect's newest answer, while a finding */
+
+static bool karma_arm(void)
 {
-    pk_reset(&s_engine);
-    memset(&s_verdict, 0, sizeof(s_verdict));
+    static bool s_primed;
     if (!s_lock) {
         s_lock = xSemaphoreCreateMutex();
     }
-    return s_lock && pharos_bus_init(&s_bus, s_slots, KARMA_RING);
+    if (!s_primed && s_lock) {
+        pk_reset(&s_engine);
+        memset(&s_verdict, 0, sizeof(s_verdict));
+        memset(&s_window, 0, sizeof(s_window));
+        s_primed = true;
+    }
+    return s_lock != NULL;
+}
+
+static bool karma_mount(void)
+{
+    return karma_arm() && pharos_bus_init(&s_bus, s_slots, KARMA_RING);
+}
+
+/* 0 = the slow survey sweep; otherwise the channel this turn is camped on.
+ * Touched only on the UI task (start and tick), like the radio itself. */
+static uint8_t s_camp_channel;
+static uint32_t s_camped_ms;
+
+static bool karma_rx(uint8_t camp)
+{
+    pharos_scan_plan_t plan = camp ? pharos_scan_plan_camp(camp)
+                                   : pharos_scan_plan_survey();
+    if (!camp) {
+        /* Longer dwell than the survey default: "this radio never announced
+         * that name" is only worth saying if we listened long enough to have
+         * heard it. */
+        plan.dwell_ms = 600;
+    }
+    plan.want_mgmt = true;
+    return pharos_radio_rx_start(&plan, &s_bus);
 }
 
 static bool karma_start(void)
 {
-    pharos_scan_plan_t plan = pharos_scan_plan_survey();
-    /* Longer dwell than the survey default: "this radio never announced that
-     * name" is only worth saying if we listened long enough to have heard it. */
-    plan.dwell_ms = 600;
-    plan.want_mgmt = true;
-    return pharos_radio_rx_start(&plan, &s_bus);
+    s_camp_channel = pharos_lens_take_channel_hint();
+    s_camped_ms = 0;
+    if (s_camp_channel) {
+        ESP_LOGI(TAG, "handed the radio with a hint: camping on channel %u",
+                 (unsigned)s_camp_channel);
+    }
+    return karma_rx(s_camp_channel);
 }
 
 static void karma_stop(void) { pharos_radio_rx_stop(); }
@@ -70,13 +126,12 @@ static void karma_event(const pharos_event_t *ev)
     if (!ev || ev->type != PHAROS_EV_DOT11) {
         return;
     }
-
     pharos_pulse_note(&s_pulse, ev->t_us);
     const pharos_ev_dot11_t *f = &ev->u.dot11;
     if (f->type != PHAROS_FT_MGMT) {
         return;
     }
-    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
         return;
     }
     /* Karma is ENTIRELY a question about names: does this radio answer to a
@@ -90,6 +145,11 @@ static void karma_event(const pharos_event_t *ev)
         break;
     case PHAROS_ST_PROBE_RESP:
         pk_observe_response(&s_engine, f->a2, ssid, f->ssid_len, f->rssi, f->channel, ev->t_us);
+        /* Only the suspect of a finding keeps a case open: honest access
+         * points answer probes all day. */
+        if (pk_worth_camping(&s_verdict) && memcmp(f->a2, s_verdict.suspect, 6) == 0) {
+            pk_window_answer(&s_window, f->channel, ev->t_us);
+        }
         break;
     case PHAROS_ST_BEACON:
         pk_observe_beacon(&s_engine, f->a2, ssid, f->ssid_len, f->rssi, f->channel, ev->t_us);
@@ -100,25 +160,114 @@ static void karma_event(const pharos_event_t *ev)
     xSemaphoreGive(s_lock);
 }
 
-static void karma_tick(uint32_t dt_ms)
+/* Where the suspect was last heard: the channel the receiver was tuned to
+ * for its newest frame, which is where to camp. Caller holds s_lock. */
+static uint8_t karma_suspect_channel(const pk_verdict_t *v)
 {
-    (void)dt_ms;
-    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
-        return;
+    for (unsigned i = 0; i < s_engine.n_responders; i++) {
+        const pk_responder_t *r = &s_engine.responders[i];
+        if (r->in_use && memcmp(r->bssid, v->suspect, 6) == 0) {
+            return r->channel;
+        }
+    }
+    return 0;
+}
+
+/* One judgement, shared by the turn (active) and the background. Caller
+ * holds s_lock. */
+static void karma_evaluate(uint64_t now, bool active)
+{
+    if (!s_window.start_us) {
+        s_window.start_us = now;
+    }
+    if (pk_window_due(&s_window, now, pk_worth_camping(&s_verdict))) {
+        /* Forget: the engine keeps no clocks, so this is how a radio that
+         * has gone leaves the table. */
+        pk_reset(&s_engine);
+        pk_window_roll(&s_window, now);
+    }
+    const uint8_t judged = s_window.answer_channel ? s_window.answer_channel
+                                                   : pharos_radio_channel();
+    uint16_t yield = pharos_radio_air_yield_permil(12000u);
+    if (active) {
+        const uint16_t own = pharos_bus_yield_permil(&s_bus);
+        if (own < yield) {
+            yield = own;
+        }
     }
     pk_context_t ctx = {
-        .dwell_permil = pharos_radio_dwell_permil(pharos_radio_channel()),
-        .bus_yield_permil = pharos_bus_yield_permil(&s_bus),
+        .dwell_permil = pharos_radio_air_permil(judged, 12000u),
+        .bus_yield_permil = yield,
     };
     pk_verdict_t v;
     pk_evaluate(&s_engine, &ctx, &v);
     if (v.band != s_verdict.band) {
-        ESP_LOGI(TAG, "%s score=%u/%u answered=%u unannounced=%u",
+        ESP_LOGI(TAG, "%s score=%u/%u answered=%u unannounced=%u ch%u %s",
                  pk_band_name(v.band), v.score, v.ceiling, v.answered_ssids,
-                 v.unannounced);
+                 v.unannounced, (unsigned)judged,
+                 active ? "on its turn" : "overheard");
+    }
+    /* A finding seen for the first time has, by definition, just answered:
+     * start its case clock from now rather than waiting for the next one. */
+    if (pk_worth_camping(&v) && !pk_worth_camping(&s_verdict) &&
+        !pk_window_live(&s_window, now)) {
+        pk_window_answer(&s_window, karma_suspect_channel(&v), now);
     }
     s_verdict = v;
+    s_last_answer_us = (v.score >= 45u) ? s_window.last_answer_us : 0u;
+}
+
+/* Judged while NOT holding the radio: on the analytics task, a few times a
+ * second, from what was overheard under whichever lens does hold it. */
+static void karma_judge(uint64_t now_us)
+{
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
+        return;
+    }
+    karma_evaluate(now_us, false);
     xSemaphoreGive(s_lock);
+}
+
+static void karma_tick(uint32_t dt_ms)
+{
+    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
+        return;
+    }
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    karma_evaluate(now, true);
+    const bool finding = pk_worth_camping(&s_verdict);
+    const bool live = pk_window_live(&s_window, now);
+    const uint8_t heard = s_window.answer_channel;
+    xSemaphoreGive(s_lock);
+
+    /* LOCK ON, AND LET GO - on the UI task, the only one that may retune.
+     * A finding whose suspect is still answering camps the channel it
+     * answered on, where the ceiling can be earned; once it has been quiet
+     * a while the sweep resumes, because a camped Karma hears no trap on
+     * any other channel. */
+    if (s_camp_channel) {
+        s_camped_ms += dt_ms;
+        if (!live && s_camped_ms >= 5000u) {
+            pharos_radio_rx_stop();
+            s_camp_channel = 0;
+            s_camped_ms = 0;
+            if (!karma_rx(0)) {
+                ESP_LOGE(TAG, "the receiver would not restart its sweep");
+            } else {
+                ESP_LOGI(TAG, "the suspect has gone quiet: back to the sweep");
+            }
+        }
+    } else if (finding && live && heard) {
+        pharos_radio_rx_stop();
+        if (karma_rx(heard)) {
+            s_camp_channel = heard;
+            s_camped_ms = 0;
+            ESP_LOGI(TAG, "still answering: camping on channel %u to confirm",
+                     (unsigned)heard);
+        } else if (!karma_rx(0)) {
+            ESP_LOGE(TAG, "the receiver would not restart");
+        }
+    }
 }
 
 bool pharos_lens_karma_snapshot(pk_verdict_t *out)
@@ -177,7 +326,47 @@ static bool k_karma_stage(uint8_t *stage, uint8_t *score, uint8_t *ceiling)
 
 static bool k_karma_display(struct pharos_lens_display *o)
 {
-    pk_verdict_t v = s_verdict;
+    pk_verdict_t v;
+    uint8_t heard = 0;
+    uint64_t last_answer = 0;
+    bool live = false;
+    if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
+        return false;
+    }
+    v = s_verdict;
+    heard = s_window.answer_channel;
+    last_answer = s_last_answer_us;
+    live = pk_window_live(&s_window, (uint64_t)esp_timer_get_time());
+    xSemaphoreGive(s_lock);
+    /* For the ring: where the suspect answered (the channel to camp on),
+     * when it last did (so the card can say LIVE, then STOPPED), and - while
+     * it is still answering - a request to keep the radio. The request ends
+     * by itself ten seconds after its last answer. */
+    if (v.score >= 45u) {
+        o->hostile_us = last_answer;
+    }
+    /* WHAT THIS MEANS ON THE HOME RING, stated rather than read off the
+     * score. Listening all the time, a ten-minute soak in an ordinary room
+     * showed the score touch 28 six times for a few seconds each: a mesh
+     * node answering a probe before its own beacon had been heard, which
+     * looks for that moment like "answers for a name another radio
+     * announces". The engine already refuses to call that a finding
+     * (UNHEARD caps it at 44); it must not be "worth a look" on the ring
+     * either, or the ring cries wolf every few minutes. Below the finding
+     * line, only a radio whose own beacons HAVE been heard is worth a look. */
+    o->has_alert = true;
+    o->alert = (v.score >= 70u) ? 3u
+             : (v.score >= 45u) ? 2u
+             : (v.score >= 20u && !(v.notes & (PK_NOTE_UNHEARD | PK_NOTE_MULTI_SSID))) ? 1u
+             : 0u;
+    /* The radio is asked for on the weaker sign too (pk_worth_camping):
+     * standing still is how the claim is earned, and it costs nothing to
+     * be wrong about - the ring rations grabs and this lets go after five
+     * quiet seconds. */
+    if (pk_worth_camping(&v)) {
+        o->subject_channel = heard;
+        o->hold = live;
+    }
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pk_band_name(v.band));
     snprintf(o->detail, sizeof(o->detail), "%u answered  ceil %u",
@@ -258,6 +447,10 @@ static const pharos_lens_t k_karma = {
     .on_stop = karma_stop,
     .on_tick = karma_tick,
     .on_event = karma_event,
+    /* Every probe, answer and beacon, whichever detector holds the radio. */
+    .wants = PHAROS_WANT_BEACON | PHAROS_WANT_PROBE,
+    .on_arm = karma_arm,
+    .on_judge = karma_judge,
     .ingest = karma_ingest,
     .stage_report = k_karma_stage,
     .display = k_karma_display,

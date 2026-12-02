@@ -577,6 +577,8 @@ int main(void)
     test_range_proven();
     test_range_calm_and_roaming();
     test_range_probe_leak();
+    test_range_beacon_flood();
+    test_range_karma();
     test_range_vocabulary();
     test_sha256();
     test_chain();

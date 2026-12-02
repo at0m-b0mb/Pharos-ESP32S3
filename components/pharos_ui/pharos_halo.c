@@ -1251,6 +1251,41 @@ void ph_cat_count(int cat, unsigned n, char *buf, unsigned cap)
     snprintf(buf, cap, "%u %s%s", n, w, (n == 1u) ? "" : "s");
 }
 
+const char *ph_attack_advice(ph_prop_t kind)
+{
+    switch (kind) {
+    case PH_PROP_DEAUTH:
+        return "Someone is forcing devices off this Wi-Fi. Use mobile data, "
+               "and type no passwords into pop-ups.";
+    case PH_PROP_TWIN:
+        return "A copy of a network you know is here. Do not join it: use "
+               "mobile data until you leave.";
+    case PH_PROP_FLOOD:
+        return "Someone is filling the Wi-Fi list with fakes. Join none of "
+               "them. Your own network still works.";
+    case PH_PROP_KARMA:
+        return "A radio is posing as networks your phone remembers. Turn "
+               "Wi-Fi off until you leave.";
+    case PH_PROP_JAM:
+        return "The Wi-Fi band is being drowned out. Move away, or use a "
+               "cable or mobile data.";
+    case PH_PROP_HARVEST:
+        return "Someone is collecting sign-ins to crack this Wi-Fi. Give it "
+               "a long new password.";
+    case PH_PROP_CHANGED:
+        return "The Wi-Fi here is not as it was last time. Check what "
+               "changed before you trust it.";
+    case PH_PROP_WHISPER:
+        return "A tone you cannot hear is playing, the kind used to track "
+               "phones. Close apps using the mic.";
+    case PH_PROP_TOOLBOX:
+        return "Hacking hardware is active nearby. Take care what you join "
+               "or pair with.";
+    default:
+        return NULL;
+    }
+}
+
 /* The table every check page is built from. Order is the order the ring
  * arms them in; it is looked up by id, never by index. */
 static const ph_check_t k_checks[] = {

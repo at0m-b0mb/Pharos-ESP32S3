@@ -360,7 +360,7 @@ static void footprint_select(void)
         pharos_lens_footprint_live();
     } else {
         if (s_played) {
-            s_scenario = (pr_scenario_t)((s_scenario + 1u) % PR_SCENARIO_COUNT);
+            s_scenario = (pr_scenario_t)((s_scenario + 1u) % PR_SCENARIO_LESSONS);
         }
         s_played = true;
         pharos_lens_footprint_select(s_scenario);
@@ -369,7 +369,7 @@ static void footprint_select(void)
 
 void pharos_lens_footprint_select(pr_scenario_t scenario)
 {
-    if (scenario < PR_SCENARIO_COUNT && s_lock &&
+    if (scenario < PR_SCENARIO_LESSONS && s_lock &&
         xSemaphoreTake(s_lock, pdMS_TO_TICKS(20)) == pdTRUE) {
         assess(scenario);
         xSemaphoreGive(s_lock);
