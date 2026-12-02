@@ -114,6 +114,20 @@ bool pt_worst(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
               pt_dwell_fn dwell, void *arg, pt_verdict_t *out,
               unsigned *first, unsigned *genuine, unsigned *suspect_at);
 
+/* ...judging only the radios that are HERE: heard within fresh_us of now.
+ *
+ * The table keeps a row for two minutes so the list of networks is stable,
+ * but a twin is a claim about the present. Judged over the whole table, a
+ * copy that had been switched off went on being accused until its row aged
+ * out - two minutes of "one radio does not belong" about a radio that was
+ * no longer there (seen in the first soak, after a drill). `last_us` runs
+ * parallel to `aps`; with it NULL every row counts, which is pt_worst. */
+#define PT_FRESH_US 20000000ull
+bool pt_worst_heard(const pc_ap_t *aps, const uint64_t *last_us, unsigned n,
+                    uint64_t now_us, uint64_t fresh_us, const pt_profile_t *profile,
+                    pt_dwell_fn dwell, void *arg, pt_verdict_t *out,
+                    unsigned *first, unsigned *genuine, unsigned *suspect_at);
+
 const char *pt_band_name(pt_band_t band);
 const char *pt_band_advice(pt_band_t band);
 

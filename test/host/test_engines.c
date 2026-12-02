@@ -528,6 +528,29 @@ static void test_twin_the_worst_group_in_a_table(void)
           "camped on the genuine AP's channel instead: not called (%s %u/%u)",
           pt_band_name(v.band), v.score, v.ceiling);
 
+    /* A TWIN IS A CLAIM ABOUT NOW. The copy is switched off; its row stays
+     * in the table for two minutes, and it must not be accused for them. */
+    {
+        aps[sus].channel = 6;
+        const uint64_t end = t + d1; /* when the last drill beacon was stamped */
+        share = 1000;
+        CHECK(pt_worst_heard(aps, last, n, end + 1000000ull, PT_FRESH_US, NULL, dwell_all,
+                             &share, &v, &first, &gen, &sus) &&
+              v.band == PT_BAND_TWIN_LIKELY, "a second after its last beacon: still called");
+        last[gen] = end + PT_FRESH_US + 5000000ull; /* the genuine AP keeps beaconing */
+        pt_worst_heard(aps, last, n, end + PT_FRESH_US + 5000000ull, PT_FRESH_US, NULL,
+                       dwell_all, &share, &v, &first, &gen, &sus);
+        CHECK(v.band <= PT_BAND_MIXED,
+              "25 s after the copy fell silent it is no longer accused (%s %u)",
+              pt_band_name(v.band), v.score);
+        CHECK(pc_table_find(aps, n, r.twin_bssid) < n, "though its row is still in the table");
+        /* Heard again: accused again, at once. */
+        last[pc_table_find(aps, n, r.twin_bssid)] = end + PT_FRESH_US + 6000000ull;
+        pt_worst_heard(aps, last, n, end + PT_FRESH_US + 6000000ull, PT_FRESH_US, NULL,
+                       dwell_all, &share, &v, &first, &gen, &sus);
+        CHECK(v.band == PT_BAND_TWIN_LIKELY, "and when it comes back, so does the call");
+    }
+
     /* No dwell function: judged as camped, like the trainer does. */
     aps[sus].channel = 6;
     pt_worst(aps, n, NULL, NULL, NULL, &v, NULL, NULL, NULL);

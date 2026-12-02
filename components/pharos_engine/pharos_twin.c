@@ -448,21 +448,37 @@ static bool same_name(const pc_ap_t *a, const pc_ap_t *b)
     return a->ssid_len == b->ssid_len && memcmp(a->ssid, b->ssid, a->ssid_len) == 0;
 }
 
+static bool is_here(const uint64_t *last_us, unsigned i, uint64_t now_us,
+                    uint64_t fresh_us)
+{
+    return !last_us || now_us <= last_us[i] || now_us - last_us[i] <= fresh_us;
+}
+
 bool pt_worst(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
               pt_dwell_fn dwell, void *arg, pt_verdict_t *out,
               unsigned *first, unsigned *genuine, unsigned *suspect_at)
+{
+    return pt_worst_heard(aps, NULL, n, 0, 0, profile, dwell, arg, out, first,
+                          genuine, suspect_at);
+}
+
+bool pt_worst_heard(const pc_ap_t *aps, const uint64_t *last_us, unsigned n,
+                    uint64_t now_us, uint64_t fresh_us, const pt_profile_t *profile,
+                    pt_dwell_fn dwell, void *arg, pt_verdict_t *out,
+                    unsigned *first, unsigned *genuine, unsigned *suspect_at)
 {
     pt_verdict_t worst;
     memset(&worst, 0, sizeof(worst));
     unsigned w_first = 0, w_gen = 0, w_sus = 0;
     bool any = false;
     for (unsigned i = 0; aps && i < n; i++) {
-        if (aps[i].ssid_len == 0) {
+        if (aps[i].ssid_len == 0 || !is_here(last_us, i, now_us, fresh_us)) {
             continue; /* hidden networks cannot be grouped by name */
         }
         bool seen = false;
         for (unsigned k = 0; k < i && !seen; k++) {
-            seen = aps[k].ssid_len && same_name(&aps[k], &aps[i]);
+            seen = aps[k].ssid_len && is_here(last_us, k, now_us, fresh_us) &&
+                   same_name(&aps[k], &aps[i]);
         }
         if (seen) {
             continue;
@@ -471,7 +487,8 @@ bool pt_worst(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
         unsigned at[PT_MAX_GROUP];
         unsigned g = 0;
         for (unsigned j = i; j < n && g < PT_MAX_GROUP; j++) {
-            if (aps[j].ssid_len && same_name(&aps[j], &aps[i])) {
+            if (aps[j].ssid_len && is_here(last_us, j, now_us, fresh_us) &&
+                same_name(&aps[j], &aps[i])) {
                 at[g] = j;
                 group[g++] = aps[j];
             }

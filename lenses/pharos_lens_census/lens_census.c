@@ -275,8 +275,12 @@ static void twin_evaluate(uint64_t now, bool active)
     census_refresh(now);
     pt_verdict_t worst;
     unsigned first = 0, genuine = 0, suspect = 0;
-    const bool any = pt_worst(s_aps, s_n_aps, &s_profile, twin_dwell, NULL, &worst,
-                              &first, &genuine, &suspect);
+    /* Only radios heard in the last PT_FRESH_US: a twin is a claim about
+     * now, and a copy that has been switched off is not accused for the
+     * two minutes its row takes to leave the table. */
+    const bool any = pt_worst_heard(s_aps, s_last_us, s_n_aps, now, PT_FRESH_US,
+                                    &s_profile, twin_dwell, NULL, &worst,
+                                    &first, &genuine, &suspect);
     if (any) {
         memcpy(s_twin_ssid, s_aps[first].ssid, s_aps[first].ssid_len);
         s_twin_ssid[s_aps[first].ssid_len] = '\0';
