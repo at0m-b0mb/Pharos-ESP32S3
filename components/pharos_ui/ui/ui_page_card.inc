@@ -338,7 +338,11 @@ static unsigned check_facts(const pharos_lens_t *l,
     }
     if (!have) {
         n = fact_add(n, "RIGHT NOW", UI_DIM_RGB, "listening - no verdict yet");
-    } else if (d->has_score) {
+    } else if (d->has_score && !d->has_alert) {
+        /* Only a score that IS a threat scale is a certainty. A lens that
+         * states its own severity (has_alert) is using the number for
+         * something else - how busy a channel is, how weak a network - and
+         * "how sure" over that would be a claim nobody made. */
         n = fact_add(n, "HOW SURE", hot, "%s - %u of a possible %u",
                      d->band[0] ? d->band : ph_verdict_word(lv),
                      (unsigned)d->score, (unsigned)d->ceiling);
