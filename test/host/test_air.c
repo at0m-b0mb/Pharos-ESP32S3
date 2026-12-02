@@ -1,0 +1,298 @@
+/* The air ledger: how much of the air was really heard, and for how long a
+ * piece of evidence has existed. The properties that matter are honesty ones:
+ * the share is never flattered, history survives a wrap, and a ceiling earned
+ * through the real Watch engine climbs only with real time on the channel. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "pharos_air.h"
+#include "pharos_watch.h"
+#include "test_support.h"
+
+#define MS 1000ull
+#define SEC 1000000ull
+
+/* An even hop: `n_ch` channels, `dwell_ms` each, from t0 for `total_ms`.
+ * Returns the time it stopped at. */
+static uint64_t hop(pharos_air_t *a, uint64_t t0, uint32_t total_ms, unsigned n_ch,
+                    uint32_t dwell_ms, uint8_t classes)
+{
+    uint64_t t = t0;
+    unsigned c = 0;
+    while (t < t0 + (uint64_t)total_ms * MS) {
+        pair_visit(a, (uint8_t)(1u + c % n_ch), t, t + (uint64_t)dwell_ms * MS, classes);
+        t += (uint64_t)dwell_ms * MS;
+        c++;
+    }
+    return t;
+}
+
+static void test_air_share(void)
+{
+    banner("air: the share of time on a channel, never flattered");
+    static pharos_air_t a;
+    pair_reset(&a);
+    const uint64_t t0 = 100ull * SEC;
+    uint64_t t = hop(&a, t0, 30000, 13, 200, PAIR_CLS_MGMT);
+    for (uint8_t ch = 1; ch <= 13; ch++) {
+        const uint16_t p = pair_permil(&a, ch, t - 15ull * SEC, t);
+        /* A floor on the true 77: never above it by more than rounding. */
+        CHECK(p >= 55u && p <= 80u, "even hop: ch%u reads %u per mille", ch, p);
+    }
+    CHECK_EQ(pair_permil(&a, 14, t - 15ull * SEC, t), 0);
+    CHECK_EQ(pair_permil(&a, 0, t - 15ull * SEC, t), 0);
+    CHECK_EQ(pair_permil(&a, 15, t - 15ull * SEC, t), 0);
+
+    /* Hop, then camp: the camped channel's share over the camp is high, and
+     * over a window that reaches back into the hop it is honestly diluted. */
+    pair_visit(&a, 6, t, t + 3ull * SEC, PAIR_CLS_MGMT);
+    const uint64_t t2 = t + 3ull * SEC;
+    const uint16_t camp4 = pair_permil(&a, 6, t2 - 4ull * SEC, t2);
+    const uint16_t camp15 = pair_permil(&a, 6, t2 - 15ull * SEC, t2);
+    CHECK(camp4 >= 500u, "3 s camped in a 4 s window reads %u", camp4);
+    CHECK(camp15 < camp4 && camp15 >= 200u && camp15 <= 330u,
+          "the same camp over 15 s is diluted to %u", camp15);
+    CHECK(pair_permil(&a, 1, t2 - 4ull * SEC, t2) < 80u, "the others fall");
+
+    /* THE OLD HOLE: 300 ms camped after a long hop used to read 1000, because
+     * the counters had just been zeroed. */
+    pair_reset(&a);
+    t = hop(&a, t0, 20000, 13, 200, PAIR_CLS_MGMT);
+    pair_visit(&a, 6, t, t + 300ull * MS, PAIR_CLS_MGMT);
+    const uint16_t fresh = pair_permil(&a, 6, t + 300ull * MS - 15ull * SEC, t + 300ull * MS);
+    CHECK(fresh < 150u, "300 ms camped after hopping is %u per mille, not 1000", fresh);
+
+    /* One visit across three rows sums to its own length. */
+    pair_reset(&a);
+    const uint64_t v0 = 200ull * SEC + 1500ull * MS;
+    pair_visit(&a, 3, v0, v0 + 5ull * SEC, PAIR_CLS_MGMT);
+    uint32_t sum = 0;
+    for (unsigned r = 0; r < PAIR_SLOTS; r++) {
+        sum += a.on_ms[r][3];
+    }
+    CHECK(sum >= 4999u && sum <= 5001u, "a 5 s visit across rows sums to %u ms", sum);
+
+    /* History older than the ring counts for nothing. */
+    pair_reset(&a);
+    pair_visit(&a, 9, 10ull * SEC, 12ull * SEC, PAIR_CLS_MGMT);
+    CHECK(pair_permil(&a, 9, 0, 13ull * SEC) > 0u, "fresh history counts");
+    CHECK_EQ(pair_permil(&a, 9, 0, 13ull * SEC + 40ull * SEC), 0);
+    hop(&a, 60ull * SEC, 40000, 13, 200, PAIR_CLS_MGMT); /* wrap the ring */
+    CHECK(pair_permil(&a, 9, 85ull * SEC, 100ull * SEC) < 100u, "an overwritten row is gone");
+
+    /* NEVER FLATTERED: against an exact reckoning, for random windows. */
+    pair_reset(&a);
+    enum { N = 400 };
+    static struct { uint8_t ch; uint64_t s, e; } vis[N];
+    uint64_t tt = 1000ull * SEC;
+    srand(7);
+    for (int i = 0; i < N; i++) {
+        const uint32_t d = 40u + (uint32_t)(rand() % 900);
+        vis[i].ch = (uint8_t)(1 + rand() % 13);
+        vis[i].s = tt;
+        vis[i].e = tt + (uint64_t)d * MS;
+        pair_visit(&a, vis[i].ch, vis[i].s, vis[i].e, PAIR_CLS_MGMT);
+        tt = vis[i].e;
+    }
+    unsigned flattered = 0;
+    for (int k = 0; k < 1000; k++) {
+        const uint64_t span = (uint64_t)(2000 + rand() % 26000) * MS;
+        const uint64_t now = tt;
+        const uint64_t since = now - span;
+        const uint8_t ch = (uint8_t)(1 + rand() % 13);
+        uint64_t on = 0;
+        for (int i = 0; i < N; i++) {
+            if (vis[i].ch != ch || vis[i].e <= since) {
+                continue;
+            }
+            on += vis[i].e - (vis[i].s > since ? vis[i].s : since);
+        }
+        const uint64_t exact = (on * 1000ull) / span;
+        /* Two per mille of slack for the millisecond rounding of each visit. */
+        if ((uint64_t)pair_permil(&a, ch, since, now) > exact + 2u) {
+            flattered++;
+        }
+    }
+    CHECK_EQ(flattered, 0);
+}
+
+static void test_air_yield_and_classes(void)
+{
+    banner("air: ring yield, and which frame classes were delivered");
+    static pharos_air_t a;
+    pair_reset(&a);
+    const uint64_t t = 50ull * SEC;
+    CHECK_EQ(pair_yield_permil(&a, t - 4ull * SEC, t), 1000);
+    pair_ring(&a, t, 900, 100);
+    CHECK_EQ(pair_yield_permil(&a, t - 4ull * SEC, t), 900);
+    pair_ring(&a, t, 0, 0);
+    CHECK_EQ(pair_yield_permil(&a, t - 4ull * SEC, t), 900);
+    CHECK_EQ(pair_yield_permil(NULL, 0, t), 1000);
+
+    pair_reset(&a);
+    hop(&a, t, 6000, 13, 200, PAIR_CLS_MGMT);
+    const uint64_t e = t + 6ull * SEC;
+    CHECK(pair_heard_class(&a, PAIR_CLS_MGMT, t, e), "management was delivered throughout");
+    CHECK(!pair_heard_class(&a, PAIR_CLS_DATA, t, e), "data never was");
+    pair_visit(&a, 6, e, e + 1ull * SEC, PAIR_CLS_MGMT | PAIR_CLS_DATA);
+    CHECK(!pair_heard_class(&a, PAIR_CLS_DATA, t, e + 1ull * SEC),
+          "one visit with data does not make the whole span a data span");
+    pair_reset(&a);
+    pair_visit(&a, 6, e, e + 5ull * SEC, PAIR_CLS_MGMT | PAIR_CLS_DATA);
+    CHECK(pair_heard_class(&a, PAIR_CLS_DATA, e, e + 5ull * SEC), "every visit had data");
+    CHECK(!pair_heard_class(&a, PAIR_CLS_DATA, e + 20ull * SEC, e + 26ull * SEC),
+          "no visits at all is not 'heard'");
+}
+
+static void test_air_span_and_hear(void)
+{
+    banner("air: the life of the evidence, and the beacon metronome");
+    pair_span_t s;
+    memset(&s, 0, sizeof s);
+    const uint64_t gap = 15ull * SEC, t = 500ull * SEC;
+    CHECK_EQ(pair_span_window_ms(&s, t, gap), 15000);
+    pair_span_note(&s, t, gap);
+    CHECK_EQ(pair_span_window_ms(&s, t, gap), 2000);
+    pair_span_note(&s, t + 3ull * SEC, gap);
+    CHECK_EQ(pair_span_window_ms(&s, t + 3ull * SEC, gap), 4000);
+    CHECK_EQ(pair_span_window_ms(&s, t + 9ull * SEC, gap), 10000);
+    pair_span_note(&s, t + 14ull * SEC, gap);
+    pair_span_note(&s, t + 28ull * SEC, gap);
+    CHECK_EQ(pair_span_window_ms(&s, t + 28ull * SEC, gap), 15000);
+    CHECK_EQ((long)s.count, 4);
+    /* Quiet for longer than the gap: the next frame is a new episode. */
+    CHECK_EQ(pair_span_window_ms(&s, t + 50ull * SEC, gap), 15000);
+    pair_span_note(&s, t + 50ull * SEC, gap);
+    CHECK_EQ((long)s.count, 1);
+    CHECK_EQ(pair_span_window_ms(&s, t + 50ull * SEC + 500ull * MS, gap), 2000);
+
+    CHECK_EQ(pair_hear_permil(0, 0, 100), PAIR_UNKNOWN);
+    CHECK_EQ(pair_hear_permil(5, 1900, 100), PAIR_UNKNOWN); /* 18 due */
+    CHECK_EQ(pair_hear_permil(20, 2048, 100), 1000);
+    CHECK_EQ(pair_hear_permil(10, 2048, 100), 500);
+    CHECK_EQ(pair_hear_permil(40, 2048, 100), 1000);         /* clamps */
+    CHECK_EQ(pair_hear_permil(20, 2048, 0), 1000);            /* 0 TU -> 100 */
+    CHECK_EQ(pair_hear_permil(20, 2048, 5000), 1000);         /* absurd -> 100 */
+    CHECK_EQ(pair_share_permil(0, 0), 0);
+    CHECK_EQ(pair_share_permil(77, 1000), 77);
+    CHECK_EQ(pair_share_permil(5, 3), 1000);
+    CHECK_EQ(pair_share_permil(2000000u, 4000000u), 500);
+}
+
+/* The ceiling a real Watch verdict earns follows the ledger: a burst heard
+ * in one hopping visit is capped low, and the cap rises only as the receiver
+ * actually sits on the channel. */
+static void test_air_earned_ceiling(void)
+{
+    banner("air: Watch's ceiling is earned by time on the channel");
+    static pw_engine_t e;
+    static pharos_air_t a;
+    pw_reset(&e);
+    pair_reset(&a);
+    static const uint8_t AP[6] = { 0x50, 0xee, 0x32, 0xac, 0x01, 0x7f };
+    static const uint8_t BC[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    const uint64_t t0 = 300ull * SEC;
+
+    /* Twenty seconds of hopping; the AP on channel 6 is learned from the
+     * beacons heard during its visits. */
+    uint64_t t = t0;
+    uint16_t seq = 100;
+    unsigned c = 0;
+    while (t < t0 + 20ull * SEC) {
+        const uint8_t ch = (uint8_t)(1u + c % 13u);
+        pair_visit(&a, ch, t, t + 200ull * MS, PAIR_CLS_MGMT);
+        if (ch == 6) {
+            for (int i = 0; i < 2; i++) {
+                pharos_ev_dot11_t b;
+                memset(&b, 0, sizeof b);
+                b.type = PHAROS_FT_MGMT;
+                b.subtype = PHAROS_ST_BEACON;
+                memcpy(b.a1, BC, 6); memcpy(b.a2, AP, 6); memcpy(b.a3, AP, 6);
+                b.rssi = -50; b.channel = 6; b.ap_channel = 6;
+                b.seq = (uint16_t)((seq += 3) & 0x0FFF);
+                memcpy(b.ssid, "Home", 4); b.ssid_len = 4;
+                pw_observe(&e, &b, t + (uint64_t)(20 + i * 100) * MS);
+            }
+        }
+        t += 200ull * MS;
+        c++;
+    }
+    /* A burst of eight disconnects inside one 200 ms visit to channel 6. */
+    pair_span_t ep;
+    memset(&ep, 0, sizeof ep);
+    pair_visit(&a, 6, t, t + 200ull * MS, PAIR_CLS_MGMT);
+    for (int i = 0; i < 8; i++) {
+        pharos_ev_dot11_t d;
+        memset(&d, 0, sizeof d);
+        d.type = PHAROS_FT_MGMT;
+        d.subtype = PHAROS_ST_DEAUTH;
+        memcpy(d.a1, BC, 6); memcpy(d.a2, AP, 6); memcpy(d.a3, AP, 6);
+        /* An attacker that rides the AP's own counter and level: no
+         * forgery tell, so the ceiling is purely what the airtime earns. */
+        d.rssi = -50; d.channel = 6; d.reason_or_status = 7;
+        d.seq = (uint16_t)((seq += 1) & 0x0FFF);
+        const uint64_t ft = t + (uint64_t)(10 + i * 20) * MS;
+        pw_observe(&e, &d, ft);
+        pair_span_note(&ep, ft, 15ull * SEC);
+    }
+    t += 200ull * MS;
+
+    uint32_t win = pair_span_window_ms(&ep, t, 15ull * SEC);
+    pw_context_t ctx = { .dwell_permil = pair_permil(&a, 6, t - (uint64_t)win * MS, t),
+                         .bus_yield_permil = 1000, .window_ms = win };
+    pw_verdict_t v;
+    pw_evaluate(&e, t, &ctx, &v);
+    CHECK(ctx.dwell_permil < 200u, "one hopping visit is %u per mille of the episode",
+          ctx.dwell_permil);
+    CHECK(v.ceiling <= 66u, "ceiling %u while only a hop's worth was heard", v.ceiling);
+    CHECK(v.score <= v.ceiling, "score %u within ceiling %u", v.score, v.ceiling);
+    CHECK(v.observed == 8u, "all eight frames are in the window (%u)", (unsigned)v.observed);
+    CHECK(v.channel == 6u, "the network's own channel is named (%u)", v.channel);
+    CHECK(strcmp(v.ssid, "Home") == 0, "and its name: %s", v.ssid);
+
+    /* Camp on it while the frames keep coming: the ceiling climbs with the
+     * share, monotonically, and passes the alarm line only once the share is
+     * real. */
+    uint8_t last_ceiling = v.ceiling;
+    bool monotone = true, crossed_early = false;
+    for (int step = 0; step < 16; step++) {
+        pair_visit(&a, 6, t, t + 250ull * MS, PAIR_CLS_MGMT);
+        for (int i = 0; i < 5; i++) {
+            pharos_ev_dot11_t d;
+            memset(&d, 0, sizeof d);
+            d.type = PHAROS_FT_MGMT;
+            d.subtype = PHAROS_ST_DEAUTH;
+            memcpy(d.a1, BC, 6); memcpy(d.a2, AP, 6); memcpy(d.a3, AP, 6);
+            d.rssi = -50; d.channel = 6; d.reason_or_status = 7;
+            d.seq = (uint16_t)((seq += 1) & 0x0FFF);
+            const uint64_t ft = t + (uint64_t)(20 + i * 45) * MS;
+            pw_observe(&e, &d, ft);
+            pair_span_note(&ep, ft, 15ull * SEC);
+        }
+        t += 250ull * MS;
+        win = pair_span_window_ms(&ep, t, 15ull * SEC);
+        ctx.dwell_permil = pair_permil(&a, 6, t - (uint64_t)win * MS, t);
+        ctx.window_ms = win;
+        pw_evaluate(&e, t, &ctx, &v);
+        if (v.ceiling < last_ceiling) {
+            monotone = false;
+        }
+        if (v.ceiling >= 70u && ctx.dwell_permil < 300u) {
+            crossed_early = true;
+        }
+        last_ceiling = v.ceiling;
+    }
+    CHECK(monotone, "the ceiling never falls while the receiver stays");
+    CHECK(!crossed_early, "the alarm line is not reachable on a thin share");
+    CHECK(v.ceiling >= 70u, "four seconds camped earns a ceiling of %u", v.ceiling);
+    CHECK(ctx.dwell_permil >= 600u, "by then the share is %u per mille", ctx.dwell_permil);
+}
+
+void test_air(void)
+{
+    test_air_share();
+    test_air_yield_and_classes();
+    test_air_span_and_hear();
+    test_air_earned_ceiling();
+}

@@ -1,0 +1,124 @@
+/* Pharos - the air ledger: how much of the air was actually heard
+ *
+ * WHY THIS EXISTS
+ *
+ * Every verdict in this firmware carries a ceiling that says "this is the
+ * most you may claim from what you heard", and what you heard is a function
+ * of where the one receiver was tuned and for how long. That number used to
+ * be owned by whichever lens held the radio and was wiped every time the
+ * radio restarted - so a detector handed the radio because of a burst heard
+ * a moment earlier, while HOPPING, was told "you have been on this channel
+ * 100% of the time" the instant it camped, and judged those hopped frames
+ * under a camped ceiling.
+ *
+ * And it could not serve a detector that is not holding the radio at all,
+ * which is what the fan-out makes normal: every armed detector now hears
+ * every frame, under whatever plan is running, and each one has to be able
+ * to ask "of the time THIS evidence has existed, what share was the receiver
+ * on THAT channel?"
+ *
+ * So the ledger belongs to the radio, survives restarts, and answers that
+ * question for any channel over any recent span. Sixteen two-second rows:
+ * thirty-two seconds of history in 640 bytes.
+ *
+ * IT ROUNDS AGAINST THE CLAIM. A row does not remember when within its two
+ * seconds a channel was heard, so the part of the oldest row that lies before
+ * the window is assumed to hold as much of the channel's time as it could,
+ * and that is subtracted: the share returned is a floor on the true one. A
+ * ledger that flattered would be worse than none.
+ *
+ * Pure C, no allocation, host-tested (test/host/test_air.c). One writer (the
+ * channel hopper); see pharos_radio.c for how readers get a consistent copy.
+ */
+#ifndef PHAROS_AIR_H
+#define PHAROS_AIR_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PAIR_SLOTS   16u
+#define PAIR_SLOT_MS 2000u
+#define PAIR_CH      15u /* channels 1..14; index 0 unused */
+
+/* Frame classes the receiver was asked to deliver during a visit. A detector
+ * that needs data frames must not read "nothing seen" from a span in which
+ * data frames were never delivered. */
+#define PAIR_CLS_MGMT    1u
+#define PAIR_CLS_DATA    2u
+#define PAIR_CLS_CTRL    4u
+#define PAIR_CLS_FCSFAIL 8u
+
+typedef struct {
+    uint32_t stamp[PAIR_SLOTS];          /* absolute row number + 1; 0 = empty */
+    uint16_t on_ms[PAIR_SLOTS][PAIR_CH]; /* listening time per channel         */
+    uint16_t ok[PAIR_SLOTS];             /* events the ring accepted           */
+    uint16_t drop[PAIR_SLOTS];           /* events the ring refused            */
+    uint8_t cls_and[PAIR_SLOTS];         /* classes delivered in EVERY visit   */
+    uint8_t cls_any[PAIR_SLOTS];         /* classes delivered in any visit     */
+} pharos_air_t;
+
+void pair_reset(pharos_air_t *a);
+
+/* The receiver was on `ch` from start_us to end_us, delivering `classes`.
+ * A visit that crosses row boundaries is split between them. */
+void pair_visit(pharos_air_t *a, uint8_t ch, uint64_t start_us, uint64_t end_us,
+                uint8_t classes);
+
+/* The ring took `ok` events and refused `drop` since the last call. */
+void pair_ring(pharos_air_t *a, uint64_t now_us, uint32_t ok, uint32_t drop);
+
+/* Per mille of [since_us, now_us] the receiver spent on `ch`. Never tuned
+ * reads 0. `since` is clamped to the ledger's reach and a span shorter than
+ * one row is treated as one row. */
+uint16_t pair_permil(const pharos_air_t *a, uint8_t ch, uint64_t since_us,
+                     uint64_t now_us);
+
+/* Per mille of offered events the ring accepted over the span; 1000 when
+ * nothing was offered. */
+uint16_t pair_yield_permil(const pharos_air_t *a, uint64_t since_us, uint64_t now_us);
+
+/* True when every visit in the span delivered class `cls` (and there was at
+ * least one visit). */
+bool pair_heard_class(const pharos_air_t *a, uint8_t cls, uint64_t since_us,
+                      uint64_t now_us);
+
+/* ---- an episode: how long has this evidence existed? -------------------
+ *
+ * A detector's window should be the life of the thing it is judging, not a
+ * fixed fifteen seconds: a burst first heard 800 ms ago has an 800 ms
+ * history, and asking "what share of the last fifteen seconds was I on its
+ * channel" dilutes a receiver that has been sitting on it ever since. */
+typedef struct {
+    uint64_t first_us;
+    uint64_t last_us;
+    uint32_t count;
+} pair_span_t;
+
+/* Note a piece of evidence at t_us; a gap longer than gap_us starts a new
+ * episode. */
+void pair_span_note(pair_span_t *s, uint64_t t_us, uint64_t gap_us);
+
+/* The window to judge over, in ms: the episode's age plus one second of
+ * lead-in, never under 2 s, never over 15 s; 15 s when no episode is live. */
+uint32_t pair_span_window_ms(const pair_span_t *s, uint64_t now_us, uint64_t gap_us);
+
+/* ---- beacon hear rate --------------------------------------------------
+ *
+ * The driver drops frames when its buffers are full and reports nothing.
+ * A steady beacon is a metronome: count how many of one access point's were
+ * heard against how many it must have sent while the receiver sat on its
+ * channel, and the ratio is the receiver's real yield, driver losses
+ * included. PAIR_UNKNOWN until at least twenty were due. */
+#define PAIR_UNKNOWN 0xFFFFu
+uint16_t pair_hear_permil(uint32_t heard, uint32_t on_ms, uint16_t beacon_tu);
+uint16_t pair_share_permil(uint32_t part_ms, uint32_t whole_ms);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PHAROS_AIR_H */

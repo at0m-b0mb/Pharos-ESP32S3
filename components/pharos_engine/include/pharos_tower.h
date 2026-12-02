@@ -259,6 +259,17 @@ void ptw_hostile(ptw_state_st *s, const char *id, uint64_t us);
  * -1: "is an attack live right now", for the glass and the acknowledge. */
 int ptw_live_hostile(const ptw_state_st *s, uint64_t now_us, uint64_t within_us);
 
+/* IS THIS A BURST WORTH HANDING THE RADIO OVER FOR? Four disconnect frames
+ * in the radio's two-second tally, the newest under two seconds old, and not
+ * within fifteen seconds of the last hand-over. Four is Watch's own lock-on
+ * rule (four in one second); it was six while Watch arrived to an empty
+ * engine, and can be four now that Watch has already heard the frames. */
+#define PTW_TRIG_FRAMES 4u
+#define PTW_TRIG_FRESH_US 2000000ull
+#define PTW_TRIG_COOLDOWN_US 15000000ull
+bool ptw_disconnect_trigger(uint32_t recent, uint64_t last_us, uint64_t now_us,
+                            uint64_t last_fire_us);
+
 /* HAND THE RADIO TO `id` NOW, out of turn: the radio reported disconnects
  * and the watch that judges them is not listening. A fresh slice starts.
  * Returns true when the watch is armed (whether or not the cursor moved:

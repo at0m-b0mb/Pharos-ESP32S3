@@ -19,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "pharos_air.h"
 #include "pharos_bus.h"
 #include "pharos_lens.h"
 #include "pharos_radio.h"
@@ -109,6 +110,33 @@ static uint32_t s_since_retune_ms;
 static bool s_manual;         /* the operator took the wheel       */
 static uint32_t s_log_accum_ms;
 
+/* THE LIFE OF THE EVIDENCE BEING JUDGED: from the first disconnect of this
+ * episode to now. The verdict's window follows it, so "how much of this was
+ * I on its channel for" is asked about the thing itself and not about a
+ * fixed fifteen seconds most of which predate it. */
+static pair_span_t s_episode;
+#define WATCH_EPISODE_GAP_US 15000000ull
+
+/* ARMED ONCE, THEN IT OVERHEARS. Watch receives every management frame the
+ * receiver delivers, whichever lens holds the radio (see pharos_lens_t.wants),
+ * so its lock and its engine have to exist before its first turn and must
+ * never be made twice. Mount calls this too, for a Watch opened before the
+ * ring armed it. */
+static bool watch_arm(void)
+{
+    static bool s_primed;
+    if (!s_lock) {
+        s_lock = xSemaphoreCreateMutex();
+    }
+    if (!s_primed && s_lock) {
+        pw_reset(&s_engine);
+        pat_reset(&s_attrib);
+        s_survey_ms = 0;
+        s_primed = true;
+    }
+    return s_lock != NULL;
+}
+
 static bool watch_mount(void)
 {
     s_radio_down = false; /* a fresh start gets a fresh chance */
@@ -120,13 +148,20 @@ static bool watch_mount(void)
      * is cumulative by definition, and the engine's own window ages its
      * evidence, so both survive a mount. Attribution has no clock, so it is
      * still reset: a stale radio there would be a false name. */
-    static bool s_primed;
-    if (!s_primed) {
-        pw_reset(&s_engine);
-        s_survey_ms = 0;
-        s_primed = true;
+    if (!watch_arm()) {
+        return false;
     }
-    pat_reset(&s_attrib);
+    /* Attribution is kept while an attack is fresh: it has been gathering
+     * the forged frames' profile in the background, and wiping it at the
+     * moment Watch takes the radio threw away exactly what the hand-off was
+     * for. With nothing hostile in the last twenty seconds it is reset as
+     * before - a stale radio there would be a false name. */
+    {
+        const uint64_t t = (uint64_t)esp_timer_get_time();
+        if (!s_engine.last_hostile_us || t - s_engine.last_hostile_us >= 20000000ull) {
+            pat_reset(&s_attrib);
+        }
+    }
     memset(&s_verdict, 0, sizeof(s_verdict));
     s_lock_ms = 0;
     /* Back to whatever the OPERATOR last asked for - which erases an auto
@@ -238,6 +273,7 @@ static void watch_event(const pharos_event_t *ev)
         (d->subtype == PHAROS_ST_DEAUTH || d->subtype == PHAROS_ST_DISASSOC)) {
         pat_observe_forged(&s_attrib, d->rssi, d->seq, d->duration,
                            d->reason_or_status);
+        pair_span_note(&s_episode, ev->t_us, WATCH_EPISODE_GAP_US);
     }
     xSemaphoreGive(s_lock);
 }
@@ -305,10 +341,34 @@ static void watch_tick(uint32_t dt_ms)
      * anyway, so widening the window to fifteen costs nothing and spans the
      * gap. It is also the honest fix rather than latching a stale verdict on
      * the glass: the number still describes a window that actually happened. */
+    /* ...AND NOW THE WINDOW IS THE EPISODE, AND THE AIRTIME IS THE LEDGER'S.
+     *
+     * Two things changed when every frame began reaching this engine
+     * whichever lens held the radio. The dwell figure used to be the active
+     * capture's own, zeroed at every start: a Watch handed the radio because
+     * of a burst heard while HOPPING read "100% on this channel" the moment
+     * it camped and judged those frames under a camped ceiling. The ledger
+     * remembers across captures, so the share is the real one. And the
+     * window is the life of the evidence - at least two seconds, at most the
+     * fifteen above - so a receiver that has sat on a burst since it began
+     * is not diluted by thirteen seconds of hopping that predate it. Once an
+     * episode is fifteen seconds old this is the fixed window again. */
+    const uint32_t win = pair_span_window_ms(&s_episode, now, WATCH_EPISODE_GAP_US);
+    uint8_t judged = pw_pressure_channel(&s_engine, now, win);
+    if (!judged) {
+        judged = chan;
+    }
+    uint16_t yield = pharos_bus_yield_permil(&s_bus);
+    {
+        const uint16_t air = pharos_radio_air_yield_permil(win);
+        if (air < yield) {
+            yield = air;
+        }
+    }
     pw_context_t ctx = {
-        .dwell_permil = pharos_radio_dwell_permil(chan),
-        .bus_yield_permil = pharos_bus_yield_permil(&s_bus),
-        .window_ms = 15000,
+        .dwell_permil = pharos_radio_air_permil(judged, win),
+        .bus_yield_permil = yield,
+        .window_ms = win,
     };
     pw_verdict_t v;
     pw_evaluate(&s_engine, now, &ctx, &v);
@@ -843,6 +903,9 @@ static const pharos_lens_t k_watch = {
     .on_stop = watch_stop,
     .on_tick = watch_tick,
     .on_event = watch_event,
+    /* Every management frame, whoever holds the radio. */
+    .wants = PHAROS_WANT_MGMT_ALL,
+    .on_arm = watch_arm,
     .ingest = watch_ingest,
     .stage_report = k_watch_stage,
     .display = k_watch_display,

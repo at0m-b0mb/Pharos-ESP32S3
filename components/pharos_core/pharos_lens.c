@@ -99,10 +99,84 @@ pharos_caps_t pharos_lens_active_caps(void)
     return s_active ? s_active->caps : PHAROS_CAP_NONE;
 }
 
+/* ---- listeners ------------------------------------------------------- */
+
+static const pharos_lens_t *s_listen[PHAROS_LISTEN_MAX];
+static unsigned s_listen_n;
+/* Armed-once memory, kept apart from the listening table: a lens that is
+ * switched off and on again must not be armed (and its engine reset) twice. */
+static const pharos_lens_t *s_armed[PHAROS_LISTEN_MAX];
+static unsigned s_armed_n;
+
+bool pharos_lens_is_listening(const pharos_lens_t *l)
+{
+    for (unsigned i = 0; i < s_listen_n; i++) {
+        if (s_listen[i] == l) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool pharos_lens_listen(const pharos_lens_t *l, bool on)
+{
+    if (!l) {
+        return false;
+    }
+    if (!on) {
+        for (unsigned i = 0; i < s_listen_n; i++) {
+            if (s_listen[i] == l) {
+                s_listen[i] = s_listen[--s_listen_n];
+                s_listen[s_listen_n] = NULL;
+                break;
+            }
+        }
+        return true;
+    }
+    if (!l->wants || !l->on_event) {
+        return false;
+    }
+    if (pharos_lens_is_listening(l)) {
+        return true;
+    }
+    if (s_listen_n >= PHAROS_LISTEN_MAX) {
+        return false;
+    }
+    bool armed = false;
+    for (unsigned i = 0; i < s_armed_n; i++) {
+        if (s_armed[i] == l) {
+            armed = true;
+            break;
+        }
+    }
+    if (!armed) {
+        if (s_armed_n >= PHAROS_LISTEN_MAX || (l->on_arm && !l->on_arm())) {
+            return false;
+        }
+        s_armed[s_armed_n++] = l;
+    }
+    s_listen[s_listen_n++] = l;
+    return true;
+}
+
+unsigned pharos_lens_listeners(const pharos_lens_t **out, unsigned max)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < s_listen_n && n < max; i++) {
+        if (out) {
+            out[n] = s_listen[i];
+        }
+        n++;
+    }
+    return n;
+}
+
 void pharos_lens_reset_for_test(void)
 {
     pharos_lens_deactivate();
     s_count = 0;
+    s_listen_n = 0;
+    s_armed_n = 0;
 }
 
 static uint8_t s_channel_hint;

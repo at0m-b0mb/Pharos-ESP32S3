@@ -15,6 +15,7 @@
 
 #include <string.h>
 
+#include "pharos_air.h"
 #include "pharos_dot11.h"
 #include "pharos_wps.h"
 #include "pharos_lens.h"
@@ -54,6 +55,20 @@ static uint8_t s_wps_n;
 static volatile uint32_t s_fcs_fail;
 
 static const char *TAG = "radio";
+
+/* The air ledger and the meters live OUTSIDE `s`, which rx_start wipes: both
+ * describe the radio across captures, which is the whole point of them. The
+ * ledger has one writer, the channel hopper; readers take a copy under a
+ * generation counter (odd = being written) and retry, the same convention as
+ * the disconnect tally. PSRAM: they are read a few times a second. */
+#if !defined(PHAROS_HOST)
+EXT_RAM_BSS_ATTR static pharos_air_t s_air;
+static volatile uint32_t s_air_gen;
+EXT_RAM_BSS_ATTR static pharos_radio_meter_t s_meter;
+static uint32_t s_air_ok_seen, s_air_drop_seen;
+static volatile bool s_ble_scanning; /* discovery is ACTIVE right now */
+static uint64_t s_stop_stamp_us;     /* when the receiver last went off */
+#endif
 
 /* Fence status, filled at init and never mutated afterwards. */
 extern volatile uint32_t g_pharos_tx_attempts;
@@ -664,23 +679,111 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
      * absolute number. */
     s.dwell_busy_us += 400;
 
-    if (!pharos_bus_push(s.bus, &ev)) {
+    /* The metronome: the first strong beacon heard on its own channel is
+     * adopted as that channel's pilot, and every later one from the same
+     * transmitter is counted. Compared with how many it must have sent
+     * while the receiver sat there, that is the receiver's true yield -
+     * the only view there is of frames the driver dropped silently. */
+    s_meter.frames++;
+    if (ev.u.dot11.type == PHAROS_FT_MGMT && ev.u.dot11.subtype == PHAROS_ST_BEACON &&
+        ev.u.dot11.ap_channel == s.channel && s.channel < PHAROS_METER_CH) {
+        const uint8_t ch = s.channel;
+        if (!s_meter.pilot_set[ch]) {
+            if (ev.u.dot11.rssi >= -70 && len >= 36) {
+                /* Beacon interval: two bytes after the eight-byte timestamp
+                 * that follows the 24-byte header. */
+                const uint16_t tu = (uint16_t)(payload[32] | (payload[33] << 8));
+                memcpy(s_meter.pilot[ch], ev.u.dot11.a2, 6);
+                s_meter.pilot_tu[ch] = (tu >= 20u && tu <= 1000u) ? tu : 100u;
+                s_meter.pilot_set[ch] = 1;
+            }
+        } else if (memcmp(s_meter.pilot[ch], ev.u.dot11.a2, 6) == 0) {
+            s_meter.pilot_heard[ch]++;
+            s_meter.pilot_heard_ble[s_ble_scanning ? 1 : 0]++;
+        }
+    }
+
+    if (pharos_bus_push(s.bus, &ev)) {
+        s_meter.ring_ok++;
+    } else {
         /* Bus full: the count is not lost, it feeds the confidence ceiling. */
+        s_meter.ring_drop++;
+        s.stats.frames_dropped++;
+    }
+    {
+        const uint32_t us = (uint32_t)((uint64_t)esp_timer_get_time() - ev.t_us);
+        s_meter.cb_n++;
+        s_meter.cb_us_sum += us;
+        if (us > s_meter.cb_us_max) {
+            s_meter.cb_us_max = us;
+        }
     }
     (void)type;
+}
+
+/* The classes this capture delivers, for the ledger. */
+static uint8_t plan_classes(void)
+{
+    uint8_t c = 0;
+    if (s.plan.want_mgmt) c |= PAIR_CLS_MGMT;
+    if (s.plan.want_data) c |= PAIR_CLS_DATA;
+    if (s.plan.want_ctrl) c |= PAIR_CLS_CTRL;
+    if (s.plan.want_fcsfail) c |= PAIR_CLS_FCSFAIL;
+    return c ? c : PAIR_CLS_MGMT;
+}
+
+/* Close the visit to the channel being left: into the lens' own dwell
+ * figures as before, and into the ledger and the meters, which outlive the
+ * capture. Called by the hopper, and once more when the receiver stops so
+ * the last visit is not lost. */
+static void close_visit(uint64_t now)
+{
+    if (!s.channel || !s.channel_since_us || now <= s.channel_since_us) {
+        return;
+    }
+    const uint32_t visit_us = (uint32_t)(now - s.channel_since_us);
+    account_dwell(s.channel, visit_us);
+    emit_dwell(s.channel, visit_us);
+
+    s_air_gen++; /* odd: being written */
+    pair_visit(&s_air, s.channel, s.channel_since_us, now, plan_classes());
+    {
+        const uint32_t ok = s_meter.ring_ok, drop = s_meter.ring_drop;
+        pair_ring(&s_air, now, ok - s_air_ok_seen, drop - s_air_drop_seen);
+        s_air_ok_seen = ok;
+        s_air_drop_seen = drop;
+    }
+    s_air_gen++; /* even: consistent */
+
+    if (s.channel < PHAROS_METER_CH) {
+        const uint32_t ms = visit_us / 1000u;
+        s_meter.on_ms[s.channel] += ms;
+        if (s_meter.pilot_set[s.channel]) {
+            s_meter.pilot_on_ms[s.channel] += ms;
+            s_meter.pilot_on_ms_ble[s_ble_scanning ? 1 : 0] += ms;
+        }
+    }
+    s.channel_since_us = 0;
 }
 
 static void apply_channel(uint8_t channel)
 {
     const uint64_t now = (uint64_t)esp_timer_get_time();
-    if (s.channel && s.channel_since_us) {
-        const uint32_t visit_us = (uint32_t)(now - s.channel_since_us);
-        account_dwell(s.channel, visit_us);
-        emit_dwell(s.channel, visit_us);
-    }
+    close_visit(now);
     s.channel = pharos_region_clamp_channel(channel);
-    s.channel_since_us = now;
     esp_wifi_set_channel(s.channel, WIFI_SECOND_CHAN_NONE);
+    {
+        /* The visit is dated from when the switch RETURNED: time spent
+         * retuning is not time spent listening. */
+        const uint64_t done = (uint64_t)esp_timer_get_time();
+        const uint32_t us = (uint32_t)(done - now);
+        s_meter.sw_n++;
+        s_meter.sw_us_sum += us;
+        if (us > s_meter.sw_us_max) {
+            s_meter.sw_us_max = us;
+        }
+        s.channel_since_us = done;
+    }
     s.stats.channel_changes++;
 }
 
@@ -704,19 +807,33 @@ static volatile bool s_hop_alive;
  * driver is never left half-alive. */
 static bool s_wifi_up;
 
+/* ONE HOPPER, MADE ONCE, PARKED WHEN THE RECEIVER IS OFF.
+ *
+ * It used to be created at every start and to delete itself at every stop,
+ * and it noticed a stop only when its sleep ended - so every lens switch, one
+ * every five seconds on the ring, waited out a whole dwell (150 ms to a full
+ * second when camped) with the receiver deaf, and churned 3 KB of internal
+ * RAM while doing it. Now it sleeps on a notification: a stop wakes it at
+ * once, it parks, and the next start wakes it again. s_hop_alive still means
+ * "the hopper is touching the radio and the plan"; only this task clears it,
+ * and rx_start wipes the state only after it is clear. */
+static TaskHandle_t s_hop_task;
+
 static void hop_task(void *arg)
 {
     (void)arg;
-    while (s.running) {
+    for (;;) {
+        if (!s.running) {
+            s_hop_alive = false;
+            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
+        }
         const pharos_scan_plan_t *p = &s.plan;
         apply_channel(p->channels[s.plan_idx]);
         s.plan_idx = (uint8_t)((s.plan_idx + 1) % (p->n_channels ? p->n_channels : 1));
-        vTaskDelay(pdMS_TO_TICKS(p->dwell_ms ? p->dwell_ms : 200));
+        /* Sleep the dwell, or less if somebody stops the receiver. */
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(p->dwell_ms ? p->dwell_ms : 200));
     }
-    /* Publish the exit BEFORE deleting, so rx_stop knows the task is really
-     * gone and it is safe to tear the state down. */
-    s_hop_alive = false;
-    vTaskDelete(NULL);
 }
 
 bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
@@ -753,11 +870,13 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
         pharos_radio_rx_stop();
     }
 
+    const uint64_t start_us = (uint64_t)esp_timer_get_time();
     memset(&s, 0, sizeof(s));
     s.bus = bus;
     s.plan = *plan;
     s.camped = (plan->n_channels == 1);
-    s.running = true;
+    /* s.running is raised only once the driver is listening - see below -
+     * so the parked hopper cannot wake into a half-started receiver. */
 
     /* EVERY ONE OF THESE IS CHECKED, AND THE REASON IS THE WORST FAILURE THIS
      * FIRMWARE CAN HAVE.
@@ -820,12 +939,31 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
         goto fail;
     }
 
+    /* The receiver is listening again: the deaf stretch since the last stop
+     * ends here, and so does the cost of this start. */
+    {
+        const uint64_t up_us = (uint64_t)esp_timer_get_time();
+        const uint32_t ms = (uint32_t)((up_us - start_us) / 1000ull);
+        s_meter.starts++;
+        s_meter.start_ms_last = ms;
+        if (ms > s_meter.start_ms_max) {
+            s_meter.start_ms_max = ms;
+        }
+        if (s_stop_stamp_us && up_us > s_stop_stamp_us) {
+            s_meter.deaf_ms_total += (uint32_t)((up_us - s_stop_stamp_us) / 1000ull);
+        }
+        s_stop_stamp_us = 0;
+    }
+
     /* Marked alive HERE, not inside the task: the task may not be scheduled
      * before rx_start returns, and a stop in that window would tear the driver
      * down just as the hopper woke up. */
+    s.running = true;
     s_hop_alive = true;
     s_dwell_ready = true; /* the hop task may now publish dwells */
-    if (xTaskCreatePinnedToCore(hop_task, "pharos_hop", 3072, NULL, 5, NULL, 0) != pdPASS) {
+    if (!s_hop_task &&
+        xTaskCreatePinnedToCore(hop_task, "pharos_hop", 3072, NULL, 5, &s_hop_task, 0) != pdPASS) {
+        s_hop_task = NULL;
         s_hop_alive = false;
         s.running = false;
         ESP_LOGE(TAG, "could not create the hop task");
@@ -835,6 +973,7 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
         s_wifi_up = false;
         return false;
     }
+    xTaskNotifyGive(s_hop_task);
     ESP_LOGI(TAG, "rx started: %u channels, %u ms dwell, %s",
              plan->n_channels, plan->dwell_ms, s.camped ? "camped" : "hopping");
     return true;
@@ -860,13 +999,26 @@ void pharos_radio_rx_stop(void)
      * driver while a task is still calling esp_wifi_set_channel() is a use
      * after free with extra steps. The hopper checks s.running once per dwell,
      * so the wait is bounded by the longest dwell we use plus slack. */
+    const uint64_t stop_us = (uint64_t)esp_timer_get_time();
     s.running = false;
     s_dwell_ready = false; /* the hopper must not publish while we tear down */
-    for (int i = 0; i < 200 && s_hop_alive; i++) {
-        vTaskDelay(pdMS_TO_TICKS(10));
+    if (s_hop_task) {
+        xTaskNotifyGive(s_hop_task); /* wake it now, not at the end of its dwell */
+    }
+    int waited = 0;
+    for (; waited < 2000 && s_hop_alive; waited++) {
+        vTaskDelay(pdMS_TO_TICKS(1));
     }
     if (s_hop_alive) {
-        ESP_LOGW(TAG, "hop task did not exit in 2s; tearing down anyway");
+        ESP_LOGW(TAG, "hop task did not park in 2s; tearing down anyway");
+    }
+    if ((uint32_t)waited > s_meter.hop_wait_ms_max) {
+        s_meter.hop_wait_ms_max = (uint32_t)waited;
+    }
+    /* The visit in progress counts: without this the last channel of every
+     * capture was missing from the ledger. Safe here - the hopper is parked. */
+    if (!s_hop_alive) {
+        close_visit((uint64_t)esp_timer_get_time());
     }
 
     esp_wifi_set_promiscuous(false);
@@ -874,7 +1026,82 @@ void pharos_radio_rx_stop(void)
     esp_wifi_stop();
     /* Stopped, not deinitialised: see s_wifi_up. */
     s.bus = NULL;
+    {
+        const uint64_t done = (uint64_t)esp_timer_get_time();
+        const uint32_t ms = (uint32_t)((done - stop_us) / 1000ull);
+        s_meter.stops++;
+        s_meter.stop_ms_last = ms;
+        if (ms > s_meter.stop_ms_max) {
+            s_meter.stop_ms_max = ms;
+        }
+        s_stop_stamp_us = stop_us;
+    }
     ESP_LOGI(TAG, "rx stopped");
+}
+
+uint16_t pharos_radio_air_permil(uint8_t channel, uint32_t span_ms)
+{
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    const uint64_t span_us = (uint64_t)span_ms * 1000ull;
+    const uint64_t since = now > span_us ? now - span_us : 0u;
+    uint16_t p = 0;
+    for (unsigned tries = 0; tries < 4u; tries++) {
+        const uint32_t g = s_air_gen;
+        p = pair_permil(&s_air, channel, since, now);
+        if (!(g & 1u) && g == s_air_gen) {
+            break;
+        }
+    }
+    /* The visit still open is not in the ledger yet. Add it when it is to
+     * the channel asked about - bounded, so a stale stamp cannot invent
+     * airtime - and never report more than the whole. */
+    const uint64_t open_since = s.channel_since_us;
+    if (s.running && channel == s.channel && open_since && now > open_since && span_ms) {
+        uint64_t open_ms = (now - open_since) / 1000ull;
+        const uint64_t cap = (uint64_t)(s.plan.dwell_ms ? s.plan.dwell_ms : 200u) + 50u;
+        if (open_ms > cap) {
+            open_ms = cap;
+        }
+        const uint32_t add = (uint32_t)((open_ms * 1000ull) / span_ms);
+        p = (uint16_t)((uint32_t)p + add > 1000u ? 1000u : (uint32_t)p + add);
+    }
+    return p;
+}
+
+uint16_t pharos_radio_air_yield_permil(uint32_t span_ms)
+{
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    const uint64_t span_us = (uint64_t)span_ms * 1000ull;
+    const uint64_t since = now > span_us ? now - span_us : 0u;
+    uint16_t y = 1000;
+    for (unsigned tries = 0; tries < 4u; tries++) {
+        const uint32_t g = s_air_gen;
+        y = pair_yield_permil(&s_air, since, now);
+        if (!(g & 1u) && g == s_air_gen) {
+            break;
+        }
+    }
+    return y;
+}
+
+void pharos_radio_meter(pharos_radio_meter_t *out)
+{
+    if (out) {
+        *out = s_meter;
+    }
+}
+
+void pharos_radio_meter_reset(void)
+{
+    /* The pilots are kept: they are identities, not counts, and re-choosing
+     * them would start every hear rate from nothing. */
+    pharos_radio_meter_t keep = s_meter;
+    memset(&s_meter, 0, sizeof(s_meter));
+    memcpy(s_meter.pilot, keep.pilot, sizeof(keep.pilot));
+    memcpy(s_meter.pilot_tu, keep.pilot_tu, sizeof(keep.pilot_tu));
+    memcpy(s_meter.pilot_set, keep.pilot_set, sizeof(keep.pilot_set));
+    s_air_ok_seen = 0;
+    s_air_drop_seen = 0;
 }
 
 #else  /* PHAROS_HOST: no radio, just the arithmetic */
@@ -892,6 +1119,14 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
     return true;
 }
 void pharos_radio_rx_stop(void) { s.running = false; s.bus = NULL; }
+uint16_t pharos_radio_air_permil(uint8_t channel, uint32_t span_ms)
+{
+    (void)span_ms;
+    return pharos_radio_dwell_permil(channel);
+}
+uint16_t pharos_radio_air_yield_permil(uint32_t span_ms) { (void)span_ms; return 1000; }
+void pharos_radio_meter(pharos_radio_meter_t *out) { if (out) memset(out, 0, sizeof(*out)); }
+void pharos_radio_meter_reset(void) {}
 
 #endif /* PHAROS_HOST */
 
@@ -916,7 +1151,8 @@ void pharos_radio_rx_stop(void) { s.running = false; s.bus = NULL; }
 
 static pharos_bus_t *s_ble_bus;
 static bool s_ble_running;  /* the NimBLE host is up            */
-static bool s_ble_scanning; /* ...and discovery is ACTIVE       */
+/* s_ble_scanning (discovery is ACTIVE) is declared with the meters above:
+ * the Wi-Fi callback reads it to split its hear rate by BLE state. */
 
 static int ble_gap_event(struct ble_gap_event *event, void *arg)
 {
@@ -946,6 +1182,7 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg)
     }
 
     s.stats.ble_reports++;
+    s_meter.ble_reports++;
     pharos_bus_push(s_ble_bus, &ev);
     return 0;
 }

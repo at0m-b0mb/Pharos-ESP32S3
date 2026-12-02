@@ -8,6 +8,7 @@
 idf_component_register(
     SRCS
         "pharos_acoustic.c"
+        "pharos_air.c"
         "pharos_attrib.c"
         "pharos_pulse.c"
         "pharos_skew.c"

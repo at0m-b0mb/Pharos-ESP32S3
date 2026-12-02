@@ -136,6 +136,20 @@ int ptw_live_hostile(const ptw_state_st *s, uint64_t now_us, uint64_t within_us)
     return best;
 }
 
+bool ptw_disconnect_trigger(uint32_t recent, uint64_t last_us, uint64_t now_us,
+                            uint64_t last_fire_us)
+{
+    if (recent < PTW_TRIG_FRAMES || !last_us || now_us < last_us ||
+        now_us - last_us >= PTW_TRIG_FRESH_US) {
+        return false;
+    }
+    if (last_fire_us && now_us >= last_fire_us &&
+        now_us - last_fire_us <= PTW_TRIG_COOLDOWN_US) {
+        return false;
+    }
+    return true;
+}
+
 bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us)
 {
     const int i = s ? ptw_find(s, id) : -1;

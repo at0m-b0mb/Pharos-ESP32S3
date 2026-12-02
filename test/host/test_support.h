@@ -131,4 +131,10 @@ void test_rival(void);
 /* Suite defined in test_watch.c */
 void test_watch(void);
 
+/* Suite defined in test_air.c */
+void test_air(void);
+
+/* Suite defined in test_fan.c */
+void test_fan(void);
+
 #endif /* PHAROS_TEST_SUPPORT_H */

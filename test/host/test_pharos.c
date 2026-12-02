@@ -555,6 +555,8 @@ int main(void)
     test_halo();
     test_catalogue();
     test_tower();
+    test_air();
+    test_fan();
     test_survey();
     test_ring();
     test_motion();

@@ -144,6 +144,20 @@ struct pharos_lens_display {
     bool hold;
 };
 
+/* The event classes a lens may ask to overhear (pharos_lens_t.wants). */
+#define PHAROS_WANT_BEACON   0x001u /* beacon, probe response               */
+#define PHAROS_WANT_PROBE    0x002u /* probe request                        */
+#define PHAROS_WANT_JOIN     0x004u /* auth, assoc/reassoc request/response */
+#define PHAROS_WANT_DISC     0x008u /* deauth, disassoc                     */
+#define PHAROS_WANT_MGMT     0x010u /* any other management frame           */
+#define PHAROS_WANT_DATA     0x020u
+#define PHAROS_WANT_EAPOL    0x040u
+#define PHAROS_WANT_CTRL     0x080u
+#define PHAROS_WANT_BLE      0x100u
+#define PHAROS_WANT_DWELL    0x200u
+#define PHAROS_WANT_WPS      0x400u
+#define PHAROS_WANT_MGMT_ALL 0x01Fu
+
 /* A CHANNEL HINT FOR THE NEXT LENS. The ring can pre-empt the rotation when
  * the radio reports disconnects on a channel; the lens it hands the radio to
  * takes this hint at start and camps there at once instead of surveying
@@ -259,6 +273,26 @@ typedef struct pharos_lens {
     void (*on_stop)(void);
     void (*on_tick)(uint32_t dt_ms);
     void (*on_event)(const struct pharos_event *ev);
+
+    /* OVERHEARING: WHAT THIS LENS WANTS TO HEAR WHEN IT IS NOT THE ONE
+     * HOLDING THE RADIO.
+     *
+     * A frame used to reach exactly one lens, the active one, so a detector
+     * was deaf for five turns in six and anything shorter than its absence
+     * was simply never heard - by the detector, although the receiver had it.
+     * A lens that sets `wants` is ARMED ONCE (on_arm, which must create its
+     * lock and prime its engine, and is never called twice) and from then on
+     * its on_event receives every event of the classes named here, whichever
+     * lens holds the radio. Such a lens must keep its engine across mounts:
+     * a mount that wipes the engine throws away what it overheard.
+     *
+     * Every on_event - active or overheard - still runs on the one analytics
+     * task, so an engine keeps a single writer. Overhearing must never
+     * retune the radio; only the active lens does that, from its tick.
+     *
+     * Left 0, a lens hears only while active, exactly as before. */
+    uint16_t wants;
+    bool (*on_arm)(void);
 
     /* The ingest ring the analytics loop should drain for this lens, calling
      * on_event once per popped event, or NULL for a lens with no radio (the
@@ -387,6 +421,15 @@ typedef struct pharos_lens {
 #endif
 
 /* Registration ------------------------------------------------------- */
+
+/* The listeners: lenses that overhear. Changed only by the UI task while it
+ * holds the lens mutex the analytics pump also takes, so the pump never sees
+ * a half-written table. listen(on) arms the lens on first use (on_arm, once
+ * ever) and refuses a lens with no `wants`, no on_event, or a failing arm. */
+#define PHAROS_LISTEN_MAX 12u
+bool pharos_lens_listen(const pharos_lens_t *l, bool on);
+unsigned pharos_lens_listeners(const pharos_lens_t **out, unsigned max);
+bool pharos_lens_is_listening(const pharos_lens_t *l);
 
 void pharos_lens_register(const pharos_lens_t *lens);
 

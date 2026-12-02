@@ -47,6 +47,7 @@
 #include "pharos_tower.h"
 #include "pharos_radio.h"
 #include "pharos_lens.h"
+#include "pharos_fan.h"
 
 static const char *TAG = "ui";
 
@@ -207,6 +208,9 @@ static pm_engine_t s_motion;
 
 static ptw_state_st s_tower;
 static bool s_tower_on;
+/* The operator paused the ring from its own labelled row: that choice stands
+ * until they undo it, unlike a check merely left open (see the idle block). */
+static bool s_ring_paused_by_hand;
 static const char *s_tower_pending; /* lens the rotation wants next */
 static unsigned s_home_sel;         /* which dot the side zones point at */
 static int s_home_tap = -1;         /* a dot touched on the glass, or -1 */
@@ -245,6 +249,8 @@ static unsigned s_tech_page;
  * Quiet mode silences the chime for an hour - a meeting, a night - while
  * every finding is still recorded and shown; home says it is muted. */
 #define SAVER_DIM_US   (60ull * 1000000ull)
+/* A check left open by hand goes back on guard after this long untouched. */
+#define CHECK_IDLE_US  (120ull * 1000000ull)
 #define SAVER_OFF_US   (300ull * 1000000ull)
 #define QUIET_US       (3600ull * 1000000ull)
 static view_t s_view;   /* tentative: defined, with its initial value, below */
@@ -325,8 +331,13 @@ static void screen_wake(bool by_touch)
     if (s_screen != 0) {
         const bool was_dark = (s_screen == 2);
         screen_set(0);
-        s_hello_until_us = s_last_input_us + 2500000ull;
-        if (by_touch) {
+        /* The hello is for waking a sleeping, untroubled device: not for
+         * brightening a dimmed one mid-use, and never over an attack or a
+         * tracker nobody has answered yet. */
+        const bool troubled = psg_unacked(&s_sight, PCAT_ATTACK, PH_FILTER_DEFAULT) ||
+                              psg_unacked(&s_sight, PCAT_TRACKER, PH_FILTER_DEFAULT);
+        if (by_touch && was_dark && !troubled) {
+            s_hello_until_us = s_last_input_us + 2500000ull;
             voice(PHAROS_VOICE_HELLO);
         }
         if (was_dark && s_dark_since_us && away_count(s_dark_since_us) &&
@@ -920,7 +931,18 @@ static void paint_home(void)
         const unsigned d = s_home_map_n;
         s_home_map[d] = (uint8_t)i;
         h.label[d] = s_tower.w[i].name;
-        h.state[d] = (uint8_t)s_tower.w[i].state;
+        /* MAPPED, NOT POURED. The ring's states run unknown, quiet, noted,
+         * elevated, alarm (0..4) and the dot painter reads quiet, noted,
+         * finding, alarm (0..3): poured straight in, a quiet watch drew
+         * yellow, one that had never listened drew green, and an alarm drew
+         * grey. The headline got this mapping long ago; the dots did not
+         * (found in the 2026-12-01 interface review). 4 = not listened yet,
+         * which the painter draws as the bare track. */
+        {
+            const ptw_state_t ws = s_tower.w[i].state;
+            h.state[d] = (ws >= PTW_ALARM) ? 3u : (ws == PTW_ELEVATED) ? 2u
+                       : (ws == PTW_NOTED) ? 1u : (ws == PTW_QUIET) ? 0u : 4u;
+        }
         h.fade[d] = (uint8_t)ptw_freshness(&s_tower, i, now);
         h.score[d] = s_tower.w[i].score;
         s_home_map_n++;
@@ -1027,7 +1049,8 @@ static void paint_home(void)
          * ones keep their names. */
         for (unsigned pass = PTW_ALARM; pass >= PTW_NOTED && used < cap; pass--) {
             for (unsigned d = 0; d < s_home_map_n && used < cap; d++) {
-                if (!h.label_on[d] && placeable[d] && h.state[d] == pass) {
+                if (!h.label_on[d] && placeable[d] &&
+                    (unsigned)s_tower.w[s_home_map[d]].state == pass) {
                     h.label_on[d] = true;
                     used++;
                 }
@@ -1237,6 +1260,8 @@ static void paint_home(void)
      * fact about the device beats a fact about the room. */
     bool attack_stopped = false;
     unsigned attack_quiet = 0;
+    bool first_look = false;
+    unsigned first_done = 0, first_total = 0;
     {
         const psg_item_t *worst = psg_worst(&s_sight, filter);
         if (worst) {
@@ -1270,8 +1295,11 @@ static void paint_home(void)
                         h.worst_state = 3u;
                     }
                 } else {
-                    /* A possible attack: orange, not red. */
-                    h.headline = "WORTH A LOOK";
+                    /* A possible attack: orange, not red, and its own word.
+                     * WORTH A LOOK was doing duty for both yellow and
+                     * orange; one ladder now - all quiet, worth a look,
+                     * take care, act on this. */
+                    h.headline = "TAKE CARE";
                     if (h.worst_state < 2u) {
                         h.worst_state = 2u;
                     }
@@ -1286,7 +1314,26 @@ static void paint_home(void)
                 break;
             }
         } else if (sum.latched_index < 0 && sum.worst < PTW_ELEVATED) {
-            h.headline = "ALL QUIET";
+            /* ALL QUIET HAS TO BE EARNED. A second after power-on nothing
+             * had listened to anything and the glass already said so; a
+             * check switched on later has not looked either. Until every
+             * armed check has had a turn the word is LISTENING, with how
+             * far the first look has got. */
+            for (unsigned i = 0; i < s_tower.n; i++) {
+                if (!s_tower.w[i].armed) {
+                    continue;
+                }
+                first_total++;
+                if (s_tower.w[i].state != PTW_UNKNOWN) {
+                    first_done++;
+                }
+            }
+            if (s_tower_on && first_done < first_total) {
+                h.headline = "LISTENING";
+                first_look = true;
+            } else {
+                h.headline = "ALL QUIET";
+            }
             h.worst_state = 0u;
         }
         /* ...and NOT WATCHING still beats everything, because a quiet room
@@ -1307,6 +1354,7 @@ static void paint_home(void)
      * 2026-11-30). The headline is the sentence somebody reads; the colour,
      * the aura, the beam and the keeper may not say more than it does. */
     if ((strcmp(h.headline, "WORTH A LOOK") == 0 ||
+         strcmp(h.headline, "TAKE CARE") == 0 ||
          strcmp(h.headline, "ATTACK OVER") == 0) && h.worst_state > 2u) {
         h.worst_state = 2u;
     }
@@ -1394,6 +1442,9 @@ static void paint_home(void)
             snprintf(plain, sizeof(plain), "nothing found yet");
         }
     }
+    if (first_look) {
+        snprintf(plain, sizeof(plain), "first look: %u of %u done", first_done, first_total);
+    }
     if (attack_stopped) {
         const psg_item_t *w0 = psg_worst(&s_sight, filter);
         if (w0) {
@@ -1420,6 +1471,8 @@ static void paint_home(void)
             snprintf(say2, sizeof(say2), "receive-only not proven");
         } else if (!s_tower_on && s_tower.n) {
             snprintf(say2, sizeof(say2), "tap me to start watching");
+        } else if (first_look) {
+            snprintf(say2, sizeof(say2), "give me a minute");
         } else if (attack_stopped) {
             snprintf(say2, sizeof(say2), "press the middle to clear");
         } else if (worst) {
@@ -1427,9 +1480,9 @@ static void paint_home(void)
         } else if (sum.latched_index >= 0) {
             snprintf(say2, sizeof(say2), "%s", sub);
         } else if (s_sight.n) {
-            snprintf(say2, sizeof(say2), "tap me for what I found");
+            snprintf(say2, sizeof(say2), "tap me for more");
         } else {
-            snprintf(say2, sizeof(say2), "nothing to worry about");
+            snprintf(say2, sizeof(say2), "nothing found nearby");
         }
         h.sub = say2;
 
@@ -1891,6 +1944,7 @@ void pharos_ui_guide_start(void)
 static void go_home(void)
 {
     lens_halt();
+    s_ring_paused_by_hand = false;
     s_tower_on = true;
     s_browse_tools = false;
     s_view = VIEW_HOME;
@@ -2057,7 +2111,7 @@ static void paint_family(void)
         /* The ring's words, not one member's band: "worst of 19" is what
          * Census says, "worth a look" is what it means here. */
         static const char *const k_word[4] = { "all quiet", "worth a look",
-                                               "something is up", "act on this" };
+                                               "take care", "act on this" };
         snprintf(sum, sizeof sum, "%s - %u watching", k_word[worst > 3u ? 3u : worst],
                  watching);
     }
@@ -2065,7 +2119,8 @@ static void paint_family(void)
     const uint8_t mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, worst, UINT32_MAX),
                                                 (uint32_t)(now / 1000ull));
     pharos_hud_story(k_modes[s_fam].title, sum, rows, k, s_fam_page, pages, mood,
-                     pages > 1u ? "tap a row to open it - strip turns the page"
+                     pages > 1u ? (s_fam_page + 1u < pages ? "tap a row - more below"
+                                                           : "tap a row - more above")
                                 : "tap a row to open it");
     pharos_bsp_display_unlock();
 }
@@ -2642,6 +2697,28 @@ static void nav_apply(void)
      * takes somebody out to the old one-lens-at-a-time browser. */
     /* ALONG THE ROW. From home, from a place's live face, and - by swipe
      * only - from the drawer, whose edges step its own list. */
+    /* A PLACE SHEET'S STRIPS TURN ITS PAGES. The sheet is drawn as a list,
+     * whose top and bottom strips send PREV and NEXT - which this block
+     * took for "change place", while the page turn listened for a strip
+     * that is hidden on lists. So the second page of ATTACKED? and THIS
+     * PLACE - password theft, jamming, oversharing phones - could not be
+     * reached by a finger at all. Now a tap on a strip turns the page (no
+     * wrap: the top of page one goes nowhere) and only a SWIPE changes
+     * place. Found in the 2026-12-01 interface review. */
+    if ((nav == PHAROS_NAV_NEXT || nav == PHAROS_NAV_PREV) && !swipe &&
+        s_view == VIEW_FAMILY) {
+        const unsigned fn = fam_count(s_fam);
+        const unsigned fpages = (fn + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS;
+        if (fpages > 1u) {
+            if (nav == PHAROS_NAV_NEXT && s_fam_page + 1u < fpages) {
+                s_fam_page++;
+            } else if (nav == PHAROS_NAV_PREV && s_fam_page > 0u) {
+                s_fam_page--;
+            }
+            paint_family();
+            return;
+        }
+    }
     if ((nav == PHAROS_NAV_NEXT || nav == PHAROS_NAV_PREV) &&
         (s_view == VIEW_HOME || s_view == VIEW_FAMILY ||
          (s_view == VIEW_LIVE && s_stop != -2) ||
@@ -3055,6 +3132,43 @@ static void boot_button_poll(uint32_t dt_ms)
     }
 }
 
+/* How many events went to the active lens, and how many more were overheard
+ * by lenses that were not holding the radio. Read by the `air` console word. */
+static pharos_fan_stats_t s_fan;
+static uint32_t s_fan_pass_us_max;
+
+void pharos_ui_fan_stats(uint32_t *events, uint32_t *overheard, uint32_t *pass_us_max)
+{
+    if (events) *events = s_fan.events;
+    if (overheard) *overheard = s_fan.overheard;
+    if (pass_us_max) *pass_us_max = s_fan_pass_us_max;
+}
+
+/* THE RING'S ARMED SET IS THE LISTENING SET. Every armed watch that says
+ * what it wants to hear (pharos_lens_t.wants) overhears from now on; one
+ * that is switched off stops. Under the lens mutex, which the pump holds
+ * while it delivers, so the pump never walks a table being changed - and a
+ * lens is armed (its lock made, its engine primed) before the pump can
+ * hand it a frame. */
+static void tower_sync_listeners(void)
+{
+    const bool locked = s_lens_mtx && xSemaphoreTake(s_lens_mtx, portMAX_DELAY) == pdTRUE;
+    unsigned n = 0;
+    for (unsigned i = 0; i < s_tower.n; i++) {
+        const pharos_lens_t *l = pharos_lens_find(s_tower.w[i].id);
+        if (!l || !l->wants) {
+            continue;
+        }
+        if (pharos_lens_listen(l, s_tower.w[i].armed) && s_tower.w[i].armed) {
+            n++;
+        }
+    }
+    if (locked) {
+        xSemaphoreGive(s_lens_mtx);
+    }
+    ESP_LOGI(TAG, "watchtower: %u watch%s hear every frame", n, n == 1u ? "" : "es");
+}
+
 unsigned pharos_ui_pump(void)
 {
     /* Held for the whole drain: the lens, its ingest ring and the state
@@ -3065,6 +3179,7 @@ unsigned pharos_ui_pump(void)
         return 0;
     }
     unsigned n = 0;
+    const uint64_t pass_t0 = (uint64_t)esp_timer_get_time();
     const pharos_lens_t *lens = pharos_lens_active();
     if (lens && lens->ingest && lens->on_event) {
         /* Both rings, on this core, under ONE budget - so a lens that listens
@@ -3082,11 +3197,19 @@ unsigned pharos_ui_pump(void)
                 continue;
             }
             pharos_event_t ev;
-            /* Bounded per call so one very busy lens cannot starve the loop. */
+            /* Bounded per call so one very busy lens cannot starve the loop.
+             * Each event goes to the lens holding the radio, as always, and
+             * then to every armed watch that asked to overhear its class. */
             while (n < 256 && pharos_bus_pop((pharos_bus_t *)buses[b], &ev)) {
-                lens->on_event(&ev);
+                pharos_fan_deliver(&ev, lens, &s_fan);
                 n++;
             }
+        }
+    }
+    if (n) {
+        const uint32_t us = (uint32_t)((uint64_t)esp_timer_get_time() - pass_t0);
+        if (us > s_fan_pass_us_max) {
+            s_fan_pass_us_max = us;
         }
     }
     xSemaphoreGive(s_lens_mtx);
@@ -3505,6 +3628,7 @@ bool pharos_ui_ring_toggle(unsigned i)
         return false; /* refused - the last watch cannot be switched off */
     }
     ring_save();
+    tower_sync_listeners();
     ESP_LOGI(TAG, "watchtower: %s %s (%ums a lap)", s_tower.w[i].name,
              s_tower.w[i].armed ? "on" : "off",
              (unsigned)ptw_lap_ms(&s_tower));
@@ -3530,6 +3654,7 @@ bool pharos_ui_ring_running(void) { return s_tower_on; }
 
 void pharos_ui_ring_set_running(bool on)
 {
+    s_ring_paused_by_hand = !on; /* a deliberate pause is not timed out */
     s_tower_on = on;
     if (!on) {
         lens_halt();
@@ -3872,9 +3997,8 @@ static void tower_rotate(void)
         static uint64_t s_preempt_us;
         pharos_disconnect_tally_t t;
         pharos_radio_disconnects(&t);
-        if (t.recent >= 6u && t.last_us && now - t.last_us < 2000000ull &&
-            (!live || strcmp(live->id, "wifi.watch") != 0) &&
-            now - s_preempt_us > 15000000ull) {
+        if (ptw_disconnect_trigger(t.recent, t.last_us, now, s_preempt_us) &&
+            (!live || strcmp(live->id, "wifi.watch") != 0)) {
             s_preempt_us = now;
             if (ptw_preempt(&s_tower, "wifi.watch", now)) {
                 pharos_lens_hint_channel(t.channel);
@@ -4130,6 +4254,14 @@ static const char *about_line(const pharos_lens_t *active)
     static char about[48];
     if (!active) {
         return "";
+    }
+    /* ONE CHECK OPEN BY HAND MEANS EVERY OTHER CHECK IS NOT RUNNING, and
+     * nothing on the glass said so: a device pocketed on one detector's
+     * face was a device watching for one thing. The line under the verdict
+     * says it, and the main loop goes back on guard after two minutes
+     * without a touch (see the idle block). */
+    if (!s_tower_on && s_tower.n && (active->caps & (PHAROS_CAP_WIFI_RX | PHAROS_CAP_BLE_SCAN))) {
+        return "other checks paused";
     }
     if (s_stop > 0 && (unsigned)s_stop < UI_MODE_TOOLS) {
         snprintf(about, sizeof(about), "%s", k_modes[s_stop].says);
@@ -4651,6 +4783,7 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
              s_motion.present ? "live" : "unavailable (no IMU answered)");
     tower_arm_all();
     ring_load();
+    tower_sync_listeners();
     batt_mode_load();
     pharos_hud_battery_mode(s_batt_mode);
     s_tower_on = s_fence_ok && s_tower.n > 0;
@@ -4703,7 +4836,12 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
             const bool input = (s_nav_pending >= 0) || (s_row_pending >= 0) ||
                                (s_home_tap >= 0);
             if (input) {
-                if (s_screen != 0) {
+                /* A DIMMED SCREEN IS STILL READABLE, so a tap on it is a
+                 * tap on what it shows and acts at once. Only a DARK one
+                 * swallows its first touch, which could not have been aimed
+                 * at anything. Dim swallowed too, so most uses of the
+                 * device began with a tap that did nothing. */
+                if (s_screen == 2) {
                     s_nav_pending = -1;
                     s_row_pending = -1;
                     s_home_tap = -1;
@@ -4711,6 +4849,36 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
                 screen_wake(true);
             } else if (!s_last_input_us) {
                 s_last_input_us = now;
+            } else if (!s_tower_on && s_tower.n && !s_ring_paused_by_hand &&
+                       (s_view == VIEW_LIVE || s_view == VIEW_DETAIL ||
+                        s_view == VIEW_OPENED) &&
+                       now - s_last_input_us > CHECK_IDLE_US) {
+                /* BACK ON GUARD BY ITSELF. A check opened by hand stops the
+                 * rotation, and nothing ever started it again: left on one
+                 * detector's face for the afternoon, the device watched for
+                 * one thing. Two minutes without a touch and it returns to
+                 * where the check was opened from and resumes. Finding a
+                 * transmitter and the drills are things somebody is doing,
+                 * not things left open, and are exempt. */
+                const pharos_lens_t *open = pharos_lens_active();
+                const bool exempt = open && (strcmp(open->id, "wifi.locate") == 0 ||
+                                             strncmp(open->id, "train.", 6) == 0);
+                if (!exempt) {
+                    s_last_input_us = now;
+                    if (s_stop > 0 && (unsigned)s_stop < UI_MODE_N && k_modes[s_stop].members) {
+                        go_stop(s_stop, 1);
+                    } else {
+                        go_home();
+                    }
+                    s_tower_on = true;
+                    ESP_LOGI(TAG, "left open for two minutes: watching everything again");
+                    if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+                        pharos_hud_toast("watching everything again");
+                        pharos_bsp_display_unlock();
+                    }
+                } else {
+                    s_last_input_us = now;
+                }
             } else if (pharos_theme_saver() && s_view != VIEW_GUIDE) {
                 const uint64_t idle = now - s_last_input_us;
                 if (s_screen == 0 && idle > SAVER_DIM_US) {
