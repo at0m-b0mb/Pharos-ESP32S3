@@ -63,6 +63,12 @@ void psg_reopen(psg_t *b, int index, uint64_t now_us)
     it->alerted_conf = 0;
     it->first_us = now_us;
     it->last_us = now_us;
+    /* THE NEW EPISODE EARNS ITS OWN GRADE. A note only ever raises an
+     * entry's confidence, so a network attacked for certain an hour ago
+     * kept HIGH - and the first, merely possible, sign of a second episode
+     * interrupted with the full alarm (seen on the bench, 2026-12-01: the
+     * alert fired at SUSPICIOUS 60). The note that follows sets it afresh. */
+    it->conf = (uint8_t)PH_CONF_LOW;
 }
 
 bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,

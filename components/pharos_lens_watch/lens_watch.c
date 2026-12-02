@@ -321,12 +321,16 @@ static void watch_survey_now(void)
     (void)watch_retune();
 }
 
-static void watch_tick(uint32_t dt_ms)
+/* JUDGE WHAT HAS BEEN HEARD, and publish it. Caller holds s_lock.
+ *
+ * Split out of the tick because Watch is now judged in two places: by its
+ * own tick while it holds the radio, and by on_judge on the analytics task
+ * while it does not - which is most of the time, and is what turns "the
+ * frames reached the engine" into "the device said so". Nothing in here
+ * touches the radio; the lock-on state machine stays in the tick, which
+ * only the lens holding the radio gets. */
+static void watch_evaluate(uint64_t now, uint32_t dt_ms, bool active, pw_verdict_t *out)
 {
-    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
-        return;
-    }
-    const uint64_t now = (uint64_t)esp_timer_get_time();
     const uint8_t chan = pharos_radio_channel();
     /* Fifteen seconds, not ten.
      *
@@ -358,11 +362,13 @@ static void watch_tick(uint32_t dt_ms)
     if (!judged) {
         judged = chan;
     }
-    uint16_t yield = pharos_bus_yield_permil(&s_bus);
-    {
-        const uint16_t air = pharos_radio_air_yield_permil(win);
-        if (air < yield) {
-            yield = air;
+    /* The ring's yield as the ledger saw it, and - while this lens owns the
+     * ring - its own count too, whichever is worse. */
+    uint16_t yield = pharos_radio_air_yield_permil(win);
+    if (active) {
+        const uint16_t own = pharos_bus_yield_permil(&s_bus);
+        if (own < yield) {
+            yield = own;
         }
     }
     pw_context_t ctx = {
@@ -407,11 +413,34 @@ static void watch_tick(uint32_t dt_ms)
     s_verdict = v;
     /* Once, here, so every case-file row describes the same moment. */
     pat_evaluate(&s_attrib, v.src, &s_attrib_verdict);
-    const uint8_t pressure = v.channel;
-    if (pressure) {
-        s_last_pressure = pressure;
+    if (v.channel) {
+        s_last_pressure = v.channel;
     }
     s_last_band = v.band;
+    *out = v;
+}
+
+/* Judged while NOT holding the radio: on the analytics task, a few times a
+ * second, from the frames overheard under whichever lens does hold it. */
+static void watch_judge(uint64_t now_us)
+{
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
+        return;
+    }
+    pw_verdict_t v;
+    watch_evaluate(now_us, 250u, false, &v);
+    xSemaphoreGive(s_lock);
+}
+
+static void watch_tick(uint32_t dt_ms)
+{
+    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
+        return;
+    }
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    pw_verdict_t v;
+    watch_evaluate(now, dt_ms, true, &v);
+    const uint8_t pressure = v.channel;
     xSemaphoreGive(s_lock);
     s_since_retune_ms += dt_ms;
 
@@ -906,6 +935,7 @@ static const pharos_lens_t k_watch = {
     /* Every management frame, whoever holds the radio. */
     .wants = PHAROS_WANT_MGMT_ALL,
     .on_arm = watch_arm,
+    .on_judge = watch_judge,
     .ingest = watch_ingest,
     .stage_report = k_watch_stage,
     .display = k_watch_display,

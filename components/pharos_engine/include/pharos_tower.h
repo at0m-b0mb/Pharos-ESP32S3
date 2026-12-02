@@ -270,6 +270,19 @@ int ptw_live_hostile(const ptw_state_st *s, uint64_t now_us, uint64_t within_us)
 bool ptw_disconnect_trigger(uint32_t recent, uint64_t last_us, uint64_t now_us,
                             uint64_t last_fire_us);
 
+/* THE RADIO MAY BE TAKEN OUT OF TURN ONLY SO OFTEN. A hand-over costs every
+ * other watch a slice, and anything that can trigger one can be baited by
+ * somebody who wants the device to stare at one channel: so at most one in
+ * fifteen seconds and three in any minute, whatever asked. */
+#define PTW_GRAB_MAX 3u
+#define PTW_GRAB_WINDOW_US 60000000ull
+typedef struct {
+    uint64_t t[PTW_GRAB_MAX]; /* the last grabs, 0 = unused */
+} ptw_grabs_t;
+bool ptw_grab_allowed(const ptw_grabs_t *g, uint64_t now_us);
+void ptw_grab_note(ptw_grabs_t *g, uint64_t now_us);
+uint64_t ptw_grab_last(const ptw_grabs_t *g);
+
 /* HAND THE RADIO TO `id` NOW, out of turn: the radio reported disconnects
  * and the watch that judges them is not listening. A fresh slice starts.
  * Returns true when the watch is armed (whether or not the cursor moved:

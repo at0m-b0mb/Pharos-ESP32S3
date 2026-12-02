@@ -423,6 +423,8 @@ static int cli_air(int argc, char **argv)
         pharos_ui_fan_stats(&ev, &over, &pass);
         printf("fan-out   : %lu to the active lens, %lu overheard, longest pass %lu us\n",
                (unsigned long)ev, (unsigned long)over, (unsigned long)pass);
+        printf("rx task   : %lu B of stack never used\n",
+               (unsigned long)pharos_ui_rx_stack_min());
     }
     return 0;
 }
