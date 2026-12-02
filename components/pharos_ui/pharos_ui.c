@@ -48,6 +48,7 @@
 #include "pharos_radio.h"
 #include "pharos_lens.h"
 #include "pharos_fan.h"
+#include "pharos_range.h"
 
 static const char *TAG = "ui";
 
@@ -358,6 +359,134 @@ static void screen_wake(bool by_touch)
  * particular lens holds the radio - so the UI notes it beside the book,
  * index for index (the book never reorders or evicts). */
 static const char *s_item_src[PSG_MAX];
+
+/* ---- THE DRILL: THE DEVICE TESTS ITSELF -------------------------------
+ *
+ * Nobody can check that a smoke alarm works by waiting for a fire, and the
+ * owner of this device cannot check it by attacking their own network for
+ * every kind of attack it claims to catch. So it can play one to itself:
+ * the training generator's frames (pharos_range.c - the same traffic the
+ * engines are host-tested against) are fed into the SAME path a received
+ * frame takes - the fan-out, every listening engine, the ring, the hand-over,
+ * the alert, the sound, the card, the all-clear - in real time, stamped with
+ * the real clock. Nothing is transmitted; no radio call is made at all.
+ *
+ * IT MUST NEVER BE MISTAKEN FOR THE ROOM. That happened once with the
+ * training lenses and is the worst failure this project can have. So every
+ * finding noted while a drill runs is marked, and the card, the home face
+ * and the log all say DRILL for as long as it exists.
+ *
+ * One producer (the UI task, in drill_tick), one consumer (the pump). */
+#define DRILL_RING 256u
+EXT_RAM_BSS_ATTR static pharos_event_t s_drill_slots[DRILL_RING];
+static pharos_bus_t s_drill_bus;
+static bool s_drill_ready;
+static bool s_drill_on;            /* frames are still being fed          */
+static uint64_t s_drill_end_us;    /* when the last frame was fed         */
+static pr_range_t s_drill;
+static pharos_event_t s_drill_next;
+static bool s_drill_have;
+static uint64_t s_drill_t0_us, s_drill_v0_us;
+static uint32_t s_drill_fed;
+static bool s_item_drill[PSG_MAX]; /* this finding came from a drill      */
+static uint64_t s_drill_clear_us;  /* a stop asked for: clear at this time */
+static void drill_clear_now(void);
+
+/* A finding belongs to the drill if it was noted while frames were being
+ * fed, or in the quarter-minute after (verdicts trail the frames). */
+static bool drill_in_effect(uint64_t now)
+{
+    return s_drill_on || (s_drill_end_us && now - s_drill_end_us < 20000000ull);
+}
+
+bool pharos_ui_drill_running(void) { return s_drill_on; }
+
+bool pharos_ui_drill_start(unsigned scenario)
+{
+    if (scenario >= (unsigned)PR_SCENARIO_COUNT) {
+        return false;
+    }
+    if (!s_drill_ready) {
+        s_drill_ready = pharos_bus_init(&s_drill_bus, s_drill_slots, DRILL_RING);
+        if (!s_drill_ready) {
+            return false;
+        }
+    }
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    pr_config_t cfg = {
+        .scenario = (pr_scenario_t)scenario,
+        .seed = (uint32_t)now,
+        .dwell_permil = 1000,
+        .intensity = 750,
+    };
+    pr_range_init(&s_drill, &cfg);
+    s_drill_have = pr_range_next(&s_drill, &s_drill_next);
+    s_drill_v0_us = s_drill_have ? s_drill_next.t_us : 0;
+    s_drill_t0_us = now;
+    s_drill_fed = 0;
+    s_drill_end_us = 0;
+    s_drill_on = s_drill_have;
+    ESP_LOGW(TAG, "DRILL: playing '%s' to myself - nothing here is the room",
+             pr_scenario_name((pr_scenario_t)scenario));
+    return s_drill_on;
+}
+
+/* Feed the frames that are due. Called every UI tick. */
+static void drill_tick(uint64_t now)
+{
+    if (!s_drill_on) {
+        return;
+    }
+    unsigned k = 0;
+    while (s_drill_have && (s_drill_next.t_us - s_drill_v0_us) <= (now - s_drill_t0_us)) {
+        /* The real clock, strictly increasing: the engines reason about
+         * order and age, and a frame from a virtual clock years in the past
+         * would simply be out of every window. */
+        s_drill_next.t_us = now + k++;
+        if (s_drill_next.type == PHAROS_EV_DOT11 && !s_drill_next.u.dot11.ap_channel &&
+            s_drill_next.u.dot11.type == PHAROS_FT_MGMT &&
+            (s_drill_next.u.dot11.subtype == PHAROS_ST_BEACON ||
+             s_drill_next.u.dot11.subtype == PHAROS_ST_PROBE_RESP)) {
+            s_drill_next.u.dot11.ap_channel = s_drill_next.u.dot11.channel;
+        }
+        /* The drill's networks are all called DRILL-NET, so the title on
+         * the card says what this is even before the pill is read. */
+        if (s_drill_next.type == PHAROS_EV_DOT11 &&
+            s_drill_next.u.dot11.type == PHAROS_FT_MGMT &&
+            (s_drill_next.u.dot11.subtype == PHAROS_ST_BEACON ||
+             s_drill_next.u.dot11.subtype == PHAROS_ST_PROBE_RESP)) {
+            memcpy(s_drill_next.u.dot11.ssid, "DRILL-NET", 9);
+            s_drill_next.u.dot11.ssid_len = 9;
+        }
+        (void)pharos_bus_push(&s_drill_bus, &s_drill_next);
+        s_drill_fed++;
+        s_drill_have = pr_range_next(&s_drill, &s_drill_next);
+        if (k >= 32u) {
+            break; /* the rest next tick: never a burst the ring cannot hold */
+        }
+    }
+    if (!s_drill_have) {
+        s_drill_on = false;
+        s_drill_end_us = now;
+        ESP_LOGW(TAG, "DRILL: %u frames played; what is on the glass now is the drill's",
+                 (unsigned)s_drill_fed);
+    }
+}
+
+/* A stopped drill is cleared LATER, not at once. Its frames are still inside
+ * the engines' windows for a quarter of a minute, so clearing straight away
+ * only let the same verdict latch again - this time with the drill's mark
+ * gone, as a real-looking alert (photographed on the first try). So a stop
+ * ends the feeding, keeps everything marked, and wipes it once the windows
+ * have drained. */
+static void drill_pending_clear(uint64_t now)
+{
+    if (s_drill_clear_us && now >= s_drill_clear_us) {
+        s_drill_clear_us = 0;
+        drill_clear_now();
+    }
+}
+
 /* WHAT EACH WATCH SAID WAS UNDER ATTACK, captured the tick its reading
  * crossed ELEVATED so the latch note that follows can name it. */
 static struct {
@@ -1471,6 +1600,9 @@ static void paint_home(void)
             snprintf(say2, sizeof(say2), "receive-only not proven");
         } else if (!s_tower_on && s_tower.n) {
             snprintf(say2, sizeof(say2), "tap me to start watching");
+        } else if (worst && (worst - s_sight.it) < (int)PSG_MAX &&
+                   s_item_drill[worst - s_sight.it]) {
+            snprintf(say2, sizeof(say2), "this is a drill - all is well");
         } else if (first_look) {
             snprintf(say2, sizeof(say2), "give me a minute");
         } else if (attack_stopped) {
@@ -2327,8 +2459,51 @@ static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
                                : (!it->has_addr && strncmp(it->name, name, PSG_NAME - 1) == 0); /* as the book stores it */
         if (same) {
             if (!s_item_src[i]) s_item_src[i] = src;
+            /* Noted while a drill is in effect: it is the drill's, and
+             * says so for as long as it is on the glass. A real finding
+             * noted outside one clears the mark. */
+            s_item_drill[i] = drill_in_effect(now);
             break;
         }
+    }
+}
+
+/* Stop a drill and take what it left off the glass: its findings are
+ * acknowledged and the latches it raised are cleared. */
+void pharos_ui_drill_stop(void)
+{
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    s_drill_on = false;
+    s_drill_have = false;
+    s_drill_end_us = now;               /* still in effect while windows drain */
+    s_drill_clear_us = now + 18000000ull;
+    ESP_LOGW(TAG, "DRILL: stopped; its findings clear in 18 s, once the engines' "
+                  "windows have drained");
+}
+
+static void drill_clear_now(void)
+{
+    bool any = false;
+    for (unsigned i = 0; i < s_sight.n && i < PSG_MAX; i++) {
+        if (s_item_drill[i]) {
+            s_sight.it[i].acked = true;
+            s_item_drill[i] = false;
+            any = true;
+        }
+    }
+    if (any) {
+        ptw_acknowledge(&s_tower);
+        s_voice_resync = true; /* the keeper does not cheer its own drill */
+    }
+    /* A drill's card still on the glass goes with it. */
+    if (s_view == VIEW_ALERT || s_view == VIEW_ITEM) {
+        s_item = -1;
+        s_view = VIEW_HOME;
+    }
+    ESP_LOGW(TAG, "DRILL: over%s", any ? "; its findings are cleared" : "");
+    if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+        pharos_hud_toast("drill over");
+        pharos_bsp_display_unlock();
     }
 }
 
@@ -3207,6 +3382,16 @@ unsigned pharos_ui_pump(void)
                 pharos_fan_deliver(&ev, lens, &s_fan);
                 n++;
             }
+        }
+    }
+    /* The drill's frames, if one is playing: the same fan-out as a frame
+     * off the air, to the lens holding the radio and to every listener. */
+    if (s_drill_ready) {
+        pharos_event_t ev;
+        const pharos_lens_t *act = (lens && lens->on_event) ? lens : NULL;
+        while (n < 256 && pharos_bus_pop(&s_drill_bus, &ev)) {
+            pharos_fan_deliver(&ev, act, &s_fan);
+            n++;
         }
     }
     /* JUDGE THE LISTENERS THAT ARE NOT HOLDING THE RADIO, four times a
@@ -4329,6 +4514,15 @@ static void paint_card(void)
             }
         }
     }
+    /* A drill's finding says so, on the pill and under the text, whatever
+     * state it is in: the words above are the real ones - that is what is
+     * being tested - but nobody may read this card as the room. */
+    if (s_item >= 0 && s_item < (int)PSG_MAX && s_item_drill[s_item]) {
+        static char dk[32];
+        snprintf(dk, sizeof(dk), "DRILL - %.20s", kicker);
+        snprintf(kicker, sizeof(kicker), "%s", dk);
+        hint = "this is only a drill";
+    }
     struct pharos_hud_card c = {
         .kicker = kicker,
         .rgb = rgb,
@@ -4993,6 +5187,8 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
                 screen_set(0);
             }
         }
+        drill_tick(now);
+        drill_pending_clear(now);
         attack_latch_tick();
         alert_check(now);
         {

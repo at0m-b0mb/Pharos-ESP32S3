@@ -39,6 +39,7 @@ unsigned pharos_lens_roster_count(void);
 #include "pharos_lens.h"
 #include "pharos_radio.h"
 #include "pharos_air.h"
+#include "pharos_range.h"
 #include "pharos_region.h"
 #include "pharos_aegis.h"
 #include "pharos_harvest.h"
@@ -855,6 +856,35 @@ static int cli_rows(int argc, char **argv)
     return 0;
 }
 
+/* `drill` - the device tests itself: a training scenario played through the
+ * real detection and alert path, nothing transmitted. `drill` lists them,
+ * `drill <n>` plays one, `drill stop` ends it and clears what it left. */
+static int cli_drill(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("drill: play an attack to myself (nothing is transmitted)\n");
+        for (unsigned i = 0; i < (unsigned)PR_SCENARIO_COUNT; i++) {
+            printf("  drill %u   %s - %s\n", i, pr_scenario_name((pr_scenario_t)i),
+                   pr_scenario_teaches((pr_scenario_t)i));
+        }
+        printf("  drill stop   end it and clear its findings\n");
+        return 0;
+    }
+    if (strcmp(argv[1], "stop") == 0) {
+        pharos_ui_drill_stop();
+        printf("drill: stopped\n");
+        return 0;
+    }
+    const unsigned n = (unsigned)strtoul(argv[1], NULL, 10);
+    if (!pharos_ui_drill_start(n)) {
+        printf("drill: no such scenario (try `drill`)\n");
+        return 1;
+    }
+    printf("drill: playing '%s' - everything it raises is marked DRILL\n",
+           pr_scenario_name((pr_scenario_t)n));
+    return 0;
+}
+
 static int cli_guide(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -1062,6 +1092,14 @@ void pharos_console_start(void)
         .func = &cli_guide,
     };
     esp_console_cmd_register(&guide);
+
+    const esp_console_cmd_t drill = {
+        .command = "drill",
+        .help = "play an attack to myself through the real alert path (no transmission)",
+        .hint = "[n|stop]",
+        .func = &cli_drill,
+    };
+    esp_console_cmd_register(&drill);
 
     const esp_console_cmd_t motion = {
         .command = "motion",

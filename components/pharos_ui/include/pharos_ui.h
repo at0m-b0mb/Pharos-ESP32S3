@@ -129,6 +129,14 @@ void pharos_ui_fan_stats(uint32_t *events, uint32_t *overheard, uint32_t *pass_u
 /* The least stack, in bytes, the analytics task has ever had left. */
 uint32_t pharos_ui_rx_stack_min(void);
 
+/* THE DRILL: play one of the training generator's scenarios (pr_scenario_t)
+ * through the device's real detection, alert, sound and screen path, in real
+ * time, with nothing transmitted. Everything it raises is marked DRILL.
+ * stop() ends it and clears what it left. */
+bool pharos_ui_drill_start(unsigned scenario);
+void pharos_ui_drill_stop(void);
+bool pharos_ui_drill_running(void);
+
 #ifdef __cplusplus
 }
 #endif
