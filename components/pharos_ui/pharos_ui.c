@@ -4946,8 +4946,11 @@ static void paint_check(const pharos_lens_t *active)
                         : active->summary;
     const char *action = (active->on_select && active->action) ? active->action()
                                                                : NULL;
+    /* What a tap does from here, in the words of where it goes: a check
+     * opens WHO AND WHAT; a tool opens its own list (see check_open_more). */
     const char *hint = d.simulated ? "this is only a drill"
-                                   : "tap me: who and what";
+                     : (ck || !active->row) ? "tap me: who and what"
+                                            : "tap me: open the list";
     struct pharos_hud_card c = {
         .kicker = kicker,
         .rgb = k_rgb[lv],
