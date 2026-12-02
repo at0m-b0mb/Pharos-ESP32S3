@@ -92,6 +92,28 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
 
 uint8_t pt_ceiling(const pt_context_t *ctx, const pt_profile_t *profile);
 
+/* THE WORST SAME-NAME GROUP IN A WHOLE TABLE.
+ *
+ * Groups the table by name, judges every group of two or more, and returns
+ * the worst. The ceiling of each group is keyed to the channel of its
+ * SUSPECT - the member that does not belong - because that is the radio the
+ * claim is about: the genuine access point's posture is a fact collected
+ * over many visits, but "this copy is really here, behaving like this" is
+ * only as good as the time spent on the copy's own channel. So `dwell` is
+ * asked for the suspect's channel (the receiver's share of it, per mille),
+ * and a twin overheard in passing is a finding that needs camping to
+ * become an alarm.
+ *
+ * `first` receives the table index of one member of the worst group (its
+ * name is the group's), `genuine` the index of a member that is NOT the
+ * suspect (the network being copied; the same as `first` when it cannot
+ * tell), `suspect_at` the suspect's own index. Returns false - and a
+ * zeroed verdict - when no group has two members. */
+typedef uint16_t (*pt_dwell_fn)(uint8_t channel, void *arg);
+bool pt_worst(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
+              pt_dwell_fn dwell, void *arg, pt_verdict_t *out,
+              unsigned *first, unsigned *genuine, unsigned *suspect_at);
+
 const char *pt_band_name(pt_band_t band);
 const char *pt_band_advice(pt_band_t band);
 

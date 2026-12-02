@@ -34,6 +34,9 @@ static const pharos_lens_t k_bad = { .id = "t.bad", .name = "B", .on_event = a_e
 static const pharos_lens_t k_mute = { .id = "t.mute", .name = "M",
                                       .wants = PHAROS_WANT_BEACON };
 
+/* Two lenses that are two faces of one table: the same handler. */
+static const pharos_lens_t k_w2 = { .id = "t.watch.face", .name = "W2", .on_event = w_event };
+
 static pharos_event_t dot11(uint8_t type, uint8_t subtype)
 {
     pharos_event_t ev;
@@ -235,8 +238,39 @@ static void test_fan_watch_overhears(void)
     pharos_lens_reset_for_test();
 }
 
+/* Census and Twin share one table and one on_event. With Twin listening
+ * and Census holding the radio, a beacon used to be due to both - and both
+ * are the same function writing the same record, so every count doubled. */
+static void test_fan_one_handler_hears_once(void)
+{
+    banner("fan: two lenses sharing one handler hear each event once");
+    pharos_lens_reset_for_test();
+    s_a_events = s_w_events = s_x_events = 0;
+    pharos_lens_listen(&k_w, true);
+    pharos_fan_stats_t st;
+    memset(&st, 0, sizeof st);
+    pharos_event_t ev = dot11(PHAROS_FT_MGMT, PHAROS_ST_BEACON);
+
+    /* The other face of the same table holds the radio. */
+    pharos_fan_deliver(&ev, &k_w2, &st);
+    CHECK_EQ(s_w_events, 1u);
+    CHECK(st.events == 1u && st.overheard == 0u,
+          "delivered to the active face, not overheard as well (%u/%u)",
+          (unsigned)st.events, (unsigned)st.overheard);
+
+    /* A lens with a different handler holds the radio: the listener hears. */
+    pharos_fan_deliver(&ev, &k_a, &st);
+    CHECK_EQ(s_w_events, 2u);
+    CHECK_EQ(s_a_events, 1u);
+
+    /* Nobody holds the radio: the listener still hears, once. */
+    pharos_fan_deliver(&ev, NULL, &st);
+    CHECK_EQ(s_w_events, 3u);
+}
+
 void test_fan(void)
 {
+    test_fan_one_handler_hears_once();
     test_fan_classes();
     test_fan_registry();
     test_fan_delivery();
