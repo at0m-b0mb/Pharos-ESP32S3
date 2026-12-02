@@ -20,6 +20,51 @@ static bool same_addr(const psg_item_t *it, const uint8_t addr[6])
 
 static int rank(uint8_t cat);
 
+/* DEDUPLICATE ON THE ADDRESS WHERE THERE IS ONE, ON THE NAME WHERE THERE IS
+ * NOT - and never across the line between an attack and a device. An attack
+ * entry carries its VICTIM's address, and the victim may well be a camera
+ * the book already lists by that same address; the attack is a second entry,
+ * not a rename of the camera (found in review). */
+static bool psg_match(const psg_item_t *it, pcat_cat_t cat, const char *name,
+                      const uint8_t addr[6])
+{
+    const bool it_attack = (it->cat == (uint8_t)PCAT_ATTACK);
+    if (it_attack != (cat == PCAT_ATTACK)) {
+        return false;
+    }
+    if (addr && it->has_addr) {
+        return same_addr(it, addr);
+    }
+    return !addr && !it->has_addr && name &&
+           strncmp(it->name, name, PSG_NAME - 1) == 0;
+}
+
+int psg_find(const psg_t *b, pcat_cat_t cat, const char *name, const uint8_t addr[6])
+{
+    if (!b || cat >= PCAT_N) {
+        return -1;
+    }
+    for (unsigned i = 0; i < b->n; i++) {
+        if (psg_match(&b->it[i], cat, name, addr)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+void psg_reopen(psg_t *b, int index, uint64_t now_us)
+{
+    if (!b || index < 0 || (unsigned)index >= b->n) {
+        return;
+    }
+    psg_item_t *it = &b->it[index];
+    it->acked = false;
+    it->alerted_us = 0;
+    it->alerted_conf = 0;
+    it->first_us = now_us;
+    it->last_us = now_us;
+}
+
 bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
               const uint8_t addr[6], uint64_t now_us)
 {
@@ -39,11 +84,7 @@ bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
      * cameras collapse into one. */
     for (unsigned i = 0; i < b->n; i++) {
         psg_item_t *it = &b->it[i];
-        const bool hit = (addr && it->has_addr)
-                       ? same_addr(it, addr)
-                       : (!addr && !it->has_addr && name &&
-                          strncmp(it->name, name, PSG_NAME - 1) == 0);
-        if (!hit) {
+        if (!psg_match(it, cat, name, addr)) {
             continue;
         }
         it->last_us = now_us;
@@ -66,8 +107,12 @@ bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
              * named by its line, so that one stays. */
             snprintf(it->name, sizeof(it->name), "%s", name);
         }
-        if (!it->has_addr) {
-            it->acked = false; /* noted again: a new episode */
+        /* Noted again: a new episode - except for an attack, whose episodes
+         * are decided by whoever watches the air (psg_reopen), because a
+         * flood that keeps raising its peak is ONE episode and must not pop
+         * its card back up on every new high. */
+        if (!it->has_addr && it->cat != (uint8_t)PCAT_ATTACK) {
+            it->acked = false;
         }
         return false;
     }
@@ -160,7 +205,11 @@ void psg_acknowledge(psg_t *b)
         return;
     }
     for (unsigned i = 0; i < b->n; i++) {
-        if (!b->it[i].has_addr) {
+        /* Attacks are acknowledged whether or not they name a network: the
+         * address on an attack entry is the victim's, kept so the card can
+         * say which network, and it must not make the finding un-clearable
+         * the way a tracker's address (a device still out there) does. */
+        if (!b->it[i].has_addr || b->it[i].cat == (uint8_t)PCAT_ATTACK) {
             b->it[i].acked = true;
         }
     }

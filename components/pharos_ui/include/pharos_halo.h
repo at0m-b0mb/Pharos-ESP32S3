@@ -83,6 +83,7 @@
 
 #include "pharos_lens.h"
 #include "pharos_round.h"
+#include <stddef.h>
 #include "pharos_style.h"
 
 #ifdef __cplusplus
@@ -190,6 +191,14 @@ typedef enum {
     PH_PROP_N
 } ph_prop_t;
 ph_prop_t ph_prop_of(unsigned cat, const char *name);
+
+/* THE ATTACK'S NAME, WITH ITS VICTIM. "Deauth: Home-WiFi ch6" when the
+ * watch knows the network under attack, "Deauth: unnamed net ch6" when it
+ * knows only the address and channel, else the watch's own plain words
+ * (`say`). Fits PSG_NAME (27 usable) for any SSID: the name is cut at 14
+ * characters, which is what the card's title step holds beside "ch13". */
+void ph_attack_name(const char *watch_id, const char *say, const char *ssid,
+                    unsigned channel, char *out, size_t cap);
 
 /* The prop image on the card: its size and where it sits (relative to the
  * centre of the glass), to the right of the keeper's lamp. */

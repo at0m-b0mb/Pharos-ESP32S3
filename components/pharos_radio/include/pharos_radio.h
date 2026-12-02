@@ -124,6 +124,26 @@ typedef struct {
 
 void pharos_radio_stats(pharos_radio_stats_t *out);
 
+/* DISCONNECT FRAMES, COUNTED WHOEVER HOLDS THE RADIO.
+ *
+ * Every frame goes to ONE lens - the active one - and six of the seven
+ * watches in the default ring do not count disconnects. So a flood that
+ * started while Twin or Roster held the radio was parsed, discarded, and
+ * found only when Watch's turn came round, up to thirty seconds later. This
+ * tally lives in the receive callback itself: a count over the last two
+ * seconds, where the newest was heard and what it claimed to be, so the
+ * ring can hand the radio to Watch the moment the air turns hostile. It is
+ * a trigger, not a verdict - Watch still judges. */
+typedef struct {
+    uint32_t recent;     /* disconnect frames in the last ~2 s        */
+    uint64_t last_us;    /* when the newest was heard, 0 = never      */
+    uint8_t channel;     /* receiver channel at that moment           */
+    uint8_t claimed[6];  /* the address the newest claimed to be from */
+    bool broadcast;      /* the newest was aimed at everybody         */
+} pharos_disconnect_tally_t;
+
+void pharos_radio_disconnects(pharos_disconnect_tally_t *out);
+
 /* The fence's own view of itself, for the self-audit lens and the boot log.
  * A firmware image that cannot fill this in honestly should not ship. */
 typedef struct {

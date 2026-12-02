@@ -286,6 +286,54 @@ static void test_tower_rotation(void)
 }
 
 /* THE RULE THAT MAKES THE ROTATION SAFE. */
+/* The newest hostile frame, "is it still happening", the lens's own hold
+ * past the cap, and the radio handed over out of turn. */
+static void test_tower_hostile_and_preempt(void)
+{
+    banner("tower: hostile frames, liveness, lens hold, pre-emption");
+    ptw_state_st s;
+    arm_six(&s);
+    uint64_t t = T0;
+    bool changed = false;
+    int who = ptw_turn(&s, t, false, &changed);
+    CHECK_EQ(who, 0);
+
+    CHECK_EQ(ptw_live_hostile(&s, t, 10ull * SEC), -1);
+    ptw_hostile(&s, "wifi.watch", t + 3ull * SEC);
+    ptw_hostile(&s, "wifi.watch", t + 1ull * SEC); /* older: ignored */
+    CHECK(s.w[0].hostile_us == t + 3ull * SEC, "the newest hostile frame is kept");
+    CHECK_EQ(ptw_live_hostile(&s, t + 5ull * SEC, 10ull * SEC), 0);
+    CHECK_EQ(ptw_live_hostile(&s, t + 20ull * SEC, 10ull * SEC), -1);
+    ptw_acknowledge(&s);
+    CHECK(s.w[0].hostile_us == t + 3ull * SEC, "acknowledge does not forget when");
+
+    /* A lens hold outlives the slice cap. */
+    s.lens_hold = true;
+    for (unsigned i = 0; i < PTW_MAX_HOLD_SLICES + 3u; i++) {
+        t += 5ull * SEC;
+        who = ptw_turn(&s, t, true, &changed);
+        CHECK_EQ(who, 0);
+    }
+    CHECK(!changed, "the lens hold is not capped");
+    s.lens_hold = false;
+    t += 5ull * SEC;
+    who = ptw_turn(&s, t, true, &changed);
+    CHECK(who != 0 && changed, "without the lens hold the cap applies at once");
+
+    /* Pre-emption: the radio goes to Watch now, with a fresh slice. */
+    const unsigned before = s.w[0].visits;
+    CHECK(ptw_preempt(&s, "wifi.watch", t + 1ull * SEC), "pre-empted");
+    CHECK_EQ((int)s.cursor, 0);
+    CHECK(s.w[0].visits == before + 1u, "a visit is counted");
+    CHECK(s.handover_us == t + 1ull * SEC, "a fresh slice starts");
+    CHECK(ptw_preempt(&s, "wifi.watch", t + 2ull * SEC), "already there: still a fresh slice");
+    CHECK(s.handover_us == t + 2ull * SEC, "the slice restarted");
+    CHECK(!ptw_preempt(&s, "no.such", t), "an unknown id does nothing");
+    who = ptw_turn(&s, t + 2ull * SEC, false, &changed);
+    CHECK_EQ(who, 0);
+    CHECK(!changed, "mid-slice after a pre-emption: it keeps the radio");
+}
+
 static void test_tower_holds_on_evidence(void)
 {
     banner("tower: it does not walk away from an attack to keep a rota tidy");
@@ -700,5 +748,6 @@ void test_tower(void)
     test_tower_rotation();
     test_tower_holds_on_evidence();
     test_tower_hold_cannot_starve_the_ring();
+    test_tower_hostile_and_preempt();
     test_tower_empty();
 }

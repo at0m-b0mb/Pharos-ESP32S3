@@ -102,6 +102,10 @@ static uint8_t s_operator_channel;
 
 static uint32_t s_lock_ms;    /* time left camped, 0 = surveying   */
 static uint32_t s_survey_ms;  /* time spent surveying since a lock */
+static uint8_t s_last_pressure; /* the channel the last verdict named */
+static pw_band_t s_last_band;   /* the last verdict's band, across a mount */
+static bool s_survey_asked;     /* the operator typed `watch survey`     */
+static uint32_t s_since_retune_ms;
 static bool s_manual;         /* the operator took the wheel       */
 static uint32_t s_log_accum_ms;
 
@@ -130,6 +134,20 @@ static bool watch_mount(void)
     s_camp_requested = s_operator_camp;
     s_camp_channel = s_operator_channel;
     s_manual = s_operator_camp;
+    /* BACK MID-ATTACK: STAND WHERE THE FRAMES WERE. A mount used to start
+     * every turn hopping, so a watch that left an attack camped came back
+     * surveying and spent a sweep finding it again. If the engine heard a
+     * hostile frame within the last twenty seconds, camp there at once. */
+    if (!s_operator_camp && !s_survey_asked && s_engine.last_hostile_us &&
+        s_last_pressure && s_last_band >= PW_BAND_ELEVATED) {
+        const uint64_t now = (uint64_t)esp_timer_get_time();
+        if (now - s_engine.last_hostile_us < 20000000ull) {
+            s_camp_requested = true;
+            s_camp_channel = s_last_pressure;
+            s_lock_ms = WATCH_LOCK_MS;
+        }
+    }
+    s_survey_asked = false;
     /* WHAT THE OPERATOR ASKED FOR IS NOT SESSION STATE.
      *
      * s_manual and s_camp_requested are a standing choice - "watch THIS
@@ -151,6 +169,19 @@ static bool watch_mount(void)
 
 static bool watch_start(void)
 {
+    /* The ring may have handed us the radio because it heard disconnects:
+     * camp on that channel now rather than surveying for a sweep first. */
+    {
+        const uint8_t hint = pharos_lens_take_channel_hint();
+        if (hint && !s_operator_camp) {
+            /* The ring's hint is fresher than anything a mount remembered;
+             * only an operator's own camp outranks it. */
+            s_camp_requested = true;
+            s_camp_channel = hint;
+            s_lock_ms = WATCH_LOCK_MS;
+            ESP_LOGI(TAG, "handed the radio with a hint: camping on channel %u", hint);
+        }
+    }
     pharos_scan_plan_t plan = s_camp_requested
                                   ? pharos_scan_plan_camp(s_camp_channel)
                                   : pharos_scan_plan_survey();
@@ -317,7 +348,12 @@ static void watch_tick(uint32_t dt_ms)
     /* Once, here, so every case-file row describes the same moment. */
     pat_evaluate(&s_attrib, v.src, &s_attrib_verdict);
     const uint8_t pressure = v.channel;
+    if (pressure) {
+        s_last_pressure = pressure;
+    }
+    s_last_band = v.band;
     xSemaphoreGive(s_lock);
+    s_since_retune_ms += dt_ms;
 
     /* The lock-on state machine. Deliberately outside the verdict mutex: it
      * restarts the radio, which is slow, and nothing else needs the lock held
@@ -333,14 +369,27 @@ static void watch_tick(uint32_t dt_ms)
             s_survey_ms = 0;
         } else if (v.band >= PW_BAND_ELEVATED) {
             /* Still worth watching: hold the channel rather than letting the
-             * timer drop us back into a survey mid-event. */
+             * timer drop us back into a survey mid-event. And stand where
+             * the verdict says the network IS: a hint or a memory camps on
+             * the receiver's channel, which can be the one next door. */
             s_lock_ms = WATCH_LOCK_MS;
+            if (pressure && pressure != pharos_radio_channel() &&
+                (v.families & PW_FAM_RATE) && s_since_retune_ms >= 3000u) {
+                ESP_LOGI(TAG, "moving the lock to channel %u, where the network is", pressure);
+                s_since_retune_ms = 0;
+                watch_camp_on(pressure);
+            }
         }
         return;
     }
 
     s_survey_ms += dt_ms;
-    if (s_survey_ms < WATCH_RELOCK_MS) {
+    /* A burst is its own argument: four disconnects in one second is not
+     * two busy channels competing, it is the thing this lens exists for,
+     * and waiting out the re-lock gate cost most of a slice (found on the
+     * bench: the first burst sat at SUSPICIOUS while the gate ran down). */
+    if (s_survey_ms < WATCH_RELOCK_MS &&
+        !(v.peak_second >= 4u && v.band >= PW_BAND_ELEVATED)) {
         return; /* do not thrash the radio between two busy channels */
     }
     /* Something is happening and we are only hearing a fourteenth of it. Go
@@ -348,6 +397,7 @@ static void watch_tick(uint32_t dt_ms)
      * count keeps the device from camping on one roaming client's timeout. */
     if (pressure && (v.families & PW_FAM_RATE) && !pharos_radio_is_camped()) {
         ESP_LOGI(TAG, "locking on to channel %u to raise the ceiling", pressure);
+        s_since_retune_ms = 0;
         watch_camp_on(pressure);
         s_lock_ms = WATCH_LOCK_MS;
     }
@@ -434,6 +484,7 @@ void pharos_lens_watch_survey(void)
     s_survey_ms = 0;
     s_camp_requested = false;
     s_operator_camp = false;
+    s_survey_asked = true; /* the next mount must not camp from memory */
     ESP_LOGI(TAG, "survey requested (operator); lock-on re-armed");
 }
 
@@ -519,6 +570,23 @@ static bool k_watch_display(struct pharos_lens_display *o)
     o->raw_score = v.raw_score;
     o->ceiling = v.ceiling;
     o->has_score = true;
+
+    /* What is under attack, for the ring and the book: the claimed network,
+     * its address and channel. Only while there is something to judge. */
+    if (v.observed && v.band >= PW_BAND_ELEVATED &&
+        (v.src[0] | v.src[1] | v.src[2] | v.src[3] | v.src[4] | v.src[5])) {
+        o->has_subject = true;
+        snprintf(o->subject, sizeof(o->subject), "%s", v.ssid);
+        memcpy(o->subject_addr, v.src, 6);
+        o->subject_channel = v.channel;
+    }
+    /* The frame clock only while there is something to judge: a lone
+     * disconnect from a healthy router is not an attack coming back. */
+    o->hostile_us = (v.band >= PW_BAND_ELEVATED) ? v.last_hostile_us : 0;
+    /* Keep the radio while the frames keep coming: the window holds the
+     * band up for fifteen seconds after the last one, so this ends by
+     * itself a quarter of a minute after the attack does. */
+    o->hold = (v.band >= PW_BAND_ELEVATED) && (v.families & PW_FAM_RATE);
 
     /* The context line: what is under pressure, and how hard we are looking.
      * "LOCKED" is not decoration - it is the operator's answer to a

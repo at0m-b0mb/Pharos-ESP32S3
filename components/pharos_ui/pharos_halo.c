@@ -344,7 +344,9 @@ static const ph_glyph_t k_g_attack = {
 
 const ph_glyph_t *ph_glyph_of_category(unsigned cat, const char *name)
 {
-    if (name && (strstr(name, "glasses") || strstr(name, "Glasses"))) {
+    /* Only a camera can be glasses: an attack named after a network called
+     * "Glasses" must keep the attack glyph. */
+    if (cat == 0u && name && (strstr(name, "glasses") || strstr(name, "Glasses"))) {
         return &k_g_glasses;
     }
     if (cat == 1u && name && (strstr(name, "Flipper") || strstr(name, "flipper") ||
@@ -394,6 +396,42 @@ ph_prop_t ph_prop_of(unsigned cat, const char *name)
         return PH_PROP_TOOLBOX;
     case 5:  return PH_PROP_LEAK;    /* PCAT_LEAK    */
     default: return PH_PROP_NONE;
+    }
+}
+
+void ph_attack_name(const char *watch_id, const char *say, const char *ssid,
+                    unsigned channel, char *out, size_t cap)
+{
+    if (!out || !cap) {
+        return;
+    }
+    const char *verb = NULL;
+    if (watch_id && strcmp(watch_id, "wifi.watch") == 0) {
+        verb = "Deauth";
+    } else if (watch_id && strcmp(watch_id, "wifi.twin") == 0) {
+        verb = "Twin";
+    }
+    if (!verb || (!(ssid && ssid[0]) && !channel)) {
+        snprintf(out, cap, "%s", say ? say : "");
+        return;
+    }
+    if (ssid && ssid[0]) {
+        /* Fourteen bytes, cut on a character boundary: a name that is UTF-8
+         * must not end in half a character the label draws as a box. */
+        int n = 0;
+        while (n < 14 && ssid[n]) {
+            n++;
+        }
+        while (n > 0 && ssid[n] && (ssid[n] & 0xC0) == 0x80) {
+            n--;
+        }
+        if (channel) {
+            snprintf(out, cap, "%s: %.*s ch%u", verb, n, ssid, channel);
+        } else {
+            snprintf(out, cap, "%s: %.*s", verb, n, ssid);
+        }
+    } else {
+        snprintf(out, cap, "%s: unnamed net ch%u", verb, channel);
     }
 }
 

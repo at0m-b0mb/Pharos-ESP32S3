@@ -281,7 +281,10 @@ void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
 
         ap_note_seq_rate(ap, f->seq, t_us);
 
-        ap->channel = f->channel;
+        /* The network's OWN channel, from its DS element, when the frame
+         * carried one: a beacon is heard two channels away, and a lock-on
+         * at the receiver's channel landed beside the attack, not on it. */
+        ap->channel = f->ap_channel ? f->ap_channel : f->channel;
         ap->last_beacon_us = t_us;
         ap->last_beacon_seq = f->seq;
         ap->rsn_flags |= f->rsn_flags;
@@ -356,6 +359,7 @@ void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
         }
     }
 
+    e->last_hostile_us = t_us;
     pw_hit_t *h = &e->hits[e->hit_head];
     h->t_us = t_us;
     memcpy(h->src, f->a2, 6);
@@ -595,6 +599,7 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
         out->notes |= PW_NOTE_SAMPLED;
     }
 
+    out->last_hostile_us = e->last_hostile_us;
     if (counted == 0 && sample == 0) {
         out->band = PW_BAND_QUIET;
         return;
@@ -985,6 +990,11 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
     out->score = (uint8_t)score;
     out->band = band_of(out->score);
 
+    /* Camp where the network IS, not where its frames leaked to: the
+     * pressure channel is the receiver's, the claimed AP's is its own. */
+    if (claimed && claimed->channel) {
+        out->channel = claimed->channel;
+    }
     /* Name the network under pressure, if we ever heard it introduce itself. */
     if (claimed && claimed->ssid_len) {
         const uint8_t n = claimed->ssid_len > PHAROS_EV_SSID_MAX

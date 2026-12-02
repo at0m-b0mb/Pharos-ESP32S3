@@ -249,6 +249,10 @@ typedef struct {
     uint8_t src[6];          /* dominant transmitter in the window        */
     char ssid[PHAROS_EV_SSID_MAX + 1]; /* its network name, if we heard it */
     uint8_t channel;         /* where the pressure is - what to camp on   */
+    /* The newest disconnect frame the engine was ever fed, whatever the
+     * window says: the score needs the window to fall, "it has stopped"
+     * does not. 0 until the first one. */
+    uint64_t last_hostile_us;
 
     int8_t rssi_delta;       /* |beacon mean - deauth mean| in dB         */
     int8_t rssi_spread;      /* the beacon's own spread, for comparison   */
@@ -335,6 +339,7 @@ typedef struct {
 
     uint64_t first_us;
     uint64_t last_us;
+    uint64_t last_hostile_us; /* newest disconnect frame fed in, 0 = none */
     uint32_t total_frames;
     uint32_t evicted_aps;
 } pw_engine_t;
