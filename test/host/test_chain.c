@@ -353,8 +353,131 @@ static void test_karma_impostor(void)
           w.score);
 }
 
+/* THE RADIO THIS ENGINE EXISTS TO FIND WAS TURNED AWAY AT THE DOOR.
+ *
+ * Sixteen rows, and every beaconing access point takes one. Listening for
+ * more than a few seconds on an ordinary street filled the table with
+ * honest beaconers, and the responder that arrived afterwards was never
+ * admitted - so the longer the device listened, the blinder it became. */
+static void test_karma_a_full_table_still_admits_an_answerer(void)
+{
+    banner("karma: a table full of honest beaconers still admits the radio that answers");
+    static pk_engine_t e;
+    pk_reset(&e);
+    uint64_t t = 1000000ull;
+    /* Sixteen honest access points, each announcing its own name; the last
+     * one heard least. */
+    for (unsigned i = 0; i < PK_MAX_RESPONDERS; i++) {
+        const uint8_t ap[6] = { 0xAC, 0x22, 0x0B, 0x00, 0x00, (uint8_t)i };
+        char nm[16];
+        snprintf(nm, sizeof nm, "street-%02u", i);
+        const unsigned heard = (i == PK_MAX_RESPONDERS - 1u) ? 1u : 5u;
+        for (unsigned k = 0; k < heard; k++) {
+            t += 100000;
+            pk_observe_beacon(&e, ap, nm, (uint8_t)strlen(nm), -60, 6, t);
+        }
+    }
+    CHECK(e.n_responders == PK_MAX_RESPONDERS, "the table is full of beaconers");
+    /* A seventeenth radio that only beacons is still refused. */
+    const uint8_t late[6] = { 0xAC, 0x22, 0x0B, 0x00, 0x01, 0x00 };
+    pk_observe_beacon(&e, late, "latecomer", 9, -60, 6, t += 100000);
+    bool late_in = false;
+    for (unsigned i = 0; i < e.n_responders; i++) {
+        if (memcmp(e.responders[i].bssid, late, 6) == 0) late_in = true;
+    }
+    CHECK(!late_in, "a late beaconer does not push anyone out");
+    /* Now the trap: a phone asks for six names, one radio answers each. */
+    const uint8_t trap[6] = { 0x02, 0x66, 0x6E, 0x00, 0x00, 0x99 };
+    static const char *const k_names[6] = { "street-03", "Hilton Honors", "Clinic-Guest",
+                                            "Airport Free", "CoffeeHouse", "eduroam" };
+    for (unsigned k = 0; k < 18u; k++) {
+        const char *nm = k_names[k % 6u];
+        t += 40000;
+        pk_observe_probe(&e, nm, (uint8_t)strlen(nm), t);
+        t += 15000;
+        pk_observe_response(&e, trap, nm, (uint8_t)strlen(nm), -40, 6, t);
+    }
+    pk_context_t camped = { .dwell_permil = 1000, .bus_yield_permil = 1000 };
+    pk_verdict_t v;
+    pk_evaluate(&e, &camped, &v);
+    CHECK(memcmp(v.suspect, trap, 6) == 0, "the answerer was admitted and is the suspect");
+    CHECK(v.band == PK_BAND_KARMA_LIKELY, "and it is called (%s %u/%u)",
+          pk_band_name(v.band), v.score, v.ceiling);
+    CHECK(e.n_responders == PK_MAX_RESPONDERS, "the table did not grow");
+    /* What gave way was the beaconer heard least, never one that answers. */
+    const uint8_t weakest[6] = { 0xAC, 0x22, 0x0B, 0x00, 0x00,
+                                 (uint8_t)(PK_MAX_RESPONDERS - 1u) };
+    bool weakest_in = false;
+    for (unsigned i = 0; i < e.n_responders; i++) {
+        if (memcmp(e.responders[i].bssid, weakest, 6) == 0) weakest_in = true;
+    }
+    CHECK(!weakest_in, "the least-heard beaconer gave up its row");
+    CHECK(v.families & PK_FAM_IMPOSTOR,
+          "the name it stole from a street AP is still known to be that AP's");
+}
+
+static void test_karma_listening_windows(void)
+{
+    banner("karma: a listening window closes on the clock, holds for a live case, ends when it is over");
+    pk_window_t w;
+    memset(&w, 0, sizeof w);
+    CHECK(!pk_window_due(&w, 999000000ull, true), "never started: not due");
+    const uint64_t t0 = 10000000ull;
+    w.start_us = t0;
+    CHECK(!pk_window_due(&w, t0 + PK_WINDOW_US - 1u, false), "not before a minute");
+    CHECK(pk_window_due(&w, t0 + PK_WINDOW_US, false), "at a minute, nothing found: due");
+    CHECK(pk_window_due(&w, t0 + PK_WINDOW_US, true),
+          "a finding whose suspect never answered does not hold it");
+
+    /* The suspect answered two seconds ago: the case is still being made. */
+    pk_window_answer(&w, 6, t0 + PK_WINDOW_US - 2000000ull);
+    CHECK(pk_window_live(&w, t0 + PK_WINDOW_US), "an answer two seconds ago is live");
+    CHECK(!pk_window_due(&w, t0 + PK_WINDOW_US, true), "so the window stays open");
+    CHECK(pk_window_due(&w, t0 + PK_WINDOW_US, false),
+          "but not when there is no finding: honest radios answer all day");
+    CHECK(w.answer_channel == 6, "and where it was heard is kept for the camp");
+
+    /* Thirty seconds of silence from the suspect: over, whatever the age. */
+    memset(&w, 0, sizeof w);
+    w.start_us = t0;
+    pk_window_answer(&w, 11, t0 + 1000000ull);
+    CHECK(!pk_window_due(&w, t0 + 1000000ull + PK_WINDOW_OVER_US - 1u, true),
+          "twenty-nine seconds quiet inside the first minute: not yet");
+    CHECK(pk_window_due(&w, t0 + 1000000ull + PK_WINDOW_OVER_US, true),
+          "thirty seconds quiet: the case is over and the engine may forget");
+
+    /* Nothing is held for ever. */
+    memset(&w, 0, sizeof w);
+    w.start_us = t0;
+    pk_window_answer(&w, 1, t0 + PK_WINDOW_MAX_US - 1000ull);
+    CHECK(pk_window_due(&w, t0 + PK_WINDOW_MAX_US, true), "cut at three minutes regardless");
+
+    /* Worth the radio: one address, two names, both answered promptly. */
+    {
+        pk_verdict_t v;
+        memset(&v, 0, sizeof v);
+        CHECK(!pk_worth_camping(&v) && !pk_worth_camping(NULL), "nothing heard: no");
+        v.answered_ssids = 1; v.echoed = 1;
+        CHECK(!pk_worth_camping(&v), "an access point answering for its own name: no");
+        v.answered_ssids = 2; v.echoed = 1;
+        CHECK(!pk_worth_camping(&v), "two names but only one prompt answer: no");
+        v.answered_ssids = 2; v.echoed = 2;
+        CHECK(pk_worth_camping(&v), "one address, two names, both prompt: stand still");
+        memset(&v, 0, sizeof v);
+        v.score = 45;
+        CHECK(pk_worth_camping(&v), "a finding always is");
+    }
+
+    pk_window_roll(&w, t0 + PK_WINDOW_MAX_US);
+    CHECK(w.start_us == t0 + PK_WINDOW_MAX_US, "a new window starts at the roll");
+    CHECK(w.last_answer_us == t0 + PK_WINDOW_MAX_US - 1000ull && w.answer_channel == 1,
+          "when and where it last answered survive the boundary");
+}
+
 void test_karma(void)
 {
+    test_karma_a_full_table_still_admits_an_answerer();
+    test_karma_listening_windows();
     test_karma_unheard_satellite_is_not_karma();
     test_karma_impostor();
     banner("karma: a radio that answers to any name");

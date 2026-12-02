@@ -201,7 +201,10 @@ static void tower_arm_all(void)
         { "rf.rival",     1, true  }, /* Flippers and pentest hardware     */
         { "net.roster",   1, true  }, /* every device here - and the cameras
                                        * the catalogue names out of it     */
-        { "wifi.karma",   1, false }, /* a radio answering to any name     */
+        /* On, now that it listens under every other watch: the hearing
+         * costs no radio time. Its own turn (a slow sweep that learns
+         * which names each radio announces) comes every third lap. */
+        { "wifi.karma",   3, true  }, /* a radio answering to any name     */
         { "wifi.harvest", 1, false }, /* handshake and PMKID collection    */
         { "wifi.ward",    1, false }, /* one network, guarded specifically */
 

@@ -32,17 +32,38 @@ void pk_reset(pk_engine_t *e)
     }
 }
 
-static pk_responder_t *responder_admit(pk_engine_t *e, const uint8_t bssid[6])
+/* `answering`: the radio is being admitted because it ANSWERED a probe.
+ *
+ * The table holds 16 radios and every access point that beacons takes a
+ * row, so on an ordinary street it was full of honest beaconers within a
+ * minute - and the one radio this engine exists to find, arriving later
+ * and answering probes, was turned away at the door. A full table now
+ * gives up its least-heard row that has never answered anything to a radio
+ * that has: what is lost is one distant beaconer's "I announce this name",
+ * what is kept is the ability to see the attack at all. A radio that only
+ * beacons is still refused when the table is full, as before. */
+static pk_responder_t *responder_admit(pk_engine_t *e, const uint8_t bssid[6],
+                                       bool answering)
 {
     for (unsigned i = 0; i < e->n_responders; i++) {
         if (e->responders[i].in_use && mac_eq(e->responders[i].bssid, bssid)) {
             return &e->responders[i];
         }
     }
-    if (e->n_responders >= PK_MAX_RESPONDERS) {
+    pk_responder_t *r = NULL;
+    if (e->n_responders < PK_MAX_RESPONDERS) {
+        r = &e->responders[e->n_responders++];
+    } else if (answering) {
+        for (unsigned i = 0; i < e->n_responders; i++) {
+            pk_responder_t *c = &e->responders[i];
+            if (c->responses == 0u && (!r || c->beacons < r->beacons)) {
+                r = c;
+            }
+        }
+    }
+    if (!r) {
         return NULL;
     }
-    pk_responder_t *r = &e->responders[e->n_responders++];
     memset(r, 0, sizeof(*r));
     memcpy(r->bssid, bssid, 6);
     r->in_use = true;
@@ -117,7 +138,7 @@ void pk_observe_beacon(pk_engine_t *e, const uint8_t bssid[6], const char *ssid,
     if (!e || !bssid || mac_is_zero(bssid)) {
         return;
     }
-    pk_responder_t *r = responder_admit(e, bssid);
+    pk_responder_t *r = responder_admit(e, bssid, false);
     if (!r) {
         return;
     }
@@ -139,7 +160,7 @@ void pk_observe_response(pk_engine_t *e, const uint8_t bssid[6], const char *ssi
         return;
     }
     e->responses_seen++;
-    pk_responder_t *r = responder_admit(e, bssid);
+    pk_responder_t *r = responder_admit(e, bssid, true);
     if (!r) {
         return;
     }
@@ -189,6 +210,57 @@ uint8_t pk_ceiling(const pk_context_t *ctx)
     if (pen > 15u) pen = 15u;
     c = (c > pen) ? c - pen : 0u;
     return (uint8_t)clamp_u32(c, 45u, 94u);
+}
+
+void pk_window_answer(pk_window_t *w, uint8_t channel, uint64_t t_us)
+{
+    if (!w) return;
+    if (!w->start_us) {
+        w->start_us = t_us ? t_us : 1u;
+    }
+    w->last_answer_us = t_us;
+    if (channel) {
+        w->answer_channel = channel;
+    }
+}
+
+bool pk_window_live(const pk_window_t *w, uint64_t now_us)
+{
+    return w && w->last_answer_us && now_us >= w->last_answer_us &&
+           now_us - w->last_answer_us <= PK_WINDOW_LIVE_US;
+}
+
+bool pk_window_due(const pk_window_t *w, uint64_t now_us, bool finding)
+{
+    if (!w || !w->start_us || now_us < w->start_us) {
+        return false;
+    }
+    const uint64_t age = now_us - w->start_us;
+    if (age >= PK_WINDOW_MAX_US) {
+        return true;
+    }
+    if (finding) {
+        if (pk_window_live(w, now_us)) {
+            return false; /* the case is still being made */
+        }
+        /* Its suspect has gone quiet: over, whatever the window's age. */
+        if (w->last_answer_us && now_us >= w->last_answer_us &&
+            now_us - w->last_answer_us >= PK_WINDOW_OVER_US) {
+            return true;
+        }
+    }
+    return age >= PK_WINDOW_US;
+}
+
+void pk_window_roll(pk_window_t *w, uint64_t now_us)
+{
+    if (!w) return;
+    const uint64_t keep = w->last_answer_us;
+    const uint8_t ch = w->answer_channel;
+    memset(w, 0, sizeof(*w));
+    w->start_us = now_us ? now_us : 1u;
+    w->last_answer_us = keep;
+    w->answer_channel = ch;
 }
 
 static pk_band_t band_of(uint8_t score)
