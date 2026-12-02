@@ -22,6 +22,7 @@
 #include "esp_log.h"
 #include "nvs.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
@@ -238,7 +239,7 @@ static int s_stop;
 static unsigned s_story_page;
 static int s_item = -1;               /* index into s_sight.it, or -1     */
 static view_t s_card_back = VIEW_HOME; /* where leaving the card returns  */
-static unsigned s_tech_page;
+static unsigned s_who_page; /* WHO AND WHAT: a finding's facts, or a check's */
 
 /* ---- THE SCREEN SAVER AND QUIET MODE ---------------------------------
  *
@@ -321,6 +322,10 @@ static uint64_t s_away_from_us;
 static uint64_t s_hello_until_us;
 static view_t s_away_back = VIEW_HOME;
 static unsigned away_count(uint64_t since);
+struct pharos_lens_display;
+static unsigned check_facts(const pharos_lens_t *l,
+                            const struct pharos_lens_display *d, bool have,
+                            uint64_t now);
 
 /* `by_touch` is true when a finger (or the button, or the console) woke
  * the panel, false when an alert did. The hello answers a person: an alarm
@@ -496,6 +501,42 @@ static struct {
     uint8_t addr[6];
     uint8_t channel;
 } s_watch_subject[PTW_MAX_WATCHES];
+
+/* ...and who it said was doing it, and at whom, kept after the verdict has
+ * aged out so the finding's own page can still say. In PSRAM: internal RAM
+ * is the scarce one and these are read a few times a minute. */
+static struct watch_who {
+    char actor[56];
+    char target[56];
+} *s_watch_who;
+
+static void subject_capture(int wi, const struct pharos_lens_display *d,
+                            ptw_state_t st)
+{
+    if (wi < 0 || wi >= (int)PTW_MAX_WATCHES || !d->has_subject ||
+        st < PTW_ELEVATED) {
+        return;
+    }
+    if (!s_watch_subject[wi].known ||
+        memcmp(s_watch_subject[wi].addr, d->subject_addr, 6) != 0) {
+        s_watch_subject[wi].gen++; /* a new victim */
+    }
+    s_watch_subject[wi].known = true;
+    snprintf(s_watch_subject[wi].ssid, sizeof s_watch_subject[wi].ssid, "%s",
+             d->subject);
+    memcpy(s_watch_subject[wi].addr, d->subject_addr, 6);
+    s_watch_subject[wi].channel = d->subject_channel;
+    if (!s_watch_who) {
+        s_watch_who = heap_caps_calloc(PTW_MAX_WATCHES, sizeof(*s_watch_who),
+                                       MALLOC_CAP_SPIRAM);
+    }
+    if (s_watch_who) {
+        snprintf(s_watch_who[wi].actor, sizeof s_watch_who[wi].actor, "%s",
+                 d->actor);
+        snprintf(s_watch_who[wi].target, sizeof s_watch_who[wi].target, "%s",
+                 d->target);
+    }
+}
 
 /* An attack is live while its watch heard a hostile frame this recently;
  * past it the glass says STOPPED rather than waiting for the score's window
@@ -1687,6 +1728,7 @@ static void paint_browse(void)
     const unsigned pages = (s_order_n + per - 1u) / per;
     const unsigned page = (s_cursor % s_order_n) / per;
     struct pharos_hud_story_row rows[PHAROS_HUD_ROWS];
+    memset(rows, 0, sizeof(rows));
     static char kick[PHAROS_HUD_ROWS][28];
     unsigned k = 0;
     for (; k < per; k++) {
@@ -2205,6 +2247,7 @@ static void paint_family(void)
         }
     }
     struct pharos_hud_story_row rows[PHAROS_HUD_ROWS];
+    memset(rows, 0, sizeof(rows));
     static char kick[PHAROS_HUD_ROWS][28], band[PHAROS_HUD_ROWS][24], age[PHAROS_HUD_ROWS][16];
     unsigned k = 0;
     for (; k < per; k++) {
@@ -2711,6 +2754,23 @@ static void alert_check(uint64_t now)
     }
 }
 
+/* One step in from a check's page: who and what for a check; straight to
+ * its rows for a tool, whose rows ARE the page (settings, the ring). */
+static void check_open_more(const pharos_lens_t *live)
+{
+    if (!live) {
+        return;
+    }
+    if (ph_check_of(live->id) || !live->row) {
+        s_who_page = 0;
+        s_view = VIEW_ADVICE;
+        return;
+    }
+    s_detail_page = 0;
+    s_detail_cursor = 0;
+    s_view = VIEW_DETAIL;
+}
+
 static void nav_apply(void)
 {
     const int want = s_nav_pending;
@@ -2744,6 +2804,69 @@ static void nav_apply(void)
 
     /* QUICK SETTINGS: a pull down from anywhere; up, a hold or a sideways
      * swipe puts them away and returns to where you were. */
+    /* UNDER A CHECK, VERTICAL MEANS "MORE OF THIS": swipe up goes one step
+     * in (who and what, then the numbers), swipe down comes one step back
+     * out. The settings sheet pulls down from everywhere else. */
+    if (nav == PHAROS_NAV_PULL_DOWN && s_view == VIEW_ADVICE) {
+        s_view = VIEW_LIVE;
+        return;
+    }
+    if (nav == PHAROS_NAV_PULL_DOWN && s_view == VIEW_DETAIL) {
+        const pharos_lens_t *live = pharos_lens_active();
+        s_who_page = 0;
+        s_view = (live && ph_check_of(live->id)) ? VIEW_ADVICE : VIEW_LIVE;
+        return;
+    }
+    if (nav == PHAROS_NAV_PUSH_UP &&
+        (s_view == VIEW_LIVE || s_view == VIEW_ADVICE)) {
+        nav = PHAROS_NAV_DETAIL;
+    }
+    if (s_view == VIEW_ADVICE) {
+        /* WHO AND WHAT, behind a check. A tap turns its pages and then
+         * goes on to the detector's own numbers; a swipe right, or the
+         * left edge on the first page, is back. Hold falls through to
+         * home like everywhere else. */
+        const pharos_lens_t *live = pharos_lens_active();
+        struct pharos_lens_display d;
+        memset(&d, 0, sizeof(d));
+        const bool have = live && live->display && live->display(&d);
+        const unsigned n = live
+            ? check_facts(live, &d, have, (uint64_t)esp_timer_get_time()) : 0u;
+        const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
+        switch (nav) {
+        case PHAROS_NAV_SELECT:
+        case PHAROS_NAV_DETAIL:
+        case PHAROS_NAV_NEXT:
+            if (nav == PHAROS_NAV_NEXT && swipe) {
+                return; /* nothing lies to the right of a detail page */
+            }
+            if (s_who_page + 1u < pages) {
+                s_who_page++;
+            } else if (nav != PHAROS_NAV_NEXT && live && live->row) {
+                s_detail_page = 0;
+                s_detail_cursor = 0;
+                s_view = VIEW_DETAIL;
+            } else {
+                s_who_page = 0;
+                if (nav != PHAROS_NAV_NEXT) {
+                    s_view = VIEW_LIVE;
+                }
+            }
+            return;
+        case PHAROS_NAV_PREV:
+            if (!swipe && s_who_page) {
+                s_who_page--;
+            } else {
+                s_view = VIEW_LIVE;
+            }
+            return;
+        case PHAROS_NAV_HOME:
+            break;
+        default:
+            s_view = VIEW_LIVE;
+            return;
+        }
+    }
     if (nav == PHAROS_NAV_PULL_DOWN) {
         if (s_view != VIEW_QUICK) {
             s_quick_back = s_view;
@@ -2801,7 +2924,7 @@ static void nav_apply(void)
                     }
                     return;
                 }
-                s_tech_page = 0;
+                s_who_page = 0;
                 s_view = VIEW_TECH;
                 return;
             }
@@ -2810,7 +2933,7 @@ static void nav_apply(void)
         if (nav == PHAROS_NAV_DETAIL || nav == PHAROS_NAV_SELECT) {
             if (s_view == VIEW_ITEM) {
                 /* The card's press goes one level deeper: the numbers. */
-                s_tech_page = 0;
+                s_who_page = 0;
                 s_view = VIEW_TECH;
                 return;
             }
@@ -2827,10 +2950,10 @@ static void nav_apply(void)
         switch (nav) {
         case PHAROS_NAV_NEXT:
         case PHAROS_NAV_SELECT:
-            s_tech_page++;   /* clamped, or wrapped back, at paint */
+            s_who_page++;   /* clamped, or wrapped back, at paint */
             return;
         case PHAROS_NAV_PREV:
-            if (s_tech_page) s_tech_page--;
+            if (s_who_page) s_who_page--;
             return;
         default:
             s_view = VIEW_ITEM;
@@ -3028,19 +3151,7 @@ static void nav_apply(void)
          * text one tap in costs no new gesture to learn, and it sits in
          * reading order ahead of the rows it tells you what to do about. */
         if (s_view == VIEW_LIVE) {
-            s_view = VIEW_ADVICE;
-            return;
-        }
-        if (s_view == VIEW_ADVICE && live && live->row) {
-            s_detail_page = 0;
-            s_detail_cursor = 0;
-            s_view = VIEW_DETAIL;
-            return;
-        }
-        if (s_view == VIEW_ADVICE) {
-            /* No rows behind it, so the strip closes the loop instead of
-             * stranding the operator on a page with nowhere forward. */
-            s_view = VIEW_LIVE;
+            check_open_more(live);
         }
         return;
     }
@@ -3134,24 +3245,7 @@ static void nav_apply(void)
              * on every screen now does something. */
             /* THE CENTRE ALWAYS OPENS WHAT IT FOUND. A lens's own action has
              * its own labelled button now (PHAROS_NAV_ACTION). */
-            s_view = VIEW_ADVICE;
-            return;
-        }
-        if (s_view == VIEW_ADVICE) {
-            /* ...and the advice page was not handled at all, so a centre
-             * press fell through to the browse arm below and RE-LAUNCHED
-             * whatever lens the cursor happened to be on - tearing the
-             * radio down and back up for a press that was meant to turn a
-             * page. It goes forward to the rows, or back to the face when
-             * there are none. */
-            const pharos_lens_t *live = pharos_lens_active();
-            if (live && live->row) {
-                s_detail_page = 0;
-                s_detail_cursor = 0;
-                s_view = VIEW_DETAIL;
-            } else {
-                s_view = VIEW_LIVE;
-            }
+            check_open_more(pharos_lens_active());
             return;
         }
         if (s_view == VIEW_BROWSE && !s_browse_tools) {
@@ -4159,17 +4253,7 @@ static void tower_rotate(void)
                              d.band[0] ? d.band : "listening");
                     /* The victim, captured the same tick the latch rises so
                      * the note that follows can name it. */
-                    if (d.has_subject && st >= PTW_ELEVATED) {
-                        if (!s_watch_subject[wi].known ||
-                            memcmp(s_watch_subject[wi].addr, d.subject_addr, 6) != 0) {
-                            s_watch_subject[wi].gen++; /* a new victim */
-                        }
-                        s_watch_subject[wi].known = true;
-                        snprintf(s_watch_subject[wi].ssid, sizeof s_watch_subject[wi].ssid,
-                                 "%s", d.subject);
-                        memcpy(s_watch_subject[wi].addr, d.subject_addr, 6);
-                        s_watch_subject[wi].channel = d.subject_channel;
-                    }
+                    subject_capture(wi, &d, st);
                 }
             }
             /* ONLY AN ALARM KEEPS THE RADIO - OR THE LENS ITSELF ASKS.
@@ -4229,17 +4313,7 @@ static void tower_rotate(void)
                 if (wi >= 0) {
                     snprintf(s_watch_band[wi], sizeof s_watch_band[wi], "%s",
                              d.band[0] ? d.band : "listening");
-                    if (d.has_subject && st >= PTW_ELEVATED) {
-                        if (!s_watch_subject[wi].known ||
-                            memcmp(s_watch_subject[wi].addr, d.subject_addr, 6) != 0) {
-                            s_watch_subject[wi].gen++;
-                        }
-                        s_watch_subject[wi].known = true;
-                        snprintf(s_watch_subject[wi].ssid, sizeof s_watch_subject[wi].ssid,
-                                 "%s", d.subject);
-                        memcpy(s_watch_subject[wi].addr, d.subject_addr, 6);
-                        s_watch_subject[wi].channel = d.subject_channel;
-                    }
+                    subject_capture(wi, &d, st);
                 }
                 /* It wants the radio: evidence is arriving and only time on
                  * the channel can confirm it. */
@@ -4357,6 +4431,7 @@ static void paint_story(void)
     }
     static const uint32_t k_rgb[4] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
     struct pharos_hud_story_row rows[PHAROS_HUD_ROWS];
+    memset(rows, 0, sizeof(rows));
     static char ages[PHAROS_HUD_ROWS][16];
     unsigned k = 0;
     for (; k < PHAROS_HUD_ROWS; k++) {
@@ -4470,7 +4545,7 @@ static void paint_card(void)
      * small cheer at the moment it turns. The press changes with it. */
     const char *explain = ph_item_explain(it->cat, it->conf);
     const char *hint = (s_view == VIEW_ALERT) ? "tap: everything I found"
-                                              : "tap for technical details";
+                                              : "tap me: who and what";
     uint32_t rgb = k_rgb[lv & 3u];
     uint8_t mood_lv = lv;
     if (it->cat == PCAT_ATTACK) {
@@ -4496,7 +4571,7 @@ static void paint_card(void)
             if (live) {
                 snprintf(kicker, sizeof(kicker), "ATTACK - LIVE");
                 snprintf(when, sizeof(when), "still going - started %s", a1);
-                hint = "press: the numbers";
+                hint = "tap me: who is doing it";
             } else {
                 const uint64_t h = s_tower.w[wi].hostile_us;
                 const unsigned lasted = (h > it->first_us)
@@ -4507,8 +4582,8 @@ static void paint_card(void)
                 snprintf(kicker, sizeof(kicker), "STOPPED");
                 snprintf(when, sizeof(when), "quiet %s - lasted %s", quiet, dur);
                 explain = "The attack has stopped. It may come back, so stay "
-                          "off this network a while. Press to clear.";
-                hint = "press to clear";
+                          "off this network a while. Tap me to clear.";
+                hint = "tap me to clear";
                 rgb = PS_WARN;
                 mood_lv = 1u;
             }
@@ -4540,134 +4615,133 @@ static void paint_card(void)
     pharos_bsp_display_unlock();
 }
 
-/* "ABOUT", NOT A CAPTION. The line sits under the big number, and Vigil's
- * purpose there read "24 / trackers following you" - as if twenty-four
- * trackers were following you, when 24 is a score. The word says the line
- * names the topic, not the figure. A place on the row says its own question,
- * which cannot be misread that way. */
-static const char *about_line(const pharos_lens_t *active)
+/* ---- WHO AND WHAT: THE FACTS BEHIND A VERDICT -------------------------
+ *
+ * One page design for the two places somebody asks "tell me more": behind a
+ * check's own page, and behind a finding's card. Each fact is a small label
+ * over the value, on the same cards WHAT I FOUND uses; a value that is too
+ * long for its card scrolls there (a 32-character network name, an address
+ * beside a maker), so nothing here is ever cut to make it fit.
+ *
+ * Nothing is estimated: a fact the device does not have is not a row. */
+struct ui_fact {
+    char label[20];
+    char value[72];
+    uint32_t rgb;
+};
+#define UI_FACTS_MAX 16
+#define UI_DIM_RGB 0x7FA6B5u
+static struct ui_fact s_facts[UI_FACTS_MAX];
+
+static unsigned fact_add(unsigned n, const char *label, uint32_t rgb,
+                         const char *fmt, ...)
 {
-    static char about[48];
-    if (!active) {
-        return "";
+    if (n >= UI_FACTS_MAX) {
+        return n;
     }
-    /* ONE CHECK OPEN BY HAND MEANS EVERY OTHER CHECK IS NOT RUNNING, and
-     * nothing on the glass said so: a device pocketed on one detector's
-     * face was a device watching for one thing. The line under the verdict
-     * says it, and the main loop goes back on guard after two minutes
-     * without a touch (see the idle block). */
-    if (!s_tower_on && s_tower.n && (active->caps & (PHAROS_CAP_WIFI_RX | PHAROS_CAP_BLE_SCAN))) {
-        return "other checks paused";
-    }
-    if (s_stop > 0 && (unsigned)s_stop < UI_MODE_TOOLS) {
-        snprintf(about, sizeof(about), "%s", k_modes[s_stop].says);
-    } else {
-        snprintf(about, sizeof(about), "about %s",
-                 active->purpose ? active->purpose : active->name);
-    }
-    return about;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_facts[n].value, sizeof s_facts[n].value, fmt, ap);
+    va_end(ap);
+    snprintf(s_facts[n].label, sizeof s_facts[n].label, "%s", label);
+    s_facts[n].rgb = rgb;
+    return n + 1u;
 }
 
-/* ON THE ROW, A PLACE IS CALLED BY ITS PLACE NAME.
- *
- * Swiping to FOLLOW and arriving at a face titled VIGIL made the row feel
- * like a door into the old maze. The face keeps the lens's domain - the id's
- * prefix, which picks the glyph - and takes the place's name. */
-static const char *place_id(const pharos_lens_t *active)
+/* An address, and who made the radio behind it when that can be known. A
+ * locally-administered address names no maker; saying so is the honest
+ * row, not a guess. */
+static unsigned fact_addr(unsigned n, const char *label, const uint8_t a[6])
 {
-    static char id[32];
-    /* A member of a family keeps its own name on its face; the family's
-     * question is the caption under the number. Only a place that IS one
-     * detector (FIND IT) borrows the place's name. */
-    if (!active || s_stop <= 0 || (unsigned)s_stop >= UI_MODE_TOOLS ||
-        k_modes[s_stop].members) {
-        return active ? active->id : "";
+    const pcat_sig_t *sig = pcat_lookup(a);
+    const char *maker = (a[0] & 0x02u) ? "private address"
+                      : (sig && sig->registrant) ? sig->registrant
+                      : "maker not listed";
+    return fact_add(n, label, UI_DIM_RGB,
+                    "%02X:%02X:%02X:%02X:%02X:%02X - %s",
+                    a[0], a[1], a[2], a[3], a[4], a[5], maker);
+}
+
+static void facts_paint(const char *title, const char *summary, unsigned n,
+                        const char *hint)
+{
+    const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
+    if (s_who_page >= pages) {
+        s_who_page = 0; /* a press past the end goes round, never nowhere */
     }
-    const char *dot = strchr(active->id, '.');
-    const int pre = dot ? (int)(dot - active->id) : 0;
-    char t[16];
+    struct pharos_hud_story_row rows[PHAROS_HUD_ROWS];
+    memset(rows, 0, sizeof(rows));
     unsigned k = 0;
-    for (const char *c = k_modes[s_stop].title; *c && k + 1 < sizeof(t); c++) {
-        t[k++] = (char)((*c >= 'A' && *c <= 'Z') ? *c + 32 : *c);
-    }
-    t[k] = '\0';
-    snprintf(id, sizeof(id), "%.*s.%s", pre, active->id, t);
-    return id;
-}
-
-/* TECHNICAL DETAILS: one find, as rows of what is actually known.
- *
- * The card says what it means for a person; this says what the radio saw,
- * for the person who wants to check. Value on the left (it is the long
- * part), label on the right. Nothing here is estimated: a field the device
- * does not have is simply not a row. */
-static unsigned tech_rows(const psg_item_t *it, int item, uint64_t now,
-                          struct pharos_lens_row *out, unsigned cap)
-{
-    unsigned n = 0;
-#define TROW(L, R, T)                                                    \
-    do {                                                                 \
-        if (n < cap) {                                                   \
-            memset(&out[n], 0, sizeof(out[n]));                          \
-            snprintf(out[n].left, sizeof(out[n].left), "%.25s", (L));    \
-            snprintf(out[n].right, sizeof(out[n].right), "%.11s", (R));  \
-            out[n].tone = (T);                                           \
-            n++;                                                         \
-        }                                                                \
-    } while (0)
-    char b[32];
-    TROW(it->name, "what", PHAROS_TONE_NEUTRAL);
-    TROW(ph_item_kicker(it->cat, it->conf), "kind",
-         ph_item_level(it->cat, it->conf) >= 3u ? PHAROS_TONE_BAD : PHAROS_TONE_WARN);
-    TROW(ph_conf_name((ph_conf_t)it->conf), "how sure", PHAROS_TONE_NEUTRAL);
-    {
-        const char *src = (item >= 0 && item < PSG_MAX) ? s_item_src[item] : NULL;
-        const pharos_lens_t *l = src ? pharos_lens_find(src) : NULL;
-        TROW(l ? l->name : (src ? src : "the watchtower"), "seen by",
-             PHAROS_TONE_NEUTRAL);
-        /* For a watch's finding, the watch's own numbers. */
-        for (unsigned t = 0; src && t < s_tower.n; t++) {
-            const ptw_watch_t *w = &s_tower.w[t];
-            if (strcmp(w->id, src) != 0) continue;
-            snprintf(b, sizeof(b), "peak %u of %u", (unsigned)w->peak_score,
-                     (unsigned)w->ceiling);
-            TROW(b, "score", PHAROS_TONE_NEUTRAL);
-            TROW(ptw_state_name(w->peak_state), "worst state",
-                 w->peak_state >= PTW_ALARM ? PHAROS_TONE_BAD : PHAROS_TONE_WARN);
-            snprintf(b, sizeof(b), "%u turns", (unsigned)w->visits);
-            TROW(b, "listened", PHAROS_TONE_DIM);
+    for (; k < PHAROS_HUD_ROWS; k++) {
+        const unsigned at = s_who_page * PHAROS_HUD_ROWS + k;
+        if (at >= n) {
             break;
         }
+        rows[k].kicker = s_facts[at].label;
+        rows[k].name = s_facts[at].value;
+        rows[k].age = "";
+        rows[k].rgb = s_facts[at].rgb;
+        rows[k].plain = true;
     }
-    if (it->has_addr) {
-        const uint8_t *a = it->addr;
-        snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X",
-                 a[0], a[1], a[2], a[3], a[4], a[5]);
-        /* On an attack this is the network that was hit, never the
-         * attacker: the frames claim to be from it, which is the forgery. */
-        TROW(b, it->cat == PCAT_ATTACK ? "network hit" : "address", PHAROS_TONE_NEUTRAL);
-        const pcat_sig_t *sig = pcat_lookup(a);
-        if (a[0] & 0x02u) {
-            /* A locally-administered address names no maker: saying so is
-             * the honest row, not a guess. */
-            TROW("private (randomised)", "maker", PHAROS_TONE_DIM);
-        } else if (sig && sig->registrant) {
-            TROW(sig->registrant, "maker", PHAROS_TONE_NEUTRAL);
-        } else {
-            snprintf(b, sizeof(b), "%02X:%02X:%02X, unlisted", a[0], a[1], a[2]);
-            TROW(b, "maker", PHAROS_TONE_DIM);
+    pharos_hud_story(title, summary, rows, k, s_who_page, pages,
+                     PH_MOOD_READ_A, hint);
+    pharos_hud_pager(-1);
+}
+
+/* The facts of one finding. On an attack the address is the network that
+ * was hit, never the attacker: the frames claim to be from it, which is the
+ * forgery - so the row says "network hit" and the WHO row says what the
+ * watch could actually establish about the sender. */
+static unsigned item_facts(const psg_item_t *it, int item, uint64_t now)
+{
+    static const uint32_t k_rgb[4] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
+    const uint32_t hot = k_rgb[ph_item_level(it->cat, it->conf) & 3u];
+    unsigned n = 0;
+    char b[32];
+    const char *src = (item >= 0 && item < PSG_MAX) ? s_item_src[item] : NULL;
+    const int wi = src ? ptw_find(&s_tower, src) : -1;
+    if (it->cat == PCAT_ATTACK && wi >= 0 && s_watch_who) {
+        if (s_watch_who[wi].actor[0]) {
+            n = fact_add(n, "WHO IS DOING IT", hot, "%s", s_watch_who[wi].actor);
         }
+        if (s_watch_who[wi].target[0]) {
+            n = fact_add(n, "AIMED AT", hot, "%s", s_watch_who[wi].target);
+        }
+    }
+    n = fact_add(n, "WHAT", hot, "%s", it->name);
+    n = fact_add(n, "HOW SURE", UI_DIM_RGB, "%s certainty - %s",
+                 ph_conf_name((ph_conf_t)it->conf),
+                 ph_item_kicker(it->cat, it->conf));
+    if (it->has_addr) {
+        n = fact_addr(n, it->cat == PCAT_ATTACK ? "NETWORK HIT" : "ITS ADDRESS",
+                      it->addr);
     } else {
         /* An attack is something happening, not a device; a named tool is
          * a device whose address this book did not keep. Say which. */
-        TROW(it->cat == PCAT_ATTACK ? "an event, not a radio" : "not recorded",
-             "address", PHAROS_TONE_DIM);
+        n = fact_add(n, "ITS ADDRESS", UI_DIM_RGB, "%s",
+                     it->cat == PCAT_ATTACK ? "an event, not a radio"
+                                            : "not recorded");
     }
     age_str(now, it->first_us, b, sizeof(b));
-    TROW(b, "first seen", PHAROS_TONE_NEUTRAL);
-    age_str(now, it->last_us, b, sizeof(b));
-    TROW(b, "last seen", PHAROS_TONE_NEUTRAL);
-#undef TROW
+    {
+        char l[16];
+        age_str(now, it->last_us, l, sizeof(l));
+        n = fact_add(n, "WHEN", UI_DIM_RGB, "first %s, last %s", b, l);
+    }
+    {
+        const pharos_lens_t *l = src ? pharos_lens_find(src) : NULL;
+        const ph_check_t *ck = l ? ph_check_of(l->id) : NULL;
+        n = fact_add(n, "FOUND BY", UI_DIM_RGB, "%s",
+                     ck ? ck->title : l ? l->name : "the watchtower");
+        /* For a watch's finding, the watch's own numbers. */
+        if (wi >= 0) {
+            const ptw_watch_t *w = &s_tower.w[wi];
+            n = fact_add(n, "THE NUMBERS", UI_DIM_RGB,
+                         "peak %u of %u, worst %s, %u turns listened",
+                         (unsigned)w->peak_score, (unsigned)w->ceiling,
+                         ptw_state_name(w->peak_state), (unsigned)w->visits);
+        }
+    }
     return n;
 }
 
@@ -4685,19 +4759,215 @@ static void paint_tech(void)
     pharos_hud_create();
     theme_sync();
     batt_apply();
-    struct pharos_lens_row all[16];
-    const unsigned n = tech_rows(&s_sight.it[s_item], s_item,
-                                 (uint64_t)esp_timer_get_time(), all, 16);
-    const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
-    if (s_tech_page >= pages) {
-        s_tech_page = 0; /* a press past the end goes round, never nowhere */
-    }
-    const unsigned base = s_tech_page * PHAROS_HUD_ROWS;
-    const unsigned k = (n - base < PHAROS_HUD_ROWS) ? n - base : PHAROS_HUD_ROWS;
-    pharos_hud_detail("DETAILS", "VALUE", "FIELD", &all[base], k,
-                      s_tech_page, pages, -1, false);
-    pharos_hud_pager(-1);
+    const psg_item_t *it = &s_sight.it[s_item];
+    const unsigned n = item_facts(it, s_item, (uint64_t)esp_timer_get_time());
+    facts_paint("Who and what", it->name, n,
+                n > PHAROS_HUD_ROWS ? "tap for more - swipe right: back"
+                                    : "swipe right: back");
     pharos_bsp_display_unlock();
+}
+
+/* ---- THE CHECK PAGE ---------------------------------------------------
+ *
+ * One detector, opened by hand. It used to be a gauge, a score and a code
+ * word under a code name - WATCH / QUIET / score 0 - which is a page for
+ * the person who wrote the detector. This is the same card an alert opens
+ * on, so the device has one way of telling you something:
+ *
+ *     the keeper and the picture of what this check finds
+ *     one verdict, on the one ladder of words, in its colour
+ *     the check's plain name
+ *     what it is seeing right now (which network, what gave it away)
+ *     what to do about it - or, while it is quiet, what it looks for
+ *     the one thing you can do here, as a button, when there is one
+ *
+ * Who is doing it and what they are aiming at are one step in (tap, or
+ * swipe up); the detector's own figures are one step further. */
+static uint8_t check_level(const struct pharos_lens_display *d, bool have)
+{
+    if (!have) {
+        return 4u; /* LISTENING: no verdict yet is not a quiet verdict */
+    }
+    const ptw_state_t st = tower_state_of(d);
+    return (st >= PTW_ALARM) ? 3u : (st == PTW_ELEVATED) ? 2u
+         : (st == PTW_NOTED) ? 1u : 0u;
+}
+
+static bool check_paused_others(const pharos_lens_t *active)
+{
+    return !s_tower_on && s_tower.n &&
+           (active->caps & (PHAROS_CAP_WIFI_RX | PHAROS_CAP_BLE_SCAN));
+}
+
+static unsigned check_facts(const pharos_lens_t *l,
+                            const struct pharos_lens_display *d, bool have,
+                            uint64_t now)
+{
+    static const uint32_t k_rgb[5] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD,
+                                       UI_DIM_RGB };
+    const uint8_t lv = check_level(d, have);
+    const uint32_t hot = k_rgb[lv];
+    unsigned n = 0;
+    if (d->actor[0]) {
+        n = fact_add(n, "WHO IS DOING IT", hot, "%s", d->actor);
+    }
+    if (d->target[0]) {
+        n = fact_add(n, "AIMED AT", hot, "%s", d->target);
+    } else if (d->has_subject) {
+        n = fact_add(n, "AIMED AT", hot, "%s",
+                     d->subject[0] ? d->subject : "a network with no name");
+    }
+    if (d->why[0]) {
+        n = fact_add(n, "WHAT GAVE IT AWAY", hot, "%s", d->why);
+    }
+    if (!have) {
+        n = fact_add(n, "RIGHT NOW", UI_DIM_RGB, "listening - no verdict yet");
+    } else if (d->has_score) {
+        n = fact_add(n, "HOW SURE", hot, "%s - %u of a possible %u",
+                     d->band[0] ? d->band : ph_verdict_word(lv),
+                     (unsigned)d->score, (unsigned)d->ceiling);
+    } else {
+        n = fact_add(n, "RIGHT NOW", hot, "%s%s%s", d->big,
+                     (d->big[0] && d->band[0]) ? " - " : "", d->band);
+    }
+    if (d->has_subject) {
+        n = fact_addr(n, "NETWORK HIT", d->subject_addr);
+        if (d->subject_channel) {
+            n = fact_add(n, "WHERE", UI_DIM_RGB, "Wi-Fi channel %u",
+                         (unsigned)d->subject_channel);
+        }
+    }
+    if (d->hostile_us) {
+        char b[16];
+        age_str(now, d->hostile_us, b, sizeof(b));
+        n = fact_add(n, "LAST HEARD", hot, "%s", b);
+    }
+    if (d->detail[0]) {
+        n = fact_add(n, "READING", UI_DIM_RGB, "%s", d->detail);
+    }
+    n = fact_add(n, "CHECKED BY", UI_DIM_RGB, "%s - %s", l->name,
+                 l->purpose ? l->purpose : l->summary);
+    if (check_paused_others(l)) {
+        n = fact_add(n, "OTHER CHECKS", PS_WARN,
+                     "paused while this page is open");
+    }
+    return n;
+}
+
+static void paint_who(const pharos_lens_t *active)
+{
+    if (!active) {
+        s_view = VIEW_LIVE;
+        return;
+    }
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    struct pharos_lens_display d;
+    memset(&d, 0, sizeof(d));
+    const bool have = active->display && active->display(&d);
+    const ph_check_t *ck = ph_check_of(active->id);
+    const unsigned n = check_facts(active, &d, have, now);
+    const bool more = n > PHAROS_HUD_ROWS;
+    facts_paint("Who and what", ck ? ck->title : active->name, n,
+                active->row ? (more ? "tap: more, then the numbers"
+                                    : "tap for the numbers")
+                            : (more ? "tap for more" : "swipe right: back"));
+}
+
+static void paint_check(const pharos_lens_t *active)
+{
+    static const uint32_t k_rgb[5] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD,
+                                       UI_DIM_RGB };
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    struct pharos_lens_display d;
+    memset(&d, 0, sizeof(d));
+    const bool have = active->display && active->display(&d);
+    if (have) {
+        alarm_pump(active, &d);
+    }
+    const ph_check_t *ck = ph_check_of(active->id);
+    const uint8_t lv = check_level(&d, have);
+
+    /* THE VERDICT. A check speaks the ladder; a tool that is not judging
+     * the air (the trainers, settings) says its own word instead, because
+     * ALL QUIET over a settings page would be a claim nobody made. */
+    static char kicker[40], when[72], title[40];
+    if (ck || !have || !d.band[0]) {
+        snprintf(kicker, sizeof(kicker), "%s", ph_verdict_word(lv));
+    } else {
+        unsigned k = 0;
+        for (; d.band[k] && k + 1u < sizeof(kicker); k++) {
+            const char c = d.band[k];
+            kicker[k] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+        }
+        kicker[k] = '\0';
+    }
+    if (d.simulated) {
+        char dk[40];
+        snprintf(dk, sizeof(dk), "DRILL - %.28s", kicker);
+        snprintf(kicker, sizeof(kicker), "%s", dk);
+    }
+    snprintf(title, sizeof(title), "%s", ck ? ck->title : active->name);
+
+    /* WHAT IT IS SEEING, one line, turning every three seconds when there
+     * is more than one thing to say: which network, what gave it away, and
+     * - always, when it is true - that the other checks are not running. */
+    const char *say[3];
+    unsigned says = 0;
+    static char subj[56];
+    if (lv >= 1u && lv <= 3u && d.has_subject) {
+        if (d.subject_channel) {
+            snprintf(subj, sizeof(subj), "on %s, channel %u",
+                     d.subject[0] ? d.subject : "an unnamed network",
+                     (unsigned)d.subject_channel);
+        } else {
+            snprintf(subj, sizeof(subj), "on %s",
+                     d.subject[0] ? d.subject : "an unnamed network");
+        }
+        say[says++] = subj;
+    }
+    if (lv >= 1u && lv <= 3u && d.why[0]) {
+        say[says++] = d.why;
+    } else if (ck && have && d.band[0] && lv >= 1u && lv <= 3u) {
+        say[says++] = d.band;
+    }
+    if (check_paused_others(active)) {
+        say[says++] = "other checks paused";
+    }
+    if (!says) {
+        say[says++] = have ? "watching now" : "give me a moment";
+    }
+    snprintf(when, sizeof(when), "%s", say[(unsigned)(now / 3000000ull) % says]);
+
+    /* WHAT TO DO - or, while there is nothing to do, what this looks for,
+     * so a quiet page still teaches what the check is. */
+    const char *explain = (have && lv >= 1u && lv <= 3u && d.advice[0]) ? d.advice
+                        : ck ? ck->looks_for
+                        : (have && d.advice[0]) ? d.advice
+                        : active->summary;
+    const char *action = (active->on_select && active->action) ? active->action()
+                                                               : NULL;
+    /* What a tap does from here, in the words of where it goes: a check
+     * opens WHO AND WHAT; a tool opens its own list (see check_open_more). */
+    const char *hint = d.simulated ? "this is only a drill"
+                     : (ck || !active->row) ? "tap me: who and what"
+                                            : "tap me: open the list";
+    struct pharos_hud_card c = {
+        .kicker = kicker,
+        .rgb = k_rgb[lv],
+        .glyph = ph_glyph_of(active->id),
+        .prop = ck ? ck->prop : (uint8_t)PH_PROP_NONE,
+        .title = title,
+        .when = when,
+        .explain = explain,
+        .hint = hint,
+        .action = action,
+        .mood = (uint8_t)ph_mood_frame(
+            ph_mood_of(true, s_fence_ok, (lv <= 3u) ? lv : 0u, UINT32_MAX),
+            (uint32_t)(now / 1000ull)),
+    };
+    pharos_hud_card(&c);
+    /* Where it sits among the places, when it is one of them. */
+    pharos_hud_pager(pager_at());
 }
 
 static unsigned away_count(uint64_t since)
@@ -4815,13 +5085,13 @@ static void paint_quick(void)
              : voice_quiet ? "quiet with the alarm"
              : pharos_theme_voice() ? "on - hello, hmm, cheer" : "off");
     struct pharos_hud_story_row rows[4] = {
-        { "BRIGHTNESS", v_bright, "tap", acc },
-        { "ALERT SOUND", v_sound, "tap", quiet_now() ? PS_WARN : acc },
-        { "SCREEN SAVER", v_saver, "tap", acc },
-        { "KEEPER", v_keeper, "tap", acc },
+        { "BRIGHTNESS", v_bright, "tap", acc, false },
+        { "ALERT SOUND", v_sound, "tap", quiet_now() ? PS_WARN : acc, false },
+        { "SCREEN SAVER", v_saver, "tap", acc, false },
+        { "KEEPER", v_keeper, "tap", acc, false },
     };
     struct pharos_hud_story_row rows2[1] = {
-        { "KEEPER'S VOICE", v_voice, "tap", voice_quiet ? PS_WARN : acc },
+        { "KEEPER'S VOICE", v_voice, "tap", voice_quiet ? PS_WARN : acc, false },
     };
     const bool second = (s_quick_page == 1u);
     pharos_hud_story("Quick settings", sum, second ? rows2 : rows, second ? 1u : 4u,
@@ -4893,17 +5163,7 @@ static void paint(const pharos_lens_t *active)
         pharos_hud_create();
         theme_sync();
         batt_apply();
-        {
-            struct pharos_lens_display d;
-            memset(&d, 0, sizeof(d));
-            if (active && active->display) {
-                (void)active->display(&d);
-            }
-            pharos_hud_advice_page(active ? lens_caps(active) : "PHAROS",
-                                   d.band[0] ? d.band : "",
-                                   d.advice[0] ? d.advice
-                                               : "Nothing to act on yet.");
-        }
+        paint_who(active);
         pharos_bsp_display_unlock();
         return;
     }
@@ -4938,72 +5198,35 @@ static void paint(const pharos_lens_t *active)
     batt_apply();
 
     if (!active) {
-        struct pharos_lens_display idle;
-        memset(&idle, 0, sizeof(idle));
-        snprintf(idle.big, sizeof(idle.big), "--");
-        snprintf(idle.band, sizeof(idle.band), "%s",
-                 s_fence_ok ? "idle" : "FENCE UNVERIFIED");
-        snprintf(idle.advice, sizeof(idle.advice), "%s",
-                 s_fence_ok ? "no lens running" : "radio locked");
-        /* A DOTTED ID, NOT A DISPLAY NAME.
-         *
-         * HALO reads the domain off the id's prefix to pick the identity
-         * glyph, so what goes in here has to be the id. Passing the
-         * uppercased name put every lens in the SYSTEM family - the Wi-Fi
-         * face drew a chip where its own mark belonged - and nothing could
-         * catch it but a photograph, because an unknown prefix is SYSTEM by
-         * design rather than by failure. */
-        /* No lens, no topic: an empty line rather than whatever the last
-         * face said it was about (it read "about walk to a transmitter"). */
-        pharos_hud_live_purpose("");
-        pharos_hud_live_action(NULL);
-        pharos_hud_live("sys.pharos", &idle, s_fence_ok ? 0x7FA6B5 : 0xE8503F);
+        /* Nothing is running: say so on the same card, never on a face of
+         * its own. A fence that could not be verified is the one thing here
+         * worth a colour. */
+        struct pharos_hud_card c = {
+            .kicker = s_fence_ok ? "IDLE" : "FENCE UNVERIFIED",
+            .rgb = s_fence_ok ? UI_DIM_RGB : PS_BAD,
+            .title = "Pharos",
+            .when = s_fence_ok ? "no check is running" : "the radio is locked",
+            .explain = s_fence_ok
+                ? "Hold the screen to go home and I will start watching again."
+                : "I could not prove this build cannot transmit, so the radio "
+                  "stays off.",
+            .hint = "hold: home",
+            .mood = (uint8_t)(s_fence_ok ? PH_MOOD_CALM : PH_MOOD_WARY),
+        };
+        pharos_hud_card(&c);
+        pharos_hud_pager(-1);
         pharos_bsp_display_unlock();
         return;
     }
 
-    /* The header's name is derived inside the HUD now, from the id it is
-     * already given - one place that knows how a lens is titled, instead of
-     * two that can disagree. */
-
-    /* Ask the lens what it actually found.
+    /* Ask the lens what it actually found, and say it on the check page.
      *
-     * The screen used to show a running FRAME COUNTER and the logarithm of it
-     * as a "score", identically for every lens. It climbed forever and meant
-     * nothing - which is precisely how it was reported from the field. The
-     * engines were computing real verdicts all along and this function was
-     * ignoring them.
-     *
-     * ONE call does the whole face now. It used to be three - live(), then
-     * ceiling(), then advice() - and the second and third disagreed with the
-     * first about whether the summary label should be visible, so it was
-     * hidden and shown again on every repaint. That was half the flicker. */
-    struct pharos_lens_display d;
-    memset(&d, 0, sizeof(d));
-
-    if (active->display && active->display(&d)) {
-        alarm_pump(active, &d);
-        pharos_hud_live_purpose(about_line(active));
-        pharos_hud_live_action((active->on_select && active->action) ? active->action()
-                                                                       : NULL);
-        pharos_hud_live(place_id(active), &d, 0);
-    } else {
-        /* No verdict yet. Say so plainly and show what IS true - how much has
-         * been heard - rather than dressing a counter up as a measurement. */
-        pharos_radio_stats_t st;
-        pharos_radio_stats(&st);
-        snprintf(d.detail, sizeof(d.detail), "ch %u  %s",
-                 (unsigned)st.current_channel, st.camped ? "camped" : "hopping");
-        snprintf(d.big, sizeof(d.big), "%u",
-                 (unsigned)(st.frames_seen > 99999 ? 99999 : st.frames_seen));
-        snprintf(d.band, sizeof(d.band), "frames heard");
-        snprintf(d.advice, sizeof(d.advice), "listening - no verdict yet");
-        pharos_hud_live_purpose(about_line(active));
-        pharos_hud_live_action((active->on_select && active->action) ? active->action()
-                                                                       : NULL);
-        pharos_hud_live(active->id, &d, 0x7FA6B5);
-    }
-
+     * The screen once showed a running FRAME COUNTER and the logarithm of
+     * it as a "score", identically for every lens; then a gauge and the
+     * detector's own code word. Both were pages for whoever wrote the
+     * detector. paint_check says the same finding in the words and on the
+     * card the rest of the device uses. */
+    paint_check(active);
     pharos_bsp_display_unlock();
 }
 

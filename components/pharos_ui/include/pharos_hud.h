@@ -337,6 +337,8 @@ struct pharos_hud_card {
     uint8_t mood;        /* ph_mood_t                               */
     const void *glyph;   /* ph_glyph_t of the thing found, or NULL  */
     uint8_t prop;        /* ph_prop_t: the modelled thing, over glyph */
+    const char *action;  /* a drawn button in the hint's place, or NULL;
+                          * its press arrives as PHAROS_NAV_ACTION       */
 };
 void pharos_hud_card(const struct pharos_hud_card *c);
 
@@ -350,6 +352,7 @@ struct pharos_hud_story_row {
     const char *name;    /* "someone is deauthing"                   */
     const char *age;     /* "2m ago"                                 */
     uint32_t rgb;        /* the state colour of its kind            */
+    bool plain;          /* a fact, not a door: no chevron           */
 };
 /* One page of finds, newest first, on the detail page's row zones. With
  * nothing found (n 0 on page 0) the keeper reads, wearing `mood`. */

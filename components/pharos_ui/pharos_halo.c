@@ -1251,6 +1251,89 @@ void ph_cat_count(int cat, unsigned n, char *buf, unsigned cap)
     snprintf(buf, cap, "%u %s%s", n, w, (n == 1u) ? "" : "s");
 }
 
+/* The table every check page is built from. Order is the order the ring
+ * arms them in; it is looked up by id, never by index. */
+static const ph_check_t k_checks[] = {
+    { "wifi.watch", "Kicked off Wi-Fi",
+      "I listen for someone forcing phones and laptops off a Wi-Fi network.",
+      PH_PROP_DEAUTH },
+    { "wifi.twin", "Copycat network",
+      "I look for a radio wearing the name of a network that is not its own.",
+      PH_PROP_TWIN },
+    { "wifi.mirage", "Fake network flood",
+      "I look for a burst of made-up networks filling the Wi-Fi list.",
+      PH_PROP_FLOOD },
+    { "wifi.karma", "Bait network",
+      "I look for a radio that answers to whatever name a phone asks for.",
+      PH_PROP_KARMA },
+    { "wifi.squall", "Jamming and noise",
+      "I tell a busy channel from a broken one from one being jammed.",
+      PH_PROP_JAM },
+    { "wifi.harvest", "Password grab",
+      "I look for someone collecting Wi-Fi sign-ins to crack them later.",
+      PH_PROP_HARVEST },
+    { "wifi.sentinel", "What changed here",
+      "I compare this place with the last time you swept it.",
+      PH_PROP_CHANGED },
+    { "wifi.census", "Weak networks",
+      "I grade how hard each network near you would be to break into.",
+      PH_PROP_NONE },
+    { "wifi.ward", "Guard one network",
+      "I stay on the one network you choose and watch what is aimed at it.",
+      PH_PROP_NONE },
+    { "wifi.probe", "What phones give away",
+      "I show which saved network names the phones here are calling out.",
+      PH_PROP_LEAK },
+    { "rf.rival", "Hacking tools nearby",
+      "I look for hacking hardware that gives itself away over the air.",
+      PH_PROP_TOOLBOX },
+    { "ble.vigil", "Trackers following you",
+      "I look for an item tracker that keeps travelling with you.",
+      PH_PROP_TAG },
+    { "mic.whisper", "Hidden sound beacons",
+      "I listen for tones too high to hear that track phones. I keep no audio.",
+      PH_PROP_WHISPER },
+    { "net.roster", "Devices around you",
+      "I list every device in range and what each one leaves exposed.",
+      PH_PROP_NONE },
+    { "wifi.spectrum", "How busy the air is",
+      "I show how much of each Wi-Fi channel is in use right now.",
+      PH_PROP_NONE },
+    { "wifi.locate", "Find a transmitter",
+      "Walk with me toward a flagged radio: hotter, colder, here.",
+      PH_PROP_NONE },
+};
+
+unsigned ph_check_count(void)
+{
+    return (unsigned)(sizeof k_checks / sizeof k_checks[0]);
+}
+
+const ph_check_t *ph_check_at(unsigned i)
+{
+    return (i < ph_check_count()) ? &k_checks[i] : NULL;
+}
+
+const ph_check_t *ph_check_of(const char *lens_id)
+{
+    if (!lens_id) return NULL;
+    for (unsigned i = 0; i < ph_check_count(); i++) {
+        if (strcmp(k_checks[i].id, lens_id) == 0) return &k_checks[i];
+    }
+    return NULL;
+}
+
+const char *ph_verdict_word(unsigned level)
+{
+    switch (level) {
+    case 0:  return "ALL QUIET";
+    case 1:  return "WORTH A LOOK";
+    case 2:  return "TAKE CARE";
+    case 3:  return "ACT ON THIS";
+    default: return "LISTENING";
+    }
+}
+
 const char *ph_mood_name(ph_mood_t m)
 {
     static const char *const k_name[PH_MOOD_N] = {

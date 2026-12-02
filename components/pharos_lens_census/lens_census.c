@@ -902,6 +902,29 @@ static bool k_twin_display(struct pharos_lens_display *o)
     o->fam_label[3] = "CLOCK";
     o->has_history = pharos_pulse_fill(&s_pulse, (uint64_t)esp_timer_get_time(),
                                        o->history);
+    /* WHO AND AT WHOM (see pharos_lens_display.actor). The suspect is the
+     * one member of the group that does not look like its siblings; its
+     * address is a real fact about a real transmitter, so it is printed.
+     * The aim is whoever joins the name. Only once the verdict is a
+     * finding: a group of honest repeaters has a "most different" member
+     * too, and naming it would be an accusation. */
+    if (v.score >= 45u &&
+        (v.suspect[0] | v.suspect[1] | v.suspect[2] | v.suspect[3] |
+         v.suspect[4] | v.suspect[5])) {
+        if (v.rssi_excess > 0) {
+            snprintf(o->actor, sizeof(o->actor),
+                     "The copy at %02X:%02X:%02X:%02X:%02X:%02X, %d dB louder",
+                     v.suspect[0], v.suspect[1], v.suspect[2], v.suspect[3],
+                     v.suspect[4], v.suspect[5], (int)v.rssi_excess);
+        } else {
+            snprintf(o->actor, sizeof(o->actor),
+                     "The copy at %02X:%02X:%02X:%02X:%02X:%02X",
+                     v.suspect[0], v.suspect[1], v.suspect[2], v.suspect[3],
+                     v.suspect[4], v.suspect[5]);
+        }
+        snprintf(o->target, sizeof(o->target), "Anyone joining %.32s",
+                 s_twin_ssid[0] ? s_twin_ssid : "that network");
+    }
     return true;
 }
 

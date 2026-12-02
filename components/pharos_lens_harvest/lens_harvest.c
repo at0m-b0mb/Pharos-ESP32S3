@@ -253,6 +253,22 @@ static bool k_harvest_display(struct pharos_lens_display *o)
     o->fam_label[2] = "SPREAD";
     o->fam_label[3] = "JOINED";
     o->has_history = pharos_pulse_fill(&s_pulse, (uint64_t)esp_timer_get_time(), o->history);
+    /* WHO AND AT WHOM (see pharos_lens_display.actor). The collector does
+     * not have to transmit under its own name, so it is described; the
+     * device being forced to sign in again is a real address and is named. */
+    if (v.score >= 45u) {
+        snprintf(o->actor, sizeof(o->actor), "%s",
+                 v.forced_cycles ? "Someone forcing devices to sign in again"
+                                 : "Someone collecting sign-ins to crack later");
+        const uint8_t *c = v.worst_client;
+        if (c[0] | c[1] | c[2] | c[3] | c[4] | c[5]) {
+            snprintf(o->target, sizeof(o->target),
+                     "The Wi-Fi password, through %02X:%02X:%02X:%02X:%02X:%02X",
+                     c[0], c[1], c[2], c[3], c[4], c[5]);
+        } else {
+            snprintf(o->target, sizeof(o->target), "The Wi-Fi password");
+        }
+    }
     return true;
 }
 
