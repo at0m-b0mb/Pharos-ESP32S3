@@ -100,6 +100,9 @@ class Mats:
         self.led_white = emissive("led_white", "#FFF3E0", 12.0)
         self.wave_red = emissive("wave_red", PS_BAD, 5.0)
         self.wave_gold = emissive("wave_gold", PS_WARN, 4.5)
+        self.red = principled("red", PS_BAD, rough=0.35, coat=0.6)
+        self.yellow = principled("yellow", PS_WARN, rough=0.4, coat=0.5)
+        self.steel = principled("steel", "#B9BEC6", metallic=1.0, rough=0.3)
 
 
 # ------------------------------------------------------------- primitives --
@@ -185,6 +188,45 @@ def arc(name, centre, radius, a0, a1, width, mat, coll, plane="xz"):
     o.data.materials.append(mat)
     coll.objects.link(o)
     return o
+
+
+def cone(name, loc, r, depth, mat, coll, rot=(0, 0, 0), verts=32):
+    bpy.ops.mesh.primitive_cone_add(vertices=verts, radius1=r, radius2=0.0,
+                                    depth=depth, location=loc)
+    o = bpy.context.active_object
+    o.rotation_euler = [math.radians(a) for a in rot]
+    return _finish(o, name, mat, coll)
+
+
+def wire(name, pts, width, mat, coll):
+    """A bevelled 3D polyline: a rod, a fishing line, a hook, a zigzag."""
+    cu = bpy.data.curves.new(name, "CURVE")
+    cu.dimensions = "3D"
+    cu.bevel_depth = width
+    cu.bevel_resolution = 6
+    cu.use_fill_caps = True
+    sp = cu.splines.new("POLY")
+    sp.points.add(len(pts) - 1)
+    for i, pt in enumerate(pts):
+        sp.points[i].co = (*pt, 1.0)
+    o = bpy.data.objects.new(name, cu)
+    o.data.materials.append(mat)
+    coll.objects.link(o)
+    return o
+
+
+def router(m, c, at, body, led, antennas=True):
+    """The little access point several of the attack props are built round:
+    a flat box, two antennas, one light."""
+    x, y, z = at
+    box("ap_body", (x, y, z), (1.15, 0.72, 0.34), body, c, bevel=0.07)
+    box("ap_lid", (x, y, z + 0.18), (0.95, 0.56, 0.03), m.graphite, c, bevel=0.01)
+    if antennas:
+        for sx in (-1, 1):
+            cyl("ap_ant", (x + sx * 0.42, y + 0.26, z + 0.62), 0.04, 0.9, m.soot, c,
+                rot=(0, sx * 7, 0))
+            sphere("ap_tip", (x + sx * 0.475, y + 0.26, z + 1.07), 0.055, m.soot, c)
+    sphere("ap_led", (x - 0.38, y - 0.37, z + 0.02), 0.05, led, c)
 
 
 def group(coll, rot=(0, 0, 0), loc=(0, 0, 0)):
@@ -384,6 +426,124 @@ def p_leak(m, c):
     group(c, rot=(-8, 0, -24), loc=(-0.2, 0, -0.5))
 
 
+# ---- the attacks: one object each, so the card shows WHICH --------------
+#
+# Every attack used to share the transmitting mast. Somebody whose phone has
+# just been thrown off the Wi-Fi and somebody standing next to a fake copy of
+# their network were shown the same picture. Each kind gets its own now, and
+# each is the plainest object that says what is being done.
+
+def p_deauth(m, c):
+    """Kicked off Wi-Fi: a phone whose signal is crossed out."""
+    box("slab", (-0.3, 0, -0.1), (1.0, 0.16, 1.9), m.graphite, c, bevel=0.09)
+    box("screen", (-0.3, -0.085, -0.08), (0.86, 0.02, 1.72), m.screen, c, bevel=0.02)
+    for r, w in ((0.3, 0.03), (0.52, 0.028), (0.74, 0.026)):
+        arc("wave", (-0.3, -0.12, -0.45), r, 40, 140, w, m.ivory, c)
+    sphere("dot", (-0.3, -0.12, -0.45), 0.07, m.ivory, c)
+    # The no-entry sign over it: the connection is being refused.
+    cyl("sign", (0.42, -0.3, 0.62), 0.5, 0.1, m.red, c, rot=(90, 0, 0), bevel=0.02)
+    box("bar", (0.42, -0.37, 0.62), (0.64, 0.05, 0.16), m.ivory, c, bevel=0.02)
+    sphere("glow", (0.42, -0.2, 0.62), 0.05, m.led_red, c)
+    group(c, rot=(-6, 0, -16), loc=(0, 0, 0))
+
+
+def p_twin(m, c):
+    """A copycat network: the real access point, and a dark one beside it
+    with little horns, pretending to be it."""
+    router(m, c, (-0.55, 0.42, 0.05), m.ivory, m.led_green)
+    router(m, c, (0.5, -0.32, -0.2), m.soot, m.led_red)
+    for sx in (-1, 1):
+        cone("horn", (0.5 + sx * 0.3, -0.5, 0.1), 0.085, 0.26, m.red, c, rot=(-12, sx * 14, 0))
+    group(c, rot=(14, 0, 24), loc=(0, 0, -0.1))
+
+
+def p_flood(m, c):
+    """A flood of fake networks: a heap of little access points that were
+    not there a minute ago, all shouting."""
+    spots = ((-0.75, 0.35, -0.45, 8), (0.1, 0.45, -0.45, -12), (0.85, 0.2, -0.45, 20),
+             (-0.4, -0.25, -0.45, -18), (0.5, -0.35, -0.45, 6),
+             (-0.2, 0.2, -0.12, 14), (0.4, 0.05, -0.12, -22), (0.05, 0.1, 0.2, 5))
+    for i, (x, y, z, yaw) in enumerate(spots):
+        box("mini", (x, y, z), (0.62, 0.42, 0.24), m.ivory if i % 3 else m.graphite, c,
+            rot=(0, 0, yaw), bevel=0.05)
+        cyl("mini_ant", (x + 0.2, y + 0.12, z + 0.34), 0.025, 0.42, m.soot, c)
+        sphere("mini_led", (x - 0.2, y - 0.2, z + 0.02), 0.04, m.wave_gold, c)
+    for r, w in ((0.5, 0.028), (0.82, 0.026), (1.14, 0.024)):
+        arc("shout", (0.05, 0.1, 0.45), r, 35, 145, w, m.wave_gold, c)
+    group(c, rot=(16, 0, 20), loc=(0, 0, -0.2))
+
+
+def p_karma(m, c):
+    """A fake hotspot fishing for phones: an access point with a rod, a
+    line and a brass hook."""
+    router(m, c, (-0.25, 0.25, -0.45), m.soot, m.led_red, antennas=False)
+    cyl("stub", (-0.6, 0.5, 0.0), 0.04, 0.6, m.soot, c)
+    wire("rod", [(-0.05, 0.3, -0.25), (0.25, 0.0, 0.55), (0.7, -0.35, 1.05)], 0.035,
+         m.graphite, c)
+    wire("line", [(0.7, -0.35, 1.05), (0.7, -0.35, 0.05)], 0.012, m.ivory, c)
+    arc("hook", (0.52, -0.35, 0.02), 0.18, 10, -200, 0.04, m.brass, c)
+    sphere("barb", (0.7, -0.35, 0.05), 0.05, m.brass, c)
+    for r, w in ((0.3, 0.022), (0.5, 0.02)):
+        arc("lure", (0.52, -0.38, -0.05), r, 200, 340, w, m.wave_red, c)
+    group(c, rot=(8, 0, 18), loc=(-0.1, 0, -0.15))
+
+
+def p_jam(m, c):
+    """Jamming: a mast throwing jagged noise instead of signal."""
+    box("base", (0, 0, -0.95), (1.1, 0.9, 0.3), m.soot, c, bevel=0.05)
+    cyl("mast", (0, 0, 0.0), 0.06, 1.6, m.graphite, c)
+    sphere("tip", (0, 0, 0.85), 0.1, m.led_red, c)
+    for sx in (-1, 1):
+        for k, (r0, zz) in enumerate(((0.3, 0.85), (0.3, 0.45), (0.3, 1.25))):
+            pts = []
+            for j in range(6):
+                pts.append((sx * (r0 + j * 0.2), 0.0,
+                            zz + (0.13 if j % 2 else -0.13) * (1.0 - k * 0.15)))
+            wire("bolt", pts, 0.03, m.wave_red, c)
+    group(c, rot=(0, 0, 16), loc=(0, 0, -0.2))
+
+
+def p_harvest(m, c):
+    """Password theft: a padlock, and its key being lifted away."""
+    box("lock", (-0.4, 0, -0.35), (1.0, 0.42, 0.85), m.brass, c, bevel=0.1)
+    arc("shackle", (-0.4, 0, 0.08), 0.32, 0, 180, 0.075, m.steel, c)
+    cyl("hole", (-0.4, -0.22, -0.3), 0.1, 0.04, m.soot, c, rot=(90, 0, 0))
+    box("slot", (-0.4, -0.22, -0.48), (0.07, 0.04, 0.22), m.soot, c, bevel=0.0)
+    # The key, up and to the right, leaving.
+    ring("key_bow", (0.62, -0.2, 0.62), 0.2, 0.06, m.steel, c, rot=(90, 0, 0))
+    box("key_shaft", (0.62, -0.2, 0.12), (0.09, 0.07, 0.62), m.steel, c, bevel=0.02)
+    box("key_tooth1", (0.75, -0.2, -0.08), (0.2, 0.07, 0.09), m.steel, c, bevel=0.01)
+    box("key_tooth2", (0.73, -0.2, 0.1), (0.16, 0.07, 0.09), m.steel, c, bevel=0.01)
+    for r, w in ((0.36, 0.024), (0.56, 0.022)):
+        arc("taken", (0.62, -0.24, 0.62), r, 20, 110, w, m.wave_red, c)
+    group(c, rot=(0, 0, -14), loc=(-0.05, 0, 0.0))
+
+
+def p_changed(m, c):
+    """This network is not what it was: an access point with a warning
+    triangle standing on it."""
+    router(m, c, (0, 0.15, -0.5), m.ivory, m.wave_gold)
+    cyl("tri", (0.05, -0.28, 0.42), 0.62, 0.1, m.yellow, c, rot=(90, 0, 0), verts=3,
+        bevel=0.03)
+    box("bang", (0.05, -0.36, 0.5), (0.1, 0.05, 0.34), m.ink, c, bevel=0.02)
+    sphere("bang_dot", (0.05, -0.36, 0.22), 0.07, m.ink, c)
+    group(c, rot=(8, 0, 18), loc=(0, 0, 0.0))
+
+
+def p_whisper(m, c):
+    """A hidden sound beacon: a small speaker and the tone nobody hears."""
+    box("cab", (-0.35, 0.05, -0.1), (0.95, 0.62, 1.35), m.graphite, c, bevel=0.1)
+    ring("cone_ring", (-0.35, -0.28, 0.15), 0.3, 0.05, m.brass, c, rot=(90, 0, 0))
+    cyl("cone", (-0.35, -0.27, 0.15), 0.27, 0.05, m.soot, c, rot=(90, 0, 0))
+    sphere("dust", (-0.35, -0.3, 0.15), 0.09, m.graphite, c)
+    cyl("tweet", (-0.35, -0.28, -0.45), 0.12, 0.05, m.soot, c, rot=(90, 0, 0))
+    for r, w in ((0.42, 0.026), (0.7, 0.024), (0.98, 0.022)):
+        # Dashed: two short arcs each, a sound that is there and is not.
+        arc("tone_a", (-0.05, -0.3, 0.15), r, -38, -8, w, m.wave_gold, c)
+        arc("tone_b", (-0.05, -0.3, 0.15), r, 8, 38, w, m.wave_gold, c)
+    group(c, rot=(-4, 0, -20), loc=(-0.1, 0, 0.0))
+
+
 PROPS = {
     "camera": p_camera,
     "bodycam": p_bodycam,
@@ -396,6 +556,14 @@ PROPS = {
     "toolbox": p_toolbox,
     "attack": p_attack,
     "leak": p_leak,
+    "deauth": p_deauth,
+    "twin": p_twin,
+    "flood": p_flood,
+    "karma": p_karma,
+    "jam": p_jam,
+    "harvest": p_harvest,
+    "changed": p_changed,
+    "whisper": p_whisper,
 }
 
 

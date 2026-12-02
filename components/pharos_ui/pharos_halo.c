@@ -389,7 +389,24 @@ ph_prop_t ph_prop_of(unsigned cat, const char *name)
         if (has_word(name, "serial", "Serial"))   return PH_PROP_TOOLBOX;
         return PH_PROP_TAG;
     case 2:  return PH_PROP_DRONE;   /* PCAT_DRONE   */
-    case 3:  return PH_PROP_ATTACK;  /* PCAT_ATTACK  */
+    case 3:  /* PCAT_ATTACK */
+        /* EACH ATTACK HAS ITS OWN PICTURE. The entry's name is the watch's
+         * own plain words, or "Deauth: <network>" / "Twin: <network>" when
+         * the victim is known (ph_attack_name), so the name says which. */
+        /* A named attack says its kind BEFORE the colon; what follows is
+         * somebody's network name and must not be read as a kind. */
+        if (name && strncmp(name, "Deauth:", 7) == 0) return PH_PROP_DEAUTH;
+        if (name && strncmp(name, "Twin:", 5) == 0)   return PH_PROP_TWIN;
+        if (has_word(name, "deauth", "Deauth"))     return PH_PROP_DEAUTH;
+        if (has_word(name, "twin", "Twin"))         return PH_PROP_TWIN;
+        if (has_word(name, "flooding", "Flood"))    return PH_PROP_FLOOD;
+        if (has_word(name, "answering", "Karma"))   return PH_PROP_KARMA;
+        if (has_word(name, "jammed", "Jam"))        return PH_PROP_JAM;
+        if (has_word(name, "handshake", "Harvest")) return PH_PROP_HARVEST;
+        if (has_word(name, "changed", "Changed"))   return PH_PROP_CHANGED;
+        if (has_word(name, "inaudible", "Whisper")) return PH_PROP_WHISPER;
+        if (has_word(name, "radio", "Radio"))       return PH_PROP_TOOLBOX;
+        return PH_PROP_ATTACK;
     case 4:  /* PCAT_TOOL */
         if (has_word(name, "Flipper", "flipper"))       return PH_PROP_FLIPPER;
         if (has_word(name, "Pwnagotchi", "pwnagotchi")) return PH_PROP_PWNAGOTCHI;
