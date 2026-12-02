@@ -63,8 +63,12 @@ static void drill_tick(uint64_t now)
             s_drill_next.u.dot11.ap_channel = s_drill_next.u.dot11.channel;
         }
         /* The drill's networks are all called DRILL-NET, so the title on
-         * the card says what this is even before the pill is read. */
-        if (s_drill_next.type == PHAROS_EV_DOT11 &&
+         * the card says what this is even before the pill is read. Not the
+         * two scenarios that are ABOUT names (the flood of invented ones,
+         * the radio answering to any): renaming those would erase the very
+         * thing being rehearsed. Their card carries the DRILL pill. */
+        if ((unsigned)s_drill.cfg.scenario < PR_SCENARIO_LESSONS &&
+            s_drill_next.type == PHAROS_EV_DOT11 &&
             s_drill_next.u.dot11.type == PHAROS_FT_MGMT &&
             (s_drill_next.u.dot11.subtype == PHAROS_ST_BEACON ||
              s_drill_next.u.dot11.subtype == PHAROS_ST_PROBE_RESP)) {

@@ -42,8 +42,16 @@ typedef enum {
     PR_SCENARIO_DEAUTH_PROVEN,/* the same attack, but provably forged      */
     PR_SCENARIO_EVIL_TWIN,    /* a rogue AP undercutting its siblings      */
     PR_SCENARIO_PROBE_LEAK,   /* a device broadcasting its history         */
+    /* The two below were added for the DRILL (the device playing an attack
+     * to its own detectors), so each background listener has a fixture that
+     * proves it end to end. The trainer still walks the six above. */
+    PR_SCENARIO_BEACON_FLOOD, /* one radio inventing hundreds of networks  */
+    PR_SCENARIO_KARMA,        /* a radio that answers to any name asked    */
     PR_SCENARIO_COUNT,
 } pr_scenario_t;
+/* How many scenarios the trainer's lessons cover (Footprint cycles these;
+ * the drill accepts all PR_SCENARIO_COUNT). */
+#define PR_SCENARIO_LESSONS ((unsigned)PR_SCENARIO_PROBE_LEAK + 1u)
 
 typedef struct {
     pr_scenario_t scenario;

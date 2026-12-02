@@ -127,6 +127,13 @@ typedef struct {
     unsigned n_ouis;
     uint32_t total_beacons;
     uint32_t distinct_created;   /* SSIDs ever admitted, incl. evicted */
+    /* ...and how many of those arrived on a locally administered (made-up)
+     * address. Counted here, not read back from the prefix table: a flood
+     * tool that randomises the whole address gives every name its own
+     * prefix, the 32-row table fills on the first 32, and the family that
+     * exists to catch made-up addresses then saw 32 of 700. Halved with
+     * distinct_created at each turn, so the share stays a share. */
+    uint32_t local_created;
     uint32_t evictions;
     uint64_t first_us, last_us;
     bool overflow;
@@ -201,6 +208,53 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
 void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *out);
 
 uint8_t pf_ceiling(const pf_context_t *ctx);
+
+/* ---- LISTENING ALL THE TIME: fixed windows instead of turns ------------
+ *
+ * Mirage used to count over "its turn" - the five seconds a lap of the
+ * watchtower gave it. It now hears every beacon the receiver hears,
+ * whichever detector holds the radio, so a turn is no longer a thing that
+ * happens to it and the counting window has to be marked by the clock.
+ *
+ * A window is PF_WINDOW_US long. It is NOT closed while a flood is being
+ * counted: closing it zeroes the count of new names, and a verdict that
+ * dipped to quiet for a second every twelve would flap an alarm that is
+ * still true. "Being counted" means the last verdict was a finding AND a
+ * name nobody had met arrived inside PF_WINDOW_LIVE_US; a flood that has
+ * stopped therefore closes its window at the next boundary, and one that
+ * never stops is still cut at PF_WINDOW_MAX_US so the composition totals
+ * decay (see pf_turn_begin).
+ *
+ * The window also remembers which channel the beacons came from. The
+ * receiver's share of THAT channel is the honest dwell for the ceiling: a
+ * flood heard in passing while hopping is capped until something camps. */
+#define PF_WINDOW_US      12000000ull
+#define PF_WINDOW_LIVE_US  3000000ull
+#define PF_WINDOW_MAX_US  60000000ull
+#define PF_WINDOW_CHANNELS 15 /* index = channel, 0 unused */
+typedef struct {
+    uint64_t start_us;     /* 0 = not started                        */
+    uint64_t last_new_us;  /* the newest never-met name, 0 = none    */
+    uint16_t heard[PF_WINDOW_CHANNELS]; /* beacons per channel, this window */
+} pf_window_t;
+
+/* One beacon: where the receiver was tuned, and whether the engine had
+ * never met its name (the caller compares pf_new_names() before and after
+ * pf_observe_ies). */
+void pf_window_note(pf_window_t *w, uint8_t channel, bool was_new, uint64_t t_us);
+/* Should the window close now? `finding` is whether the last verdict was a
+ * finding (score at or over the SUSPICIOUS floor). */
+bool pf_window_due(const pf_window_t *w, uint64_t now_us, bool finding);
+/* Close it: the caller calls pf_turn_begin(engine) alongside. */
+void pf_window_roll(pf_window_t *w, uint64_t now_us);
+/* The channel most of this window's beacons came from, 0 if none yet. */
+uint8_t pf_window_channel(const pf_window_t *w);
+/* Is a flood still arriving: a never-met name inside PF_WINDOW_LIVE_US. */
+bool pf_window_live(const pf_window_t *w, uint64_t now_us);
+/* A counter that rises by one for each never-met name (compare it before
+ * and after pf_observe_ies; do not compare across pf_turn_begin, which
+ * halves it). For pf_window_note's `was_new`. */
+uint32_t pf_new_names(const pf_engine_t *e);
 const char *pf_band_name(pf_band_t band);
 const char *pf_band_advice(pf_band_t band);
 

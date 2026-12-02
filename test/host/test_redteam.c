@@ -570,8 +570,126 @@ static void test_flood_hours_in_the_rotation_do_not_blunt_it(void)
 }
 
 
+/* A FLOOD TOOL THAT RANDOMISES THE WHOLE ADDRESS.
+ *
+ * Every name then arrives under its own three-byte prefix, the 32-row
+ * prefix table fills on the first 32, and the family that exists to catch
+ * made-up addresses used to see 32 of 700. Found by the drill, which is the
+ * first fixture in this suite built the way such a tool actually builds a
+ * frame. */
+static void test_flood_random_prefixes_still_count_as_made_up(void)
+{
+    banner("flood: a made-up address counts even when its prefix is new every time");
+    static pf_engine_t e;
+    pf_reset(&e);
+    pf_turn_begin(&e);
+    uint32_t x = 0xC0FFEEu;
+    uint64_t t = 1000000ull;
+    for (unsigned i = 0; i < 400u; i++) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        const uint8_t mac[6] = { 0x02, (uint8_t)(x >> 24), (uint8_t)(x >> 16),
+                                 (uint8_t)(x >> 8), (uint8_t)x, (uint8_t)i };
+        char nm[16];
+        snprintf(nm, sizeof nm, "net-%04u", i);
+        t += 12000;
+        pf_observe_ies(&e, mac, nm, (uint8_t)strlen(nm), 3, t);
+    }
+    e.learned_us = (uint64_t)PF_LEARN_MS * 1000ull;
+    pf_context_t ctx = { .dwell_permil = 1000, .bus_yield_permil = 1000,
+                         .window_ms = 12000 };
+    pf_verdict_t v;
+    pf_evaluate(&e, &ctx, &v);
+    CHECK(e.n_ouis == PF_MAX_OUI, "the prefix table did fill (%u)", e.n_ouis);
+    CHECK(v.synthetic_permil >= 900u, "yet nine in ten names read as made-up (%u)",
+          v.synthetic_permil);
+    CHECK(v.families & PF_FAM_SYNTHETIC, "and the family fires");
+
+    /* The share is still a share: half real addresses, half made-up. */
+    pf_reset(&e);
+    pf_turn_begin(&e);
+    for (unsigned i = 0; i < 200u; i++) {
+        const uint8_t mac[6] = { (uint8_t)((i & 1u) ? 0x02 : 0xAC), (uint8_t)i,
+                                 (uint8_t)(i >> 3), 1, 2, (uint8_t)i };
+        char nm[16];
+        snprintf(nm, sizeof nm, "mix-%04u", i);
+        t += 12000;
+        pf_observe_ies(&e, mac, nm, (uint8_t)strlen(nm), 3, t);
+    }
+    pf_evaluate(&e, &ctx, &v);
+    CHECK(v.synthetic_permil >= 450u && v.synthetic_permil <= 550u,
+          "half and half reads as half (%u)", v.synthetic_permil);
+    CHECK(v.synthetic_permil <= 1000u, "never more than all of them");
+}
+
+/* THE LISTENING WINDOW (see pharos_flood.h). */
+static void test_flood_listening_windows(void)
+{
+    banner("flood: a listening window closes on the clock, but not on a live flood");
+    pf_window_t w;
+    memset(&w, 0, sizeof w);
+    CHECK(!pf_window_due(&w, 99000000ull, false), "a window that never started is not due");
+    CHECK(pf_window_channel(&w) == 0, "and names no channel");
+
+    const uint64_t t0 = 5000000ull;
+    pf_window_note(&w, 6, false, t0);
+    CHECK(w.start_us == t0, "the first beacon starts it");
+    CHECK(!pf_window_due(&w, t0 + PF_WINDOW_US - 1u, false), "not before twelve seconds");
+    CHECK(pf_window_due(&w, t0 + PF_WINDOW_US, false), "at twelve seconds, quiet: due");
+    CHECK(pf_window_due(&w, t0 + PF_WINDOW_US, true),
+          "a finding with no new name arriving does not hold it open");
+
+    /* A flood still arriving holds the window open... */
+    pf_window_note(&w, 6, true, t0 + PF_WINDOW_US - 500000ull);
+    CHECK(pf_window_live(&w, t0 + PF_WINDOW_US), "a name half a second ago is live");
+    CHECK(!pf_window_due(&w, t0 + PF_WINDOW_US, true), "so the window stays open");
+    CHECK(pf_window_due(&w, t0 + PF_WINDOW_US, false),
+          "but only when the verdict is a finding: new names on a quiet street close it");
+    /* ...until it stops... */
+    CHECK(!pf_window_live(&w, t0 + PF_WINDOW_US + PF_WINDOW_LIVE_US),
+          "three seconds without a new name is no longer live");
+    CHECK(pf_window_due(&w, t0 + PF_WINDOW_US + PF_WINDOW_LIVE_US, true),
+          "and the window closes");
+    /* ...or for ever, which is cut at the cap. */
+    pf_window_note(&w, 6, true, t0 + PF_WINDOW_MAX_US - 1000ull);
+    CHECK(pf_window_due(&w, t0 + PF_WINDOW_MAX_US, true),
+          "a flood that never stops is still cut at a minute");
+
+    /* The channel is where most beacons came from; 0 and 15+ are ignored. */
+    memset(&w, 0, sizeof w);
+    for (unsigned i = 0; i < 9; i++) pf_window_note(&w, 11, false, t0 + i);
+    for (unsigned i = 0; i < 4; i++) pf_window_note(&w, 1, false, t0 + i);
+    pf_window_note(&w, 0, false, t0);
+    pf_window_note(&w, 200, false, t0);
+    CHECK(pf_window_channel(&w) == 11, "the busiest channel is named (%u)",
+          (unsigned)pf_window_channel(&w));
+
+    /* Rolling forgets the counts and keeps when the last new name came, so
+     * "it stopped N seconds ago" survives the boundary. */
+    pf_window_note(&w, 11, true, t0 + 7000000ull);
+    pf_window_roll(&w, t0 + PF_WINDOW_US);
+    CHECK(w.start_us == t0 + PF_WINDOW_US, "a new window starts at the roll");
+    CHECK(pf_window_channel(&w) == 0, "with no beacons yet");
+    CHECK(w.last_new_us == t0 + 7000000ull, "and the last new name remembered");
+
+    /* pf_new_names rises by exactly one per never-met name. */
+    static pf_engine_t e;
+    pf_reset(&e);
+    pf_turn_begin(&e);
+    const uint8_t mac[6] = { 0xAC, 1, 2, 3, 4, 5 };
+    const uint32_t n0 = pf_new_names(&e);
+    pf_observe_ies(&e, mac, "one", 3, 9, t0);
+    CHECK(pf_new_names(&e) == n0 + 1u, "a new name counts once");
+    pf_observe_ies(&e, mac, "one", 3, 9, t0 + 100000ull);
+    CHECK(pf_new_names(&e) == n0 + 1u, "the same name again does not");
+    pf_observe_ies(&e, mac, "two", 3, 9, t0 + 200000ull);
+    CHECK(pf_new_names(&e) == n0 + 2u, "another new name counts");
+    CHECK(pf_new_names(NULL) == 0u, "NULL is zero");
+}
+
 void test_flood(void)
 {
+    test_flood_random_prefixes_still_count_as_made_up();
+    test_flood_listening_windows();
     test_flood_a_rate_falls_as_the_span_grows();
     test_flood_the_urban_guard_is_load_bearing();
     test_flood_a_home_in_the_rotation_is_not_a_flood();

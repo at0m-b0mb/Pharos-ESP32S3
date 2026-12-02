@@ -8,6 +8,8 @@
  * reaching FLOOD LIKELY when camped, this fails, and the lesson is not a lie.
  */
 #include "pharos_census.h"
+#include "pharos_flood.h"
+#include "pharos_karma.h"
 #include "pharos_probe.h"
 #include "pharos_range.h"
 #include "pharos_twin.h"
@@ -211,6 +213,117 @@ void test_range_probe_leak(void)
      * should fold both identities into one tracked device. */
     CHECK_EQ(eng.n_devices, 1);
     CHECK(eng.devices[0].identities >= 2, "the address change was seen through");
+}
+
+/* The two drill-only scenarios, fed to their engines exactly as the lenses
+ * feed them. A drill that cannot reach the alarm it is meant to rehearse
+ * would teach the owner that the detector does not work. */
+void test_range_beacon_flood(void)
+{
+    banner("range: the fake-network flood reaches FLOOD LIKELY camped, not hopping");
+    pr_range_t r;
+    pr_config_t c = cfg(PR_SCENARIO_BEACON_FLOOD, 1000, 0);
+    pr_range_init(&r, &c);
+    static pf_engine_t eng;
+    pf_reset(&eng);
+    pf_turn_begin(&eng);
+    pharos_event_t ev;
+    unsigned beacons = 0, names_seen = 0;
+    uint64_t t0 = 0, t1 = 0;
+    char last[40] = "";
+    while (pr_range_next(&r, &ev)) {
+        const pharos_ev_dot11_t *f = &ev.u.dot11;
+        CHECK(f->subtype == PHAROS_ST_BEACON, "the flood is beacons only");
+        CHECK(f->ssid_len > 0 && f->ssid_len <= 32, "every beacon carries a name");
+        if (!t0) t0 = ev.t_us;
+        t1 = ev.t_us;
+        if (f->ssid_len != strlen(last) || memcmp(last, f->ssid, f->ssid_len) != 0) {
+            names_seen++;
+            memcpy(last, f->ssid, f->ssid_len);
+            last[f->ssid_len] = '\0';
+        }
+        pf_observe_ies(&eng, f->a2, f->ssid, f->ssid_len, f->ie_count, ev.t_us);
+        beacons++;
+    }
+    CHECK(beacons == 730u, "30 honest beacons then 700 invented (%u)", beacons);
+    CHECK(names_seen >= 700u, "each invented beacon is a new name (%u)", names_seen);
+    CHECK(t1 - t0 > 8000000ull && t1 - t0 < 15000000ull,
+          "it lasts long enough to be confirmed by camping (%u ms)",
+          (unsigned)((t1 - t0) / 1000ull));
+    /* The drill has heard less than PF_LEARN_MS, so the engine is still
+     * LEARNING and holds below BUSY on purpose; the lens has always been
+     * listening for longer than that by the time anyone runs a drill. Age
+     * the learning the way the lens' earlier windows would have. */
+    eng.learned_us = (uint64_t)PF_LEARN_MS * 1000ull;
+    pf_context_t camped = { .dwell_permil = 1000, .bus_yield_permil = 1000,
+                            .window_ms = 12000 };
+    pf_context_t hopping = { .dwell_permil = 77, .bus_yield_permil = 1000,
+                             .window_ms = 12000 };
+    pf_verdict_t vc, vh;
+    pf_evaluate(&eng, &camped, &vc);
+    pf_evaluate(&eng, &hopping, &vh);
+    CHECK(vc.band == PF_BAND_FLOOD_LIKELY, "camped it is a flood (%s %u/%u)",
+          pf_band_name(vc.band), vc.score, vc.ceiling);
+    CHECK(vc.families & PF_FAM_VOLUME, "volume fired");
+    CHECK(vc.families & PF_FAM_SYNTHETIC, "the made-up addresses fired");
+    CHECK(vc.synthetic_permil >= 900u,
+          "every invented name counts as made-up, past the 32-prefix table (%u)",
+          vc.synthetic_permil);
+    CHECK(vh.score >= 45u, "hopping it is already worth taking the radio for (%u)",
+          vh.score);
+    CHECK(vh.band < PF_BAND_FLOOD_LIKELY, "but hopping alone may not call it (%s)",
+          pf_band_name(vh.band));
+}
+
+void test_range_karma(void)
+{
+    banner("range: the bait-network scenario is caught as a responder to any name");
+    pr_range_t r;
+    pr_config_t c = cfg(PR_SCENARIO_KARMA, 1000, 0);
+    pr_range_init(&r, &c);
+    static pk_engine_t eng;
+    pk_reset(&eng);
+    pharos_event_t ev;
+    unsigned probes = 0, answers = 0, honest = 0;
+    uint64_t asked_us = 0;
+    while (pr_range_next(&r, &ev)) {
+        const pharos_ev_dot11_t *f = &ev.u.dot11;
+        const char *ssid = f->ssid_len ? f->ssid : NULL;
+        switch (f->subtype) {
+        case PHAROS_ST_PROBE_REQ:
+            pk_observe_probe(&eng, ssid, f->ssid_len, ev.t_us);
+            asked_us = ev.t_us;
+            probes++;
+            break;
+        case PHAROS_ST_PROBE_RESP:
+            CHECK(ev.t_us - asked_us <= PK_ECHO_WINDOW_US,
+                  "the answer follows its question inside the echo window");
+            CHECK(memcmp(f->a2, r.attacker, 6) == 0, "one radio does all the answering");
+            pk_observe_response(&eng, f->a2, ssid, f->ssid_len, f->rssi,
+                                f->channel, ev.t_us);
+            answers++;
+            break;
+        case PHAROS_ST_BEACON:
+            CHECK(memcmp(f->a2, r.ap_bssid, 6) == 0, "only the real AP beacons");
+            pk_observe_beacon(&eng, f->a2, ssid, f->ssid_len, f->rssi,
+                              f->channel, ev.t_us);
+            honest++;
+            break;
+        default:
+            CHECK(false, "an unexpected frame kind %u", (unsigned)f->subtype);
+        }
+    }
+    CHECK(probes == 60u && answers == 60u && honest == 60u,
+          "sixty beats of beacon, question, answer (%u/%u/%u)", honest, probes, answers);
+    pk_context_t camped = { .dwell_permil = 1000, .bus_yield_permil = 1000 };
+    pk_verdict_t v;
+    pk_evaluate(&eng, &camped, &v);
+    CHECK(v.band == PK_BAND_KARMA_LIKELY, "camped it is KARMA LIKELY (%s %u/%u)",
+          pk_band_name(v.band), v.score, v.ceiling);
+    CHECK(memcmp(v.suspect, r.attacker, 6) == 0, "and the suspect is the responder");
+    CHECK(v.answered_ssids >= 6u, "it answered for all six names (%u)", v.answered_ssids);
+    CHECK(v.families & PK_FAM_ECHO, "the prompt answers fired");
+    CHECK(v.families & PK_FAM_IMPOSTOR, "answering for the real AP's name fired");
 }
 
 void test_range_vocabulary(void)

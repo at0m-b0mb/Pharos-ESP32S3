@@ -1249,6 +1249,22 @@ static void test_every_check_has_plain_words_that_fit(void)
               "%s: in the keeper's voice", c->id);
         CHECK(c->looks_for[strlen(c->looks_for) - 1] == '.', "%s: a full sentence", c->id);
     }
+    /* Every kind of attack that has its own picture has its own
+     * instruction, and it fits the card without turning a page. */
+    for (unsigned k = PH_PROP_DEAUTH; k < PH_PROP_N; k++) {
+        const char *adv = ph_attack_advice((ph_prop_t)k);
+        CHECK(adv && *adv, "attack picture %u has its own instruction", k);
+        if (!adv) continue;
+        char lines[6][32];
+        const unsigned n = ps_wrap(adv, 26, &lines[0][0], 6, 32);
+        CHECK(n >= 2u && n <= 4u, "instruction %u takes %u lines: %s", k, n, adv);
+        CHECK(adv[strlen(adv) - 1] == '.', "instruction %u is a sentence", k);
+    }
+    CHECK(ph_attack_advice(PH_PROP_TOOLBOX) != NULL, "hacking hardware has one too");
+    CHECK(ph_attack_advice(PH_PROP_CAMERA) == NULL && ph_attack_advice(PH_PROP_NONE) == NULL,
+          "a thing that is not an attack keeps the general words");
+    CHECK(strcmp(ph_attack_advice(PH_PROP_FLOOD), ph_attack_advice(PH_PROP_DEAUTH)) != 0,
+          "a flood of fakes is not told to use mobile data");
     CHECK(ph_check_of("sys.audit") == NULL, "settings is a tool, not a check");
     CHECK(ph_check_of("nope") == NULL && ph_check_of(NULL) == NULL, "unknown is NULL");
     /* The detectors that raise attacks each show their own picture. */

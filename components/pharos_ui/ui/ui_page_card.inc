@@ -78,6 +78,13 @@ static void paint_card(void)
      * it has been quiet and how long it lasted, with one falling note and a
      * small cheer at the moment it turns. The press changes with it. */
     const char *explain = ph_item_explain(it->cat, it->conf);
+    if (it->cat == PCAT_ATTACK) {
+        /* Its own instruction, by the same key as its picture. */
+        const char *own = ph_attack_advice(ph_prop_of(it->cat, it->name));
+        if (own) {
+            explain = own;
+        }
+    }
     const char *hint = (s_view == VIEW_ALERT) ? "tap: everything I found"
                                               : "tap me: who and what";
     uint32_t rgb = k_rgb[lv & 3u];

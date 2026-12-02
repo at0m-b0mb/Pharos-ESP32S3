@@ -201,6 +201,16 @@ typedef enum {
 } ph_prop_t;
 ph_prop_t ph_prop_of(unsigned cat, const char *name);
 
+/* WHAT TO DO ABOUT THIS KIND OF ATTACK, in the card's four lines.
+ *
+ * Every attack used to carry the same sentence ("Someone is attacking
+ * Wi-Fi here..."), which is right for a disconnect flood and wrong for most
+ * of the others: nobody needs mobile data because the Wi-Fi list is full of
+ * fakes. Keyed by the picture, so the words and the picture cannot
+ * disagree. NULL for a kind with no instruction of its own - the caller
+ * keeps the general one. Each is asserted to fit four lines of 26. */
+const char *ph_attack_advice(ph_prop_t kind);
+
 /* THE ATTACK'S NAME, WITH ITS VICTIM. "Deauth: Home-WiFi ch6" when the
  * watch knows the network under attack, "Deauth: unnamed net ch6" when it
  * knows only the address and channel, else the watch's own plain words

@@ -279,6 +279,86 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
         r->emitted++;
         return true;
 
+    case PR_SCENARIO_BEACON_FLOOD:
+        /* Three seconds of an ordinary street - one real network, beaconing
+         * with everything a real access point says about itself - and then
+         * one radio inventing a new network every 12 ms: a fresh name on a
+         * fresh made-up address each time, with the bare minimum in the
+         * frame. Names seen once and never again, on software addresses,
+         * with nothing in them: the three things Mirage reads together. */
+        if (r->emitted >= 30u + 700u) return false;
+        if (r->emitted < 30u) {
+            r->t_us += 100000;
+            mk_mgmt(out, r->t_us, PHAROS_ST_BEACON, BCAST, r->ap_bssid,
+                    jitter(r, -55, 3), 0, PHAROS_DOT11_F_MFP_SEEN);
+            memcpy(out->u.dot11.ssid, "Home-WiFi", 9);
+            out->u.dot11.ssid_len = 9;
+            out->u.dot11.ie_count = 14;
+        } else {
+            const unsigned k = r->emitted - 30u;
+            const uint32_t x = xs(r);
+            uint8_t fake[6];
+            set_mac(fake, 0x02, (uint8_t)(x >> 24), (uint8_t)(x >> 16),
+                    (uint8_t)(x >> 8), (uint8_t)x, (uint8_t)k);
+            r->t_us += 12000;
+            mk_mgmt(out, r->t_us, PHAROS_ST_BEACON, BCAST, fake,
+                    jitter(r, -42, 2), 0, 0);
+            static const char k_dig[] = "0123456789";
+            char nm[16] = "Free WiFi 000";
+            nm[10] = k_dig[(k / 100u) % 10u];
+            nm[11] = k_dig[(k / 10u) % 10u];
+            nm[12] = k_dig[k % 10u];
+            memcpy(out->u.dot11.ssid, nm, 13);
+            out->u.dot11.ssid_len = 13;
+            out->u.dot11.ie_count = 3; /* name, rates, channel: nothing else */
+        }
+        r->emitted++;
+        return true;
+
+    case PR_SCENARIO_KARMA:
+        /* The real access point announces its one name. A phone asks, one
+         * after another, for the networks it remembers - and a second radio
+         * answers yes to every one of them inside 20 ms, including the real
+         * access point's own name, while never announcing any of them
+         * itself. Three frames a beat: the honest beacon, the question,
+         * the answer that should not exist. */
+        if (r->emitted >= 180u) return false;
+        {
+            static const char *const k_asked[6] = {
+                "Home-WiFi", "Hilton Honors", "Clinic-Guest",
+                "Airport Free", "CoffeeHouse", "eduroam",
+            };
+            const unsigned beat = r->emitted / 3u;
+            const char *nm = k_asked[beat % 6u];
+            const uint8_t n = (uint8_t)strlen(nm);
+            switch (r->emitted % 3u) {
+            case 0:
+                r->t_us += 60000;
+                mk_mgmt(out, r->t_us, PHAROS_ST_BEACON, BCAST, r->ap_bssid,
+                        jitter(r, -58, 3), 0, PHAROS_DOT11_F_MFP_SEEN);
+                memcpy(out->u.dot11.ssid, "Home-WiFi", 9);
+                out->u.dot11.ssid_len = 9;
+                out->u.dot11.ie_count = 14;
+                break;
+            case 1:
+                r->t_us += 40000;
+                mk_mgmt(out, r->t_us, PHAROS_ST_PROBE_REQ, BCAST, r->phone,
+                        jitter(r, -52, 4), 0, 0);
+                memcpy(out->u.dot11.ssid, nm, n);
+                out->u.dot11.ssid_len = n;
+                break;
+            default:
+                r->t_us += 15000;
+                mk_mgmt(out, r->t_us, PHAROS_ST_PROBE_RESP, r->phone, r->attacker,
+                        jitter(r, -40, 2), 0, 0);
+                memcpy(out->u.dot11.ssid, nm, n);
+                out->u.dot11.ssid_len = n;
+                break;
+            }
+        }
+        r->emitted++;
+        return true;
+
     default:
         return false;
     }
@@ -327,9 +407,25 @@ static const pr_beat_t k_roaming_beats[] = {
     { 3200, "Multiplicity is not evidence. The false positive is the lesson." },
 };
 
+static const pr_beat_t k_mirage_beats[] = {
+    { 0,    "An ordinary street: one network, saying a lot about itself." },
+    { 3000, "Now a new network every 12 ms, each on a made-up address." },
+    { 5000, "Seen once, bare frames, software addresses: three families agree." },
+    { 8000, "None of them is real. Do not join one to see." },
+};
+
+static const pr_beat_t k_karma_beats[] = {
+    { 0,    "A phone asks aloud for the networks it remembers." },
+    { 1500, "One radio answers yes to every name, within 20 ms." },
+    { 3000, "It never announced any of them - and one belongs to a real AP." },
+    { 5000, "That is a trap for phones. Forget open networks you do not use." },
+};
+
 unsigned pr_range_beats(pr_scenario_t s, const pr_beat_t **beats)
 {
     switch (s) {
+    case PR_SCENARIO_BEACON_FLOOD:  *beats = k_mirage_beats;  return 4;
+    case PR_SCENARIO_KARMA:         *beats = k_karma_beats;   return 4;
     case PR_SCENARIO_DEAUTH_FLOOD:  *beats = k_flood_beats;   return 5;
     case PR_SCENARIO_DEAUTH_PROVEN: *beats = k_proven_beats;  return 5;
     case PR_SCENARIO_EVIL_TWIN:     *beats = k_twin_beats;    return 4;
@@ -349,6 +445,8 @@ const char *pr_scenario_name(pr_scenario_t s)
     case PR_SCENARIO_DEAUTH_PROVEN: return "Proven forgery";
     case PR_SCENARIO_EVIL_TWIN:     return "Evil twin";
     case PR_SCENARIO_PROBE_LEAK:    return "Probe leak";
+    case PR_SCENARIO_BEACON_FLOOD:  return "Fake network flood";
+    case PR_SCENARIO_KARMA:         return "Bait network";
     default:                        return "?";
     }
 }
@@ -368,6 +466,10 @@ const char *pr_scenario_teaches(pr_scenario_t s)
         return "Why an alarm needs the posture gap, not just an odd radio.";
     case PR_SCENARIO_PROBE_LEAK:
         return "How randomisation is defeated, and what actually fixes it.";
+    case PR_SCENARIO_BEACON_FLOOD:
+        return "Why volume alone is a busy street, and three families a flood.";
+    case PR_SCENARIO_KARMA:
+        return "How a radio that says yes to every name gives itself away.";
     default:
         return "";
     }
