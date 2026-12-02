@@ -29,7 +29,9 @@ HALO_H = os.path.join(ROOT, "components", "pharos_ui", "include", "pharos_halo.h
 # In ph_prop_t order, after PH_PROP_NONE. The enum is the contract: a prop
 # added here without its PH_PROP_ line, or the other way round, fails below.
 PROPS = ["camera", "bodycam", "platecam", "glasses", "drone", "tag",
-         "flipper", "pwnagotchi", "toolbox", "attack", "leak"]
+         "flipper", "pwnagotchi", "toolbox", "attack", "leak",
+         "deauth", "twin", "flood", "karma", "jam", "harvest", "changed",
+         "whisper"]
 
 BAYER4 = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
 

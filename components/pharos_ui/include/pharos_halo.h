@@ -188,6 +188,15 @@ typedef enum {
     PH_PROP_TOOLBOX,
     PH_PROP_ATTACK,
     PH_PROP_LEAK,
+    /* One per kind of attack, so the card shows WHICH (see ph_prop_of). */
+    PH_PROP_DEAUTH,   /* kicked off Wi-Fi: a phone, its signal refused   */
+    PH_PROP_TWIN,     /* a copycat network: the real AP and one with horns */
+    PH_PROP_FLOOD,    /* a heap of fake networks                         */
+    PH_PROP_KARMA,    /* a fake hotspot fishing for phones               */
+    PH_PROP_JAM,      /* a mast throwing noise                           */
+    PH_PROP_HARVEST,  /* a padlock and its key being lifted              */
+    PH_PROP_CHANGED,  /* an access point with a warning triangle         */
+    PH_PROP_WHISPER,  /* a speaker and a tone nobody hears               */
     PH_PROP_N
 } ph_prop_t;
 ph_prop_t ph_prop_of(unsigned cat, const char *name);

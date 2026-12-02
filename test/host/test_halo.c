@@ -1154,7 +1154,28 @@ static void test_the_keeper_says_something_useful(void)
     CHECK(ph_glyph_of_category(PCAT_TRACKER, "Tile nearby") !=
           ph_glyph_of_category(PCAT_TOOL, "Flipper Zero"), "a tag's glyph is its own");
     CHECK(ph_prop_of(PCAT_DRONE, NULL) == PH_PROP_DRONE, "a drone");
-    CHECK(ph_prop_of(PCAT_ATTACK, "someone is deauthing") == PH_PROP_ATTACK, "an attack");
+    /* Every attack the ring can name has a picture of its own. These are
+     * the exact strings attack_latch_tick and ph_attack_name produce. */
+    CHECK(ph_prop_of(PCAT_ATTACK, "someone is deauthing") == PH_PROP_DEAUTH, "deauth, unnamed");
+    CHECK(ph_prop_of(PCAT_ATTACK, "Deauth: Home-WiFi ch6") == PH_PROP_DEAUTH, "deauth, named");
+    CHECK(ph_prop_of(PCAT_ATTACK, "Deauth: unnamed net ch1") == PH_PROP_DEAUTH, "deauth, no name");
+    CHECK(ph_prop_of(PCAT_ATTACK, "an evil twin") == PH_PROP_TWIN, "twin, unnamed");
+    CHECK(ph_prop_of(PCAT_ATTACK, "Twin: Cafe ch11") == PH_PROP_TWIN, "twin, named");
+    CHECK(ph_prop_of(PCAT_ATTACK, "fake networks flooding") == PH_PROP_FLOOD, "flood");
+    CHECK(ph_prop_of(PCAT_ATTACK, "a radio answering all") == PH_PROP_KARMA, "karma");
+    CHECK(ph_prop_of(PCAT_ATTACK, "the band is jammed") == PH_PROP_JAM, "jam");
+    CHECK(ph_prop_of(PCAT_ATTACK, "handshakes being taken") == PH_PROP_HARVEST, "harvest");
+    CHECK(ph_prop_of(PCAT_ATTACK, "this site has changed") == PH_PROP_CHANGED, "changed");
+    CHECK(ph_prop_of(PCAT_ATTACK, "an inaudible tracker") == PH_PROP_WHISPER, "whisper");
+    CHECK(ph_prop_of(PCAT_ATTACK, "somebody else's radio") == PH_PROP_TOOLBOX, "a foreign radio");
+    CHECK(ph_prop_of(PCAT_ATTACK, "something new") == PH_PROP_ATTACK, "an attack with no picture of its own");
+    CHECK(ph_prop_of(PCAT_ATTACK, NULL) == PH_PROP_ATTACK, "no name: the mast");
+    /* A network NAMED like another attack must not borrow its picture:
+     * the kind is the word before the colon. */
+    CHECK(ph_prop_of(PCAT_ATTACK, "Deauth: Twin Peaks ch6") == PH_PROP_DEAUTH,
+          "a network called Twin Peaks being deauthed is still a deauth");
+    CHECK(ph_prop_of(PCAT_ATTACK, "Twin: Deauth Cafe ch1") == PH_PROP_TWIN,
+          "and a twin of a network called Deauth Cafe is still a twin");
     CHECK(ph_prop_of(PCAT_TOOL, "Flipper Zero") == PH_PROP_FLIPPER, "the handheld");
     CHECK(ph_prop_of(PCAT_TOOL, "Pwnagotchi") == PH_PROP_PWNAGOTCHI, "the sniffer");
     CHECK(ph_prop_of(PCAT_TOOL, "rogue-AP box") == PH_PROP_TOOLBOX, "other gear is a box");
