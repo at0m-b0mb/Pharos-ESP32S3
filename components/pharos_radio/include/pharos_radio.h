@@ -144,6 +144,45 @@ typedef struct {
 
 void pharos_radio_disconnects(pharos_disconnect_tally_t *out);
 
+/* THE AIR LEDGER, AS THE RADIO KEEPS IT (see pharos_air.h).
+ *
+ * Per mille of the last `span_ms` the receiver spent on `channel`, and per
+ * mille of offered events its ring accepted. Unlike pharos_radio_dwell_permil
+ * these survive a restart of the receiver and a change of lens, so a detector
+ * that is handed the radio - or is not holding it at all - is told how much
+ * of its evidence's lifetime was really heard, not "all of it" because the
+ * counters were just zeroed. */
+uint16_t pharos_radio_air_permil(uint8_t channel, uint32_t span_ms);
+uint16_t pharos_radio_air_yield_permil(uint32_t span_ms);
+
+/* THE RADIO, MEASURED. Nothing here feeds a verdict; it exists so the
+ * numbers every scheduling decision depends on are read off the board rather
+ * than assumed: how long a channel switch and a lens switch really take, how
+ * long the receiver is deaf, what the callback costs, and - through one
+ * steady beacon per channel used as a metronome - how many frames the driver
+ * loses without saying so, with the Bluetooth observer running and without.
+ * Whole-boot counters; `air reset` on the console zeroes them. */
+#define PHAROS_METER_CH 15u
+typedef struct {
+    uint32_t frames;                    /* decoded 802.11 frames             */
+    uint32_t ring_ok, ring_drop;        /* pushes our ring took / refused    */
+    uint32_t ble_reports;
+    uint32_t cb_n, cb_us_sum, cb_us_max;   /* inside the receive callback    */
+    uint32_t sw_n, sw_us_sum, sw_us_max;   /* one channel switch             */
+    uint32_t starts, start_ms_last, start_ms_max;
+    uint32_t stops, stop_ms_last, stop_ms_max, hop_wait_ms_max;
+    uint32_t deaf_ms_total;             /* receiver off between captures     */
+    uint32_t on_ms[PHAROS_METER_CH];    /* listening time per channel        */
+    /* The metronome: per channel, and split by whether BLE was scanning. */
+    uint32_t pilot_heard[PHAROS_METER_CH], pilot_on_ms[PHAROS_METER_CH];
+    uint32_t pilot_heard_ble[2], pilot_on_ms_ble[2];
+    uint16_t pilot_tu[PHAROS_METER_CH];
+    uint8_t pilot[PHAROS_METER_CH][6];
+    uint8_t pilot_set[PHAROS_METER_CH];
+} pharos_radio_meter_t;
+void pharos_radio_meter(pharos_radio_meter_t *out);
+void pharos_radio_meter_reset(void);
+
 /* The fence's own view of itself, for the self-audit lens and the boot log.
  * A firmware image that cannot fill this in honestly should not ship. */
 typedef struct {

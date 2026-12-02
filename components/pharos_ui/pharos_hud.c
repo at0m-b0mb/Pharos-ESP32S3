@@ -1254,8 +1254,13 @@ static void nav_event(lv_event_t *e)
         if (indev) {
             lv_point_t p;
             lv_indev_get_point(indev, &p);
-            const int hit = pharos_hud_home_hit((int16_t)p.x, (int16_t)p.y);
-            if (hit >= 0) { s_home_cb((unsigned)hit); return; }
+            /* THE DOTS ARE STATUS, NOT BUTTONS. They sit inside the two
+             * edge zones, so a tap meant as "next place" landed on a dot
+             * about half the time, opened that raw detector and paused all
+             * the others - with only a log line to say so. Detectors are
+             * opened by name from their place's sheet. (Found in the
+             * 2026-12-01 interface review; pharos_hud_home_hit stays for
+             * the console and the tests.) */
             if (pr_radius_of((int16_t)p.x, (int16_t)p.y) < PR_CORE_R) {
                 s_home_cb(PHAROS_HUD_HOME_CORE); return;
             }
@@ -2422,8 +2427,9 @@ static float home_dot_deg(unsigned i, unsigned n)
 
 static uint32_t home_dot_colour(uint8_t st)
 {
-    /* ptw_state_t, carried as a plain byte so this file does not depend on
-     * the engine's header. 0 quiet, 1 noted, 2 finding, 3 alarm. */
+    /* The face's own four levels, mapped by the caller from the ring's
+     * states (which also have "not listened yet"): 0 quiet, 1 noted,
+     * 2 finding, 3 alarm, anything else = no reading, drawn as bare track. */
     switch (st) {
     case 0:  return PS_GOOD;
     case 1:  return PS_WARN;

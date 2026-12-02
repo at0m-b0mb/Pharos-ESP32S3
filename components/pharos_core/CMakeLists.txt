@@ -4,5 +4,6 @@ idf_component_register(
         "pharos_bus.c"
         "pharos_caps.c"
         "pharos_lens.c"
+        "pharos_fan.c"
     INCLUDE_DIRS "include"
 )

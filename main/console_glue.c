@@ -38,6 +38,7 @@ unsigned pharos_lens_roster_count(void);
 #include "pharos_console.h"
 #include "pharos_lens.h"
 #include "pharos_radio.h"
+#include "pharos_air.h"
 #include "pharos_region.h"
 #include "pharos_aegis.h"
 #include "pharos_harvest.h"
@@ -344,6 +345,86 @@ const char *pharos_reset_reason_name(void)
     case ESP_RST_JTAG:      return "JTAG";
     default:                return "unknown";
     }
+}
+
+/* `air` - the radio, measured: where it listened, what it lost, what a
+ * channel switch and a lens switch cost, and how much the armed watches
+ * overheard. `air reset` zeroes the counters (the pilots are kept). Nothing
+ * here is a verdict; it is the instrument the schedule is tuned against. */
+static int cli_air(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "reset") == 0) {
+        pharos_radio_meter_reset();
+        printf("air: counters zeroed\n");
+        return 0;
+    }
+    static pharos_radio_meter_t m; /* too big for this task's stack */
+    pharos_radio_meter(&m);
+    uint32_t total_ms = 0;
+    for (unsigned c = 1; c < PHAROS_METER_CH; c++) {
+        total_ms += m.on_ms[c];
+    }
+    printf("ch  listened   share  pilot              hear\n");
+    for (unsigned c = 1; c < PHAROS_METER_CH; c++) {
+        if (!m.on_ms[c]) {
+            continue;
+        }
+        const uint16_t hear = m.pilot_set[c]
+            ? pair_hear_permil(m.pilot_heard[c], m.pilot_on_ms[c], m.pilot_tu[c])
+            : PAIR_UNKNOWN;
+        printf("%2u  %7lu ms  %3u%%  ", c, (unsigned long)m.on_ms[c],
+               (unsigned)(pair_share_permil(m.on_ms[c], total_ms) / 10u));
+        if (m.pilot_set[c]) {
+            printf("%02x:%02x:%02x:..:%02x %3uTU  ", m.pilot[c][0], m.pilot[c][1],
+                   m.pilot[c][2], m.pilot[c][5], (unsigned)m.pilot_tu[c]);
+        } else {
+            printf("none yet           ");
+        }
+        if (hear == PAIR_UNKNOWN) {
+            printf("--\n");
+        } else {
+            printf("%u%%\n", (unsigned)(hear / 10u));
+        }
+    }
+    for (unsigned b = 0; b < 2u; b++) {
+        /* All pilots together, split by whether Bluetooth was scanning: the
+         * cost of listening to both at once, read off the air. Mixed beacon
+         * intervals are approximated at the common 100 TU. */
+        const uint16_t hear = pair_hear_permil(m.pilot_heard_ble[b], m.pilot_on_ms_ble[b], 100);
+        printf("beacons heard, bluetooth %s: ", b ? "scanning" : "idle    ");
+        if (hear == PAIR_UNKNOWN) {
+            printf("-- (%lu ms on pilots)\n", (unsigned long)m.pilot_on_ms_ble[b]);
+        } else {
+            printf("%u%% (%lu ms on pilots)\n", (unsigned)(hear / 10u),
+                   (unsigned long)m.pilot_on_ms_ble[b]);
+        }
+    }
+    printf("frames    : %lu decoded, ring took %lu refused %lu, ble reports %lu\n",
+           (unsigned long)m.frames, (unsigned long)m.ring_ok,
+           (unsigned long)m.ring_drop, (unsigned long)m.ble_reports);
+    printf("callback  : mean %lu us, max %lu us\n",
+           (unsigned long)(m.cb_n ? m.cb_us_sum / m.cb_n : 0), (unsigned long)m.cb_us_max);
+    printf("switch    : mean %lu us, max %lu us over %lu hops\n",
+           (unsigned long)(m.sw_n ? m.sw_us_sum / m.sw_n : 0),
+           (unsigned long)m.sw_us_max, (unsigned long)m.sw_n);
+    printf("lens swap : stop last %lu ms max %lu ms (hop wait max %lu ms), "
+           "start last %lu ms max %lu ms\n",
+           (unsigned long)m.stop_ms_last, (unsigned long)m.stop_ms_max,
+           (unsigned long)m.hop_wait_ms_max, (unsigned long)m.start_ms_last,
+           (unsigned long)m.start_ms_max);
+    {
+        const uint32_t up_ms = (uint32_t)((uint64_t)esp_timer_get_time() / 1000ull);
+        printf("deaf      : %lu ms in %lu starts (%u%% of uptime)\n",
+               (unsigned long)m.deaf_ms_total, (unsigned long)m.starts,
+               (unsigned)(pair_share_permil(m.deaf_ms_total, up_ms) / 10u));
+    }
+    {
+        uint32_t ev = 0, over = 0, pass = 0;
+        pharos_ui_fan_stats(&ev, &over, &pass);
+        printf("fan-out   : %lu to the active lens, %lu overheard, longest pass %lu us\n",
+               (unsigned long)ev, (unsigned long)over, (unsigned long)pass);
+    }
+    return 0;
 }
 
 static int cli_diag(int argc, char **argv)
@@ -947,6 +1028,14 @@ void pharos_console_start(void)
         .func = &cli_diag,
     };
     esp_console_cmd_register(&diag);
+
+    const esp_console_cmd_t air = {
+        .command = "air",
+        .help = "the radio, measured: airtime, losses, switch cost, overhearing",
+        .hint = "[reset]",
+        .func = &cli_air,
+    };
+    esp_console_cmd_register(&air);
 
     const esp_console_cmd_t rotate = {
         .command = "rotate",

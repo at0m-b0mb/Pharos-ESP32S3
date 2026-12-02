@@ -46,6 +46,8 @@ SRCS := \
   test_motion.c \
   test_roster.c \
   test_wps.c \
+  test_air.c \
+  test_fan.c \
   $(ROOT)/components/pharos_ui/pharos_theme.c \
   $(ROOT)/components/pharos_ui/pharos_style.c \
   $(ROOT)/components/pharos_ui/pharos_halo.c \
@@ -60,6 +62,8 @@ SRCS := \
   $(ROOT)/components/pharos_core/pharos_bus.c \
   $(ROOT)/components/pharos_core/pharos_caps.c \
   $(ROOT)/components/pharos_core/pharos_lens.c \
+  $(ROOT)/components/pharos_core/pharos_fan.c \
+  $(ROOT)/components/pharos_engine/pharos_air.c \
   $(ROOT)/components/pharos_engine/pharos_acoustic.c \
   $(ROOT)/components/pharos_engine/pharos_attrib.c \
   $(ROOT)/components/pharos_engine/pharos_pulse.c \

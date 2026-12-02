@@ -121,6 +121,11 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok);
  * Returns the number of events dispatched. */
 unsigned pharos_ui_pump(void);
 
+/* The fan-out's counters: events delivered to the lens holding the radio,
+ * extra deliveries overheard by armed watches that were not, and the longest
+ * single pump pass in microseconds. For the `air` console word. */
+void pharos_ui_fan_stats(uint32_t *events, uint32_t *overheard, uint32_t *pass_us_max);
+
 #ifdef __cplusplus
 }
 #endif

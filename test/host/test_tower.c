@@ -320,6 +320,15 @@ static void test_tower_hostile_and_preempt(void)
     who = ptw_turn(&s, t, true, &changed);
     CHECK(who != 0 && changed, "without the lens hold the cap applies at once");
 
+    /* The burst worth a hand-over: four fresh frames, outside the cooldown. */
+    CHECK(ptw_disconnect_trigger(4, t, t + 100000ull, 0), "four fresh frames trigger");
+    CHECK(!ptw_disconnect_trigger(3, t, t + 100000ull, 0), "three do not");
+    CHECK(!ptw_disconnect_trigger(9, t, t + 2ull * SEC, 0), "nor frames two seconds old");
+    CHECK(!ptw_disconnect_trigger(9, 0, t, 0), "nor a tally that never heard one");
+    CHECK(!ptw_disconnect_trigger(9, t, t + 100000ull, t - 5ull * SEC),
+          "nor inside the cooldown of the last hand-over");
+    CHECK(ptw_disconnect_trigger(9, t, t + 100000ull, t - 16ull * SEC), "after it, again");
+
     /* Pre-emption: the radio goes to Watch now, with a fresh slice. */
     const unsigned before = s.w[0].visits;
     CHECK(ptw_preempt(&s, "wifi.watch", t + 1ull * SEC), "pre-empted");
