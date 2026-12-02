@@ -282,7 +282,9 @@ static void test_acknowledged_findings_step_aside(void)
      * raising its peak is one event - until whoever watches the air says so. */
     psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "someone is deauthing", NULL, 5000000);
     CHECK(!psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "noted again: still the same episode");
+    /* A reopen is always followed by the note that grades the new episode. */
     psg_reopen(&b, psg_find(&b, PCAT_ATTACK, "someone is deauthing", NULL), 5000000);
+    psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "someone is deauthing", NULL, 5000000);
     CHECK(psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "reopened: a new episode");
     CHECK(psg_worst(&b, PH_CONF_MED) != NULL, "and back on the front page");
     /* An attack that names its victim carries the victim's address: the
@@ -301,8 +303,16 @@ static void test_acknowledged_findings_step_aside(void)
         const int idx = psg_find(&b, PCAT_ATTACK, "Deauth: Home-WiFi ch6", ap);
         CHECK(idx >= 0, "found by its victim's address");
         psg_reopen(&b, idx, 9000000);
-        CHECK(psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "reopened: a new episode");
+        CHECK(!psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED),
+              "reopened but not yet graded: nothing to announce");
         CHECK(b.it[idx].alerted_us == 0 && b.it[idx].first_us == 9000000, "dated afresh");
+        /* ...and graded afresh: the old episode's certainty is not the new
+         * one's. A possible second attack must not ride in on HIGH. */
+        psg_note(&b, PCAT_ATTACK, PH_CONF_MED, "Deauth: Home-WiFi ch6", ap, 9100000);
+        CHECK(b.it[idx].conf == (uint8_t)PH_CONF_MED, "the new episode is only as sure as its own note");
+        psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "Deauth: Home-WiFi ch6", ap, 9200000);
+        CHECK(b.it[idx].conf == (uint8_t)PH_CONF_HIGH, "and rises when the evidence does");
+        CHECK(psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "graded: a new episode to announce");
         /* The victim may be a device the book already lists by that address:
          * the attack is its own entry, not a rename of the camera. */
         psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", ap, 9500000);
