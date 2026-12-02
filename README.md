@@ -428,8 +428,10 @@ flowchart LR
 
 - **`components/pharos_engine/`** — the judgement. Pure C11, no ESP-IDF, no allocation, no floating point in scored paths. Every detector, the evidence chain, and the round-screen maths live here, and every line of it is host-tested.
 - **`components/pharos_radio/`** — the only component that touches the radio, and the four-mechanism [transmit fence](#the-transmit-fence) around it.
-- **`components/pharos_ui/`** — round-screen geometry, the Lamp Room dial, the evidence gauge — tested as maths before a pixel is drawn — plus the "Virtual Pharos" renderer that produces the screenshots above.
-- **`components/pharos_lens_*/`** — one tool each, self-registering via a constructor; `main.c` names none of them.
+- **`components/pharos_ui/`** — everything on the glass. `pharos_ui.c` is the run loop and `ui/` holds it split by topic (state, the watchtower, findings and alerts, navigation, one file per kind of page - see [`ui/README.md`](components/pharos_ui/ui/README.md)); `pharos_hud.c` owns the LVGL widgets; `pharos_halo.c`, `pharos_style.c` and `pharos_round.c` are the design system, tested as maths before a pixel is drawn; `img/` is the keeper and the pictures, generated from Blender.
+- **`components/pharos_core/`**, **`pharos_bsp/`**, **`pharos_audio/`**, **`pharos_sense/`** — the lens registry and event bus, the board, the speaker and the sensors.
+- **`lenses/pharos_lens_*/`** — one detector or tool per folder, self-registering via a constructor; `main.c` names none of them. Adding a detector is adding a folder here.
+- **`main/`** — start-up and the serial console. **`tools/`** — the audits CI runs, the Blender pipeline (`avatar/`), the screen photographer (`screen/`) and the bench helpers (`bench/`). **`test/host/`** — the host test suite.
 
 Full detail in [docs/DESIGN.md](docs/DESIGN.md).
 

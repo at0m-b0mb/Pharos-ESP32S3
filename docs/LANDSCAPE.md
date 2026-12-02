@@ -125,7 +125,7 @@ Value and effort are 1 to 5. *Minimum* is the least listening that can decide it
 
 | Feature | Who has it | Pharos | Method | Minimum | Value | Effort |
 |---|---|---|---|---|---|---|
-| "This is mine" / ignore list | AirGuard, SquachWatch IGNORE, Yorkie-Pro whitelisting, Apple/Google (family items), nzyme approved lists | partial: pv_mark_known is called only from pharos_lens_vigil_mark_known (components/pharos_lens_vigil/lens_vigil.c:357-364), whose only caller is the console glue (main/console_glue.c:162-164, wired at :273; command 'vigil mine'  | Exclude marked stable identifiers from alerts | n/a | 5 | 2 |
+| "This is mine" / ignore list | AirGuard, SquachWatch IGNORE, Yorkie-Pro whitelisting, Apple/Google (family items), nzyme approved lists | partial: pv_mark_known is called only from pharos_lens_vigil_mark_known (lenses/pharos_lens_vigil/lens_vigil.c:357-364), whose only caller is the console glue (main/console_glue.c:162-164, wired at :273; command 'vigil mine'  | Exclude marked stable identifiers from alerts | n/a | 5 | 2 |
 | Snooze, auto-snooze, re-alert only if it nears | SquachWatch (10 min-4 h; +7 dB rule), Aruba (900 s quiet), Kismet rate/burst | partial: Alert sound on / quiet for an hour, acknowledge, repeat re-alerts (CHANGELOG v4.1.0, v4.2.0). No per-item snooze found. | Per-item mute with an escape condition | n/a | 4 | 2 |
 | Per-signature confidence grade and minimum-grade alert filter | SquachWatch (High/Med/Low rows; ALL/MED+/HIGH), Flock-You tiers 0-4, FlipDeFlock, Eye Spy scores | partial: Grades with sources and ph_alert_passes exist (pharos_conf.h); I found no user setting stored for the filter. | Grade belongs to the signature; alerts pass a threshold | n/a | 4 | 1 |
 | User watch pattern / canary SSID | SquachWatch MY ALERT (8 patterns), Kismet SSIDCANARY and APSPOOF, OUI-SPY filters, nzyme | partial: Ward answers "is a radio that is not mine announcing my name" for one target (lens_ward.c:275). No general pattern list. | Alert when a configured name or address appears from an unexpected radio | 1 frame | 4 | 2 |
@@ -190,7 +190,7 @@ Value and effort are 1 to 5. *Minimum* is the least listening that can decide it
 ## What Pharos has that no row above covers
 
 - Aegis: kill-chain correlation - five latched stages (recon, impersonate, disrupt, harvest, drift) with an INCIDENT band when several fire in order (components/pharos_engine/include/pharos_aegis.h:55-59, 68-71; fed at components/pharos_ui/pharos_ui.c:122)
-- Whisper: ultrasonic tracking-beacon detection at 18-21 kHz through the microphone (components/pharos_engine/include/pharos_acoustic.h:67-81; lens id mic.whisper at components/pharos_lens_whisper/lens_whisper.c:316; disarmed by default, pharos_ui.c:708)
+- Whisper: ultrasonic tracking-beacon detection at 18-21 kHz through the microphone (components/pharos_engine/include/pharos_acoustic.h:67-81; lens id mic.whisper at lenses/pharos_lens_whisper/lens_whisper.c:316; disarmed by default, pharos_ui.c:708)
 - Probe: preferred-network leak grading plus MAC-randomisation defeat by element fingerprint and sequence continuation (components/pharos_engine/include/pharos_probe.h:92-96, PP_NOTE_RELINKED)
 - Census: per-network posture grade A+..F with hard ceilings for open/WEP/TKIP/no-802.11w (components/pharos_engine/include/pharos_census.h:81; pharos_census.c:161)
 - WPS element read: router manufacturer/model and PIN-method exposure from beacons (components/pharos_radio/pharos_radio.c:478-500; RD_EXP_WPS_PIN at components/pharos_engine/include/pharos_roster.h:107)
@@ -201,14 +201,14 @@ Value and effort are 1 to 5. *Minimum* is the least listening that can decide it
 - Squall BROKEN and SPREAD: checksum-failed frames counted per dwell as direct interference evidence, and the condition across several channels (components/pharos_engine/include/pharos_squall.h:82-96; counted at components/pharos_radio/pharos_radio.c:343-346)
 - Watch extras not in the matrix: GHOST source that never beaconed (pharos_watch.h:173), MFP_HINT (:169), MMIE parsing so protected broadcast deauths are not called forgeries (pharos_radio.c:436-443), reason-14/Michael attribution (pharos_attrib.h:81), and the UNJUDGED note when the sequence test is forced to abstain (pharos_watch.h:200)
 - Twin BEHAVIOUR family: suspect alone on a channel its siblings share, 18 dB louder than the group median, beacon-interval divergence, element-count mismatch (components/pharos_engine/pharos_twin.c:245-330)
-- Ward impostor count: any other BSSID announcing the guarded SSID, with its level (components/pharos_lens_ward/lens_ward.c:275-359, 389-390)
-- Vigil guided follow check: CHECK ME - walk three minutes, at least 100 steps, then a verdict (components/pharos_lens_vigil/lens_vigil.c:415-447); IMU gait test that separates walking from vehicle vibration (components/pharos_engine/pharos_motion.c:201-204)
+- Ward impostor count: any other BSSID announcing the guarded SSID, with its level (lenses/pharos_lens_ward/lens_ward.c:275-359, 389-390)
+- Vigil guided follow check: CHECK ME - walk three minutes, at least 100 steps, then a verdict (lenses/pharos_lens_vigil/lens_vigil.c:415-447); IMU gait test that separates walking from vehicle vibration (components/pharos_engine/pharos_motion.c:201-204)
 - Attack live / attack over state and refusal to acknowledge while hostile frames still arrive (components/pharos_ui/pharos_ui.c:376-402; hostile_us at components/pharos_engine/include/pharos_tower.h:137-141)
 - Per-watch high-water latch with age, so a burst caught in one slice is not overwritten by the next quiet visit (components/pharos_engine/include/pharos_tower.h:120-135)
 - Footprint / OPSEC: grades how detectable a given attack is to a camped versus hopping defender (components/pharos_engine/include/pharos_opsec.h:1-22; lens id train.footprint, lens_footprint.c:508)
-- Spectrum: 2.4 GHz airtime waterfall (lens id wifi.spectrum, components/pharos_lens_spectrum/lens_spectrum.c:282)
+- Spectrum: 2.4 GHz airtime waterfall (lens id wifi.spectrum, lenses/pharos_lens_spectrum/lens_spectrum.c:282)
 - Redacted JSON session report over USB console with write-time MAC redaction and SSID escaping (components/pharos_engine/include/pharos_report.h:60-80; 'report' at pharos_console.c:419)
-- Transmit-fence self-audit lens and status struct (lens id sys.audit, components/pharos_lens_system/lens_system.c:796; components/pharos_radio/include/pharos_radio.h:147-156; passive-only BLE scan at pharos_radio.c:960)
+- Transmit-fence self-audit lens and status struct (lens id sys.audit, lenses/pharos_lens_system/lens_system.c:796; components/pharos_radio/include/pharos_radio.h:147-156; passive-only BLE scan at pharos_radio.c:960)
 - Survey: session-long accumulation of what the place is like, deduplicated by address (components/pharos_engine/include/pharos_survey.h:1-22, PSV_NET_NO_MFP :67)
 - Ring arming and per-watch period persisted in NVS (components/pharos_ui/pharos_ui.c:3420-3441) - relevant to any 'always-on' redesign because user choices are keyed by ring position
 

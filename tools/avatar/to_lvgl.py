@@ -4,7 +4,7 @@
     python3 tools/avatar/to_lvgl.py
 
 reads   assets/avatar/render/<mood>.png      (RGBA, from build_avatar.py)
-writes  components/pharos_ui/pharos_keeper_img.c  (RGB565A8, const, in flash):
+writes  components/pharos_ui/img/pharos_keeper_img_<style>.c  (RGB565A8, const, in flash):
         every mood at PH_KEEPER_W x _H, the hello again at PH_KEEPER_BIG_*
         assets/avatar/keeper_sheet.png       (every mood at device size, on black)
 
@@ -37,7 +37,7 @@ if STYLE not in ("v1", "v2"):
     sys.exit("to_lvgl: style is v1 or v2")
 RENDER = os.path.join(ROOT, "assets", "avatar",
                       "render" if STYLE == "v1" else "render_v2")
-OUT_C = os.path.join(ROOT, "components", "pharos_ui",
+OUT_C = os.path.join(ROOT, "components", "pharos_ui", "img",
                      "pharos_keeper_img_%s.c" % STYLE)
 SHEET = os.path.join(ROOT, "assets", "avatar", "keeper_sheet_%s.png" % STYLE)
 HALO_H = os.path.join(ROOT, "components", "pharos_ui", "include", "pharos_halo.h")

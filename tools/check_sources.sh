@@ -74,7 +74,7 @@ done
 
 echo
 echo "[4] every lens component is in main's REQUIRES"
-for d in components/pharos_lens_*/; do
+for d in lenses/pharos_lens_*/; do
   name=$(basename "$d")
   if grep -q "\b${name}\b" main/CMakeLists.txt; then
     ok "$name"
@@ -106,7 +106,7 @@ echo "[$(( ${STAGE:-3} ))] no lens puts a large engine on the stack"
 # pattern and are expected to carry EXT_RAM_BSS_ATTR so they land in PSRAM.
 BIG_TYPES='pw_engine_t|pp_engine_t|pf_engine_t|pk_engine_t|pc_engine_t|pt_engine_t|ps_engine_t|ph_engine_t|pv_engine_t|psq_engine_t'
 stack_hits=$(grep -rnE "^[[:space:]]+(${BIG_TYPES})[[:space:]]+[A-Za-z_]" \
-               components/pharos_lens_*/ main/ 2>/dev/null \
+               lenses/pharos_lens_*/ main/ 2>/dev/null \
              | grep -v 'static' || true)
 if [ -n "$stack_hits" ]; then
   while IFS= read -r line; do
@@ -118,7 +118,7 @@ fi
 
 # And the file-scope ones should be in PSRAM, or internal .bss fills up - the
 # other half of the same lesson, already learned once at v1.2.0.
-for f in components/pharos_lens_*/*.c; do
+for f in lenses/pharos_lens_*/*.c; do
   decl=$(grep -nE "^static[[:space:]]+(${BIG_TYPES})[[:space:]]" "$f" 2>/dev/null || true)
   if [ -n "$decl" ]; then
     bad "$(basename "$f"): engine static without EXT_RAM_BSS_ATTR - put it in PSRAM"

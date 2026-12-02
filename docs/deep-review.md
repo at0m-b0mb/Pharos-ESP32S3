@@ -302,7 +302,7 @@ Note pharos_bsp_display_lock() is the wrapper that already gets the ESP_OK-vs-bo
 
 ## console — main/console_glue.c (the ESP-IDF glue and CLI), reviewed against its callee surfaces
 
-**Coverage.** Read main/console_glue.c in full, all 977 lines, top to bottom. To judge what each command actually does I also read: components/pharos_engine/pharos_console.c (532 lines, the pure dispatcher the glue wires) and components/pharos_engine/include/pharos_console.h (full); components/pharos_engine/pharos_roster.c (rd_export/rd_expire/rd_observe_wps/admit, ~150 lines); components/pharos_lens_roster/lens_roster.c (locking discipline, ~150 lines); components/pharos_lens_watch/lens_watch.c and components/pharos_lens_harvest/lens_harvest.c (camp entry points); components/pharos_lens_squall/lens_squall.c (grep: no camp entry point exists); components/pharos_lens_rival/lens_rival.c (pharos_lens_rival_raw bounds); components/pharos_ui/pharos_ui.c (ring_at/ring_toggle/ring_cycle_period/ring_save, pharos_ui_tower_dump, battery poll and batt_mode, ~200 lines across); components/pharos_audio/pharos_audio.c (set_volume clamp); components/pharos_engine/pharos_tower.c (ptw_set_period, ptw_state_name); components/pharos_bsp/pharos_bsp.c + include (battery API); test/host/test_console.c (331 lines, to check existing coverage); build/pharos.map (real .bss placement of the console's static buffers). Four probes compiled and run on the host under /private/tmp/pharos_probe against the real engine sources: probe_squall.c (reproduces glue_set_channel's dispatch against the real pharos_console.c), probe_devices.c / probe_dev3.c / probe_dev4.c (real pharos_roster.c), probe_out.c (PC_OUT_CAP), probe_tower.c (verbatim tower_dump format strings).
+**Coverage.** Read main/console_glue.c in full, all 977 lines, top to bottom. To judge what each command actually does I also read: components/pharos_engine/pharos_console.c (532 lines, the pure dispatcher the glue wires) and components/pharos_engine/include/pharos_console.h (full); components/pharos_engine/pharos_roster.c (rd_export/rd_expire/rd_observe_wps/admit, ~150 lines); lenses/pharos_lens_roster/lens_roster.c (locking discipline, ~150 lines); lenses/pharos_lens_watch/lens_watch.c and lenses/pharos_lens_harvest/lens_harvest.c (camp entry points); lenses/pharos_lens_squall/lens_squall.c (grep: no camp entry point exists); lenses/pharos_lens_rival/lens_rival.c (pharos_lens_rival_raw bounds); components/pharos_ui/pharos_ui.c (ring_at/ring_toggle/ring_cycle_period/ring_save, pharos_ui_tower_dump, battery poll and batt_mode, ~200 lines across); components/pharos_audio/pharos_audio.c (set_volume clamp); components/pharos_engine/pharos_tower.c (ptw_set_period, ptw_state_name); components/pharos_bsp/pharos_bsp.c + include (battery API); test/host/test_console.c (331 lines, to check existing coverage); build/pharos.map (real .bss placement of the console's static buffers). Four probes compiled and run on the host under /private/tmp/pharos_probe against the real engine sources: probe_squall.c (reproduces glue_set_channel's dispatch against the real pharos_console.c), probe_devices.c / probe_dev3.c / probe_dev4.c (real pharos_roster.c), probe_out.c (PC_OUT_CAP), probe_tower.c (verbatim tower_dump format strings).
 
 ### [high] dishonesty — `squall camp <ch>` reports "camped on channel N" and never retunes the radio
 `main/console_glue.c:101`
@@ -391,7 +391,7 @@ The `stop` row — the last line of the [system] section, and the command an ope
 ```c
 main/console_glue.c:
     const unsigned n = pharos_lens_roster_export(buf, sizeof(buf), !raw);
-components/pharos_lens_roster/lens_roster.c:
+lenses/pharos_lens_roster/lens_roster.c:
     unsigned pharos_lens_roster_export(char *buf, unsigned cap, bool redact)
     {
         return rd_export(&s_roster, buf, cap, redact);
@@ -940,12 +940,12 @@ static void split_two(const char *s, unsigned cap, char *a, unsigned an,
 **Fix.** Clamp inside the helper, where bn is known, rather than relying on callers: `unsigned e = cap < bn - 2u ? cap : bn - 2u; if (strlen(b) > e) { b[e - 1] = '.'; b[e] = '.'; b[e + 1] = '\0'; }` with an early `if (bn < 3u) return;`. Note the head buffer is already safe - `unsigned na = cut < an - 1 ? cut : an - 1;` does exactly this clamp - so the fix makes the two halves of the function consistent.
 
 
-## lens-surfaces — every display() and row()/row_expand()/row_edit() in components/pharos_lens_*/lens_*.c
+## lens-surfaces — every display() and row()/row_expand()/row_edit() in lenses/pharos_lens_*/lens_*.c
 
-**Coverage.** All 20 lens files under components/pharos_lens_*/ (8,274 lines total). Read end to end: lens_aegis.c (185), lens_survey.c (175), lens_ring.c (251), lens_karma.c (255), lens_mirage.c (274), lens_probe.c (302), lens_locate.c (287), lens_census.c (975, both Census and Twin). Read from the first display/row function to EOF: lens_footprint.c (150-411), lens_harvest.c (150-381), lens_roster.c (150-415), lens_sentinel.c (130-365), lens_vigil.c (240-446), lens_ward.c (440-651), lens_system.c (110-759), lens_spectrum.c (180-301), lens_squall.c (160-292), lens_whisper.c (200-324), lens_rival.c (330-604), lens_watch.c (470-600 rows). Supporting reads: components/pharos_core/include/pharos_lens.h in full (the row/display contract); components/pharos_ui/pharos_ui.c paint()/paint_detail()/nav (lines 1095-1240, 1741-1990, 2120-2130); components/pharos_ui/pharos_hud.c set_text_fit_r/split_two/pharos_hud_live/touch zones (180-215, 1069-1085, 1330-1350, 1399-1505). Engine headers and implementations read to confirm each "computed but never shown" claim: pharos_twin.[ch], pharos_karma.[ch], pharos_aegis.[ch], pharos_probe.[ch], pharos_locate.[ch], pharos_sentinel.[ch], pharos_opsec.h, pharos_census.c, pharos_flood.c, pharos_vigil.c, pharos_watch.h. Checked test/host/ (test_locate.c, test_aegis.c, test_chain.c, test_privacy.c, test_sentinel.c, test_engines.c) — every host test exercises the ENGINE side; none renders a lens row or display string, so none of these findings is covered. Also read the headings of docs/lens-audit.md and deliberately did NOT re-report anything in its aegis/rival/spectrum/squall/survey/watch/whisper sections. Four host probes compiled with cc against the real engine sources and run: /private/tmp/pharos_probe/{locate_probe.c, rows_probe.c, system_expand_probe.c, advice_probe.c}.
+**Coverage.** All 20 lens files under lenses/pharos_lens_*/ (8,274 lines total). Read end to end: lens_aegis.c (185), lens_survey.c (175), lens_ring.c (251), lens_karma.c (255), lens_mirage.c (274), lens_probe.c (302), lens_locate.c (287), lens_census.c (975, both Census and Twin). Read from the first display/row function to EOF: lens_footprint.c (150-411), lens_harvest.c (150-381), lens_roster.c (150-415), lens_sentinel.c (130-365), lens_vigil.c (240-446), lens_ward.c (440-651), lens_system.c (110-759), lens_spectrum.c (180-301), lens_squall.c (160-292), lens_whisper.c (200-324), lens_rival.c (330-604), lens_watch.c (470-600 rows). Supporting reads: components/pharos_core/include/pharos_lens.h in full (the row/display contract); components/pharos_ui/pharos_ui.c paint()/paint_detail()/nav (lines 1095-1240, 1741-1990, 2120-2130); components/pharos_ui/pharos_hud.c set_text_fit_r/split_two/pharos_hud_live/touch zones (180-215, 1069-1085, 1330-1350, 1399-1505). Engine headers and implementations read to confirm each "computed but never shown" claim: pharos_twin.[ch], pharos_karma.[ch], pharos_aegis.[ch], pharos_probe.[ch], pharos_locate.[ch], pharos_sentinel.[ch], pharos_opsec.h, pharos_census.c, pharos_flood.c, pharos_vigil.c, pharos_watch.h. Checked test/host/ (test_locate.c, test_aegis.c, test_chain.c, test_privacy.c, test_sentinel.c, test_engines.c) — every host test exercises the ENGINE side; none renders a lens row or display string, so none of these findings is covered. Also read the headings of docs/lens-audit.md and deliberately did NOT re-report anything in its aegis/rival/spectrum/squall/survey/watch/whisper sections. Four host probes compiled with cc against the real engine sources and run: /private/tmp/pharos_probe/{locate_probe.c, rows_probe.c, system_expand_probe.c, advice_probe.c}.
 
 ### [high] bug — System: the transmit-fence evidence page is unreachable — its `sub` case labels are offset by ROW_EDITABLE_N (7)
-`components/pharos_lens_system/lens_system.c:699`
+`lenses/pharos_lens_system/lens_system.c:699`
 
 **Wrong.** k_system_expand's arm for the transmit-fence row switches on `sub` (a 0-based line index inside one expansion) but labels its five cases with the row-index idiom `ROW_EDITABLE_N + -5` .. `ROW_EDITABLE_N + -1`. ROW_EDITABLE_N is 7, so those labels evaluate to sub == 2,3,4,5,6 and there is no case for sub == 0. paint_detail (pharos_ui.c:1758 and 1767-1773) probes an expansion from sub 0 and treats a false at sub 0 as 'this row has nothing to open', dropping straight back to VIEW_DETAIL. The five lines that prove the fence — the one claim the whole product rests on — can therefore never be drawn. The same copy-paste hits the ROW_ALARM/ROW_VOLUME arm at line 650. The comment at lines 234-240 introduces the relative-case idiom for the OUTER row switch; it was then applied to the inner sub switch, where it is simply wrong.
 
@@ -983,7 +983,7 @@ enum {
 **Fix.** Change the inner labels in both arms to plain `case 0:` .. `case 4:`. Add a host test that walks row_expand(row, sub) from sub 0 for every row of every lens and asserts that any row whose first sub returns false has no later sub that returns true — that one test catches this class everywhere at once.
 
 ### [high] dishonesty — Locate: a target that has gone quiet reports 0 dBm, "too few samples yet" after 200 samples, and tells the operator to keep waiting for it to settle
-`components/pharos_lens_locate/lens_locate.c:168`
+`lenses/pharos_lens_locate/lens_locate.c:168`
 
 **Wrong.** pl_evaluate_at's PL_TREND_LOST branch (pharos_locate.c:135-143) returns early, before out->locked, out->closeness, out->confidence and out->rssi_smoothed are assigned — so they stay at the memset zero. k_locate_display then reads locked==false and prints the two strings it reserves for a hunt that has not started yet, and prints rssi_smoothed as a level. It also discards the engine's own sentence for exactly this case. pharos_locate.h devotes fifteen lines of comment to why a stale Locate reading is the worst thing this lens can do ('a person walking across a building following a needle that is pointing at a memory'), and the display undoes it.
 
@@ -1015,7 +1015,7 @@ while the engine wrote, and the lens never reads:
 **Fix.** In k_locate_display, branch on v.trend == PL_TREND_LOST before the locked test: use v.headline (or pl_trend_advice(v.trend)) for o->advice, put v.silent_us in o->why as "quiet for %us", and suppress the dBm figure (print the last-heard v.rssi_now, which the LOST branch does fill, or '--'). Separately, make the LOST branch in pl_evaluate_at set out->locked from e->samples and carry rssi_smoothed forward, so no caller can mistake 'gone' for 'not started'. Add a host test in test/host/test_locate.c asserting that a LOST verdict never renders the not-locked strings.
 
 ### [high] dishonesty — Sentinel: with no baseline adopted, every row on the change page is a green tick asserting nothing changed
-`components/pharos_lens_sentinel/lens_sentinel.c:310`
+`lenses/pharos_lens_sentinel/lens_sentinel.c:310`
 
 **Wrong.** ps_compare returns early when the baseline is not adopted, leaving every count at zero and setting PS_NOTE_NO_BASELINE (pharos_sentinel.c:113-118). k_sentinel_display reads s_baseline.adopted and says so honestly on the live face — but k_sentinel_row never consults it, and its tone ladders read a zero count as good news. The detail page, which is the whole point of the lens, becomes four green ticks about a comparison that was never made. PS_NOTE_NO_BASELINE reaches no row and no display line.
 
@@ -1047,7 +1047,7 @@ while the engine wrote, and the lens never reads:
 **Fix.** At the top of k_sentinel_row, when the baseline is not adopted, emit one row — left "no baseline adopted", right "--", tone PHAROS_TONE_LIMIT (this is a state of the instrument, not of the air) — and return false for every other index, so the page cannot show a comparison it did not make. Take s_baseline.adopted under s_lock the way the snapshot does rather than reading it bare as k_sentinel_display currently does at line 285. Add a host test that a verdict carrying PS_NOTE_NO_BASELINE produces no PHAROS_TONE_GOOD row.
 
 ### [high] dishonesty — Karma: the engine's "No probe requests heard yet" headline is thrown away, and the face asserts honest access points from zero evidence
-`components/pharos_lens_karma/lens_karma.c:185`
+`lenses/pharos_lens_karma/lens_karma.c:185`
 
 **Wrong.** pharos_karma.h states the detection rests entirely on probe requests: a KARMA responder is caught by answering names nobody advertised. When no probe requests are heard, the engine sets PK_NOTE_NO_PROBES and writes the honest headline 'No probe requests heard yet - nothing to answer' (pharos_karma.c:395-397). k_karma_display ignores v.headline entirely — it is written to JSON at line 157 and nowhere else — and feeds the face pk_band_advice(v.band), which for PK_BAND_NORMAL is a positive claim about the room. k_karma_row then paints 'never announced: 0' green. None of PK_NOTE_NO_PROBES, PK_NOTE_THIN_DWELL or PK_NOTE_TABLE_FULL reaches any surface.
 
@@ -1077,7 +1077,7 @@ while the engine wrote, and the lens never reads:
 **Fix.** Use v.headline for o->advice (as harvest, squall, sentinel and vigil already do) and fall back to pk_band_advice only when the headline is empty. Make row 1's tone DIM rather than GOOD while PK_NOTE_NO_PROBES is set, and add a row that says the note out loud — 'probe requests heard' / '%u' — since that count is the licence for every other number on the page. Show '-' rather than 00:00:00 in row 3 when v.answered_ssids is zero.
 
 ### [high] dishonesty — Twin: before it has heard a single group, the face reads "0 / CONSISTENT / looks like part of the same deployment"
-`components/pharos_lens_census/lens_census.c:846`
+`lenses/pharos_lens_census/lens_census.c:846`
 
 **Wrong.** twin_tick memsets a local `worst` each pass and only writes it from pt_evaluate when a group has two or more members (`if (n < 2) { continue; }`, line 287). In a room of singleton SSIDs, or before any beacon arrives, s_twin_worst stays all zero — and PT_BAND_CONSISTENT is enum value 0, so pt_band_name returns 'CONSISTENT' and pt_band_advice returns a positive statement. k_twin_display sets has_score unconditionally, so the face shows a real 0..0 gauge rather than the '--' Census uses for the same situation. Separately, none of PT_NOTE_SINGLE, PT_NOTE_THIN, PT_NOTE_NO_PROFILE, PT_NOTE_ROAMING, PT_NOTE_OPEN_MEMBER or PT_NOTE_LOCAL_MAC is referenced by any lens file — pharos_twin.h says of the site baseline 'which is why its absence is disclosed on every verdict', and that disclosure never reaches the glass.
 
@@ -1131,7 +1131,7 @@ and, for example, in lens_census.c:
 **Fix.** Shorten the offending returns in pharos_twin.c, pharos_karma.c, pharos_flood.c and pharos_census.c to 94 characters or fewer, leading with the imperative, and move the reasoning into the per-band detail rows or the report where there is room. Then add a host test alongside test_style.c that asserts strlen() <= 94 for every string returned by pt_band_advice, pk_band_advice, pf_band_advice, pw_band_advice, pc_grade_advice and pac_band_hint, so a new band cannot silently reintroduce it.
 
 ### [high] ux — Footprint and Squall have rows whose tone can never be anything but WARN or BAD, so a quiet room is drawn as an alarm
-`components/pharos_lens_footprint/lens_footprint.c:374`
+`lenses/pharos_lens_footprint/lens_footprint.c:374`
 
 **Wrong.** Three of Footprint's six rows have a tone that no input can change: row 0 is BAD above 75 and WARN otherwise (never GOOD, never DIM), row 2 is a bare `PHAROS_TONE_WARN`, and row 4 is a bare `PHAROS_TONE_BAD`. Row 4's left text is po_report_t::tell_name, which po_assess always fills — with 'no dominant tell' when nothing was heard — so the fallback `: "no single tell"` is dead code and the row renders the absence of a finding in red. Squall's row 0 has the same shape (`out->tone = PHAROS_TONE_WARN;` at lens_squall.c:220) and prints 'ch 0' before any channel has been graded. This is exactly the failure PHAROS_TONE_LIMIT's comment in pharos_lens.h names: 'a warning that is always present is a warning nobody reads'.
 
@@ -1164,7 +1164,7 @@ and the engine that makes the fallback unreachable:
 **Fix.** Give rows 0 and 2 real ladders keyed on the score (GOOD/DIM below 40, WARN 40-74, BAD 75+; stealth_gap DIM at 0). Make row 4 conditional: when r.dominant_tell == PO_TELL_NONE show 'no dominant tell' / '-' at PHAROS_TONE_DIM, and only paint BAD when a tell was actually identified. Do the same for lens_squall.c:220, and show '-' rather than 'ch 0' while v.n_graded is zero. While in Footprint, also show po_report_t::guidance ('what made it loud, stated plainly') — it and po_report_t::headline have no reader anywhere in the tree, which is the one thing a red-team mirror exists to say.
 
 ### [high] dishonesty — Census says "no networks heard yet" about networks it heard, and "worst of N" counts networks it never graded
-`components/pharos_lens_census/lens_census.c:333`
+`lenses/pharos_lens_census/lens_census.c:333`
 
 **Wrong.** The variable is named n_graded but is assigned the full table size whenever any single access point is graded. Two consequences follow from the one line. If every AP in the table is still PC_GRADE_UNGRADED — which pc_grade returns for any AP heard fewer than three times (pharos_census.c:38-43) — n_graded is 0 and the face prints 'no networks heard yet' about a table full of networks. And once one AP is graded, the band reads 'worst of <total>' even though the other nineteen were never assessed.
 
@@ -1193,7 +1193,7 @@ and the engine that makes the fallback unreachable:
 **Fix.** Count the graded entries in the existing loop (`unsigned n_graded = 0; ... if (g != PC_GRADE_UNGRADED) n_graded++;`) and use that number for 'worst of %u'. Separately gate the '--' branch on s_n_aps rather than on n_graded, so a table with entries but no grades reports 'N heard, none graded yet' instead of claiming silence.
 
 ### [high] ux — Probe: a room of well-behaved phones reads "0 / --", and every per-device explanation the engine wrote is discarded
-`components/pharos_lens_probe/lens_probe.c:179`
+`lenses/pharos_lens_probe/lens_probe.c:179`
 
 **Wrong.** k_probe_display picks the worst device with a strictly-greater comparison against a memset verdict. pp_grade_device gives a device that named nothing an exposure of 0 with a real grade (PP_GRADE_A_PLUS, or PP_GRADE_B when it also never randomises — pharos_probe.c:314-320), so no such device can ever displace `worst`, and the band falls back to pp_grade_name(PP_GRADE_UNGRADED), which is '--' and means 'too few probes heard to say anything'. Separately, pp_grade_advice() has no caller anywhere in the tree, pp_verdict_t::headline is never read by a lens, and PP_NOTE_RELINKED — 'randomisation defeated in this session', named in this file's own opening comment as one of the three things the lens exists to show — reaches the JSON report and no row. The lens has no row_expand, so a grade letter on a device row cannot be interrogated at all.
 
@@ -1220,7 +1220,7 @@ and the engine's own text, with no reader:
 **Fix.** Track the worst device by index with a have-flag rather than by comparing against a zeroed verdict, so a graded exposure-0 device wins over nothing. Add a row_expand for the device rows that shows pp_grade_advice(&v) / v.headline plus one line per note (RELINKED, NO_RANDOM, THIN, UNIQUE_NAME) — PP_NOTE_RELINKED in particular, since 'this device's randomisation was defeated' is the strongest thing this lens can prove.
 
 ### [high] ux — Aegis: "3 stages raised" and no surface says which three
-`components/pharos_lens_aegis/lens_aegis.c:131`
+`lenses/pharos_lens_aegis/lens_aegis.c:131`
 
 **Wrong.** pa_verdict_t::stage_mask ('bit per pa_stage_t that has been raised') is written by pa_evaluate at pharos_aegis.c:125, emitted to JSON at lens_aegis.c:91, and read by no row and no display line. The five rows are counts and one age. pa_stage_meaning() — a full set of plain-English stage explanations — has no production caller at all; its only reference in the tree is test_aegis.c:179. The band advice for PA_BAND_ELEVATED tells the operator to 'Open the lens named below and read its own verdict', and nothing below names a lens.
 
@@ -1245,7 +1245,7 @@ and the field with no reader:
 **Fix.** Add one row per bit set in v.stage_mask: left pa_stage_name(i), right the stage's peak and whether it is still live, tone by peak. Head each with pa_stage_meaning(i) in a row_expand, which is the page an operator who does not know what IMPERSONATE means will be standing on. Row 0's tone should be DIM rather than GOOD when n_raised is zero, for the same reason as the Sentinel and Karma findings — nothing raised is not the same as nothing happening, and pa_band_advice(PA_BAND_CLEAR) already says so in words the face never shows (k_aegis_display uses v.headline, not pa_band_advice).
 
 ### [high] ux — Ring: the refused toggle is reported only to the serial log, and the row expansion invites the press that will be refused
-`components/pharos_lens_ring/lens_ring.c:148`
+`lenses/pharos_lens_ring/lens_ring.c:148`
 
 **Wrong.** k_ring_edit returns true — which the UI reads as 'something changed' — even when pharos_ui_ring_toggle refuses because this is the last armed watch. The comment says 'Say so rather than letting the press look broken', but the only saying-so is ESP_LOGI, which goes to USB. Nothing on the glass changes. Worse, k_ring_expand's sub 3 tells the operator to do exactly the thing that will be refused, because it derives its text from `armed` alone with no knowledge of whether this is the last one.
 
@@ -1273,7 +1273,7 @@ and the expansion that recommends it:
 **Fix.** Have k_ring_edit call pharos_hud_toast("last watch stays on") on refusal (the UI already does this for 'radio locked' and 'would not start' at pharos_ui.c:1198 and 1208), and return false so the UI does not report a change that did not happen. In k_ring_expand sub 3, when this is the only armed watch, show 'the last one' / 'stays on' at PHAROS_TONE_LIMIT instead of inviting the press.
 
 ### [high] ux — Locate's rows print 0 dBm and a trend word when there is no target, and spend verdict amber on a permanent property of the instrument
-`components/pharos_lens_locate/lens_locate.c:230`
+`lenses/pharos_lens_locate/lens_locate.c:230`
 
 **Wrong.** k_locate_row reads `have` at line 204 and consults it only in case 0. Cases 1 through 7 render the zeroed verdict unconditionally: channel 0, the trend word for whatever pl_evaluate_at left (PL_TREND_STEADY with no samples), and three separate rows of '0 dBm' — which on this scale is the strongest signal the instrument can report. Case 6 paints '0%' confidence amber. Case 8 is a permanent statement about the instrument ('distance / not shown') drawn in PHAROS_TONE_WARN, the verdict colour, when PHAROS_TONE_LIMIT exists in this codebase for exactly that and is used for the same kind of row in lens_rival.c:445, lens_vigil.c:393 and lens_system.c:386. Case 2 paints the trend amber whenever locked, which contradicts this lens's own display comment that 'getting nearer is the goal, not a finding'.
 
@@ -1325,7 +1325,7 @@ and the only place the ceiling and score are drawn:
 **Fix.** Either render it — when raw_score > score, append the earned figure next to the '%u / %u' at pharos_hud.c:1456 or put it in the why line — or delete the field and the four assignments, so a maintained field always has a reader. Rendering is the better half: it is the disclosure the honesty rules exist to make.
 
 ### [medium] ux — Sentinel names no network, Roster tells the operator to tap a control that is inert, and Footprint's drill marks nothing on the detail page
-`components/pharos_lens_sentinel/lens_sentinel.c:336`
+`lenses/pharos_lens_sentinel/lens_sentinel.c:336`
 
 **Wrong.** Three smaller surface gaps of the same shape. (a) Sentinel's file comment says "'Six findings' is not actionable; 'one network downgraded its security' is" — and then its last row is exactly 'findings total / %u'. ps_verdict_t::findings[] carries a BSSID, SSID, severity and before/after grade for each, is written to the JSON report at lens_sentinel.c:246-258, and reaches no row; the lens has no row_expand. Its live-face advice when un-adopted is 'no baseline yet - console: sentinel adopt', and pharos_lens_sentinel_adopt's only caller is console_glue.c:122, so the lens has no control for the action it instructs. (b) Roster's advice says 'tap for the list', but Roster declares no on_select, and a centre tap in VIEW_LIVE on a lens without one silently does nothing (pharos_ui.c:1186-1191, no toast); the list is on the bottom strip. (c) k_footprint_display sets o->simulated for a drill and the HUD honours it on the live face only (pharos_hud.c:1467) — paint_detail never receives the display struct, and k_footprint_row emits no drill marker, so a drill's rows are indistinguishable from measurements of the room.
 
@@ -1403,7 +1403,7 @@ The defect is in the ESP-IDF glue, which is not host-compiled, so a host test ca
 
 ## uiloop — the UI state machine in components/pharos_ui/pharos_ui.c (navigation, lens lifecycle, watchtower rotation, UI↔analytics concurrency)
 
-**Coverage.** Read components/pharos_ui/pharos_ui.c in full, top to bottom (2208 lines, md5 33a729518772bf1da455072567d753c0 — note another agent added the pharos_batt_mode_t API to this file and to pharos_ui.h WHILE I was reading; all line numbers and quotes below are against that current on-disk state, re-verified after the change). Supporting reads: components/pharos_ui/pharos_hud.c (touch dispatch 534-630, zones 1072-1110, hud_rebuild 1122-1135, home paint/hit 1290-1325, battery 1560-1620, stub block 1841-1875 — ~450 lines), components/pharos_ui/include/pharos_hud.h, pharos_ui.h, pharos_style.h (radii), pharos_round.h/.c (full), components/pharos_engine/include/pharos_tower.h (full) and pharos_tower.c (ptw_turn 177-260, ptw_set_armed 262-300, ptw_summarise 332-410), components/pharos_lens_ring/lens_ring.c (full, 251 lines), components/pharos_lens_system/lens_system.c (rows 224-340, row_edit 470-560, expand 560-600), components/pharos_core/pharos_lens.h + pharos_lens.c (registry bound), components/pharos_lens_watch/lens_watch.c (locking contract only), main/console_glue.c (glue_activate/deactivate 74-90, cli_ring 541-575), components/pharos_engine/pharos_console.c (cmd_stop 376-383), test/host/Makefile (pharos_ui.c is NOT in the host build — only pharos_theme/style/dial/round are, so nothing in test/host exercises this state machine; test_tower.c and test_ring.c cover the engine and the label geometry underneath it, not the view logic). Two probes compiled and run under /private/tmp/pharos_probe against the real pharos_tower.c and pharos_round.c; both reproduced.
+**Coverage.** Read components/pharos_ui/pharos_ui.c in full, top to bottom (2208 lines, md5 33a729518772bf1da455072567d753c0 — note another agent added the pharos_batt_mode_t API to this file and to pharos_ui.h WHILE I was reading; all line numbers and quotes below are against that current on-disk state, re-verified after the change). Supporting reads: components/pharos_ui/pharos_hud.c (touch dispatch 534-630, zones 1072-1110, hud_rebuild 1122-1135, home paint/hit 1290-1325, battery 1560-1620, stub block 1841-1875 — ~450 lines), components/pharos_ui/include/pharos_hud.h, pharos_ui.h, pharos_style.h (radii), pharos_round.h/.c (full), components/pharos_engine/include/pharos_tower.h (full) and pharos_tower.c (ptw_turn 177-260, ptw_set_armed 262-300, ptw_summarise 332-410), lenses/pharos_lens_ring/lens_ring.c (full, 251 lines), lenses/pharos_lens_system/lens_system.c (rows 224-340, row_edit 470-560, expand 560-600), components/pharos_core/pharos_lens.h + pharos_lens.c (registry bound), lenses/pharos_lens_watch/lens_watch.c (locking contract only), main/console_glue.c (glue_activate/deactivate 74-90, cli_ring 541-575), components/pharos_engine/pharos_console.c (cmd_stop 376-383), test/host/Makefile (pharos_ui.c is NOT in the host build — only pharos_theme/style/dial/round are, so nothing in test/host exercises this state machine; test_tower.c and test_ring.c cover the engine and the label geometry underneath it, not the view logic). Two probes compiled and run under /private/tmp/pharos_probe against the real pharos_tower.c and pharos_round.c; both reproduced.
 
 ### [high] bug — paint_home zeroes worst_score for "NOT WATCHING" and the very next line puts it back
 `components/pharos_ui/pharos_ui.c:669`
@@ -1446,7 +1446,7 @@ void pharos_ui_ring_set_running(bool on)
     ESP_LOGI(TAG, "watchtower %s", on ? "running" : "paused");
 }
 
-/* and the caller, components/pharos_lens_ring/lens_ring.c:138 */
+/* and the caller, lenses/pharos_lens_ring/lens_ring.c:138 */
 static bool k_ring_edit(unsigned index)
 {
     if (index == RING_ROW_RUN) {
