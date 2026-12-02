@@ -238,17 +238,6 @@ int pharos_hud_home_hit(int16_t x, int16_t y);
 void pharos_hud_browse(const char *name, const char *summary, const char *team,
                        unsigned index, unsigned total, uint32_t rgb);
 
-/* LIVE: show a running lens.
- *
- * ONE call per repaint, taking the whole picture. The old API was three calls
- * - live(), then ceiling(), then advice() - which is how the summary label
- * ended up being hidden by one and shown by the next on every single frame.
- * A single entry point cannot disagree with itself.
- *
- * `d` may be NULL, which draws the "running, nothing to report yet" face. */
-void pharos_hud_live(const char *lens, const struct pharos_lens_display *d,
-                     uint32_t rgb_override);
-
 /* DETAIL: the active lens' own evidence, a page of rows at a time.
  *
  * `rows` points at `n` filled rows - already the page's worth, the caller does
@@ -365,15 +354,6 @@ void pharos_hud_story(const char *title, const char *summary,
  * pharos_hud_browse(). */
 void pharos_hud_browse_family(int dom);
 
-/* The plain-words purpose of the face about to be drawn ("is anyone
- * attacking"), shown small under the reading. Set before pharos_hud_live();
- * the string must outlive the paint (a lens's own const string). */
-void pharos_hud_live_purpose(const char *purpose);
-
-/* The face's action button ("CAMP HERE"), or NULL for none. Set before
- * pharos_hud_live(); a press raises PHAROS_NAV_ACTION. */
-void pharos_hud_live_action(const char *label);
-
 /* Charge, drawn on the rim above every page. `present` false hides it, which
  * is the honest answer on a board running from USB with no pack fitted. */
 /* HOW MUCH OF THE BATTERY THE OPERATOR WANTS ON THE GLASS.
@@ -403,15 +383,6 @@ typedef enum {
 void pharos_hud_battery_mode(pharos_batt_mode_t m);
 void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx,
                         bool external);
-
-/* The whole of the advice, on a page of its own.
- *
- * The live face shows two lines of it because the bottom of a circle has room
- * for two; the engines write a hundred characters. This is the rest, wrapped
- * across the wide middle. Reached by the same bottom-strip tap that leads to
- * the detail rows, one stop before them: verdict, then what to do, then the
- * numbers. */
-void pharos_hud_advice_page(const char *lens, const char *band, const char *advice);
 
 /* The boot splash and the `screen test` command. */
 void pharos_hud_splash(const char *version, bool fence_clean);

@@ -84,7 +84,7 @@ return "More than one independent stage has fired. Capture evidence "   /* line 
 **Fix.** Give pa_observe a per-observation freshness budget instead of using a global constant: add a `uint32_t revisit_ms` argument (or a `pa_set_budget(pa_state_t*, pa_stage_t, uint32_t)` call) that aegis_pump fills from the tower - ptw_lap_ms(&s_tower) multiplied by that watch's period, which pharos_tower.c already computes in rotation_us()/ptw_freshness(). Store it in pa_stage_state_t, and replace the two PA_FRESH_US tests at lines 135 and 184 with `(now_us - st->last_us) <= st->budget_us * 2` (two missed turns, mirroring PTW_AGEING_ROTATIONS/PTW_EXPIRED_ROTATIONS). Keep PA_FRESH_US as the fallback when the budget is 0, so the pure host tests still pass. Add a host test: a stage observed once with a 90 s budget must still read live at +89 s and not be stale.
 
 ### [high] dishonesty — Say NOT WATCHING on the Aegis screen while the rotation is paused
-`components/pharos_lens_aegis/lens_aegis.c:114`
+`lenses/pharos_lens_aegis/lens_aegis.c:114`
 
 **Wrong.** Aegis's verdict is only reachable through pharos_ui_aegis_snapshot(), whose only callers are this lens' display/rows/report. Opening the lens by any route goes through lens_switch(), which sets `s_tower_on = false` ("watchtower: paused - %s was chosen by hand", pharos_ui.c:1282). sys.aegis has no stage_report, so aegis_pump() returns at pharos_ui.c:105 and nothing is folded in for as long as the operator is reading. Within 60 s (or one revisit interval, per the previous finding) n_live decays to 0, PA_NOTE_STALE sets, and the rows print "still current 0" as a statement about the room. The tower's home screen guards against precisely this and says so in capitals; the Aegis screen has no equivalent and no access to s_tower_on.
 
@@ -147,7 +147,7 @@ return "More than one independent stage has fired. Capture evidence "   /* line 
 **Fix.** Keep PA_NOTE_LATCHED meaning what it says (the worst peak is history) but gate the headline on n_live: if out->n_live > 0 use present tense regardless of the worst stage's age; if n_live == 0 use the history wording regardless of whether the peak is inside 60 s. When both are true - something live AND an older louder peak - say both, e.g. "%s is live now; %s peaked %u minutes ago" using out->worst and the live stage. That needs the live stage's identity, so also record `pa_stage_t live_worst` in pa_verdict_t while you are in the loop at line 135. Add two host tests mirroring the two measured cases above.
 
 ### [high] ux — Wire the acknowledge control to the centre press
-`components/pharos_lens_aegis/lens_aegis.c:166`
+`lenses/pharos_lens_aegis/lens_aegis.c:166`
 
 **Wrong.** The file's header says this is "the lens that displays it and the operator's acknowledge button", and pharos_lens_aegis_acknowledge() exists — but the k_aegis descriptor leaves .on_select NULL, and pharos_lens.h documents that as "NULL means the centre stays inert for this lens". The only caller of pharos_lens_aegis_acknowledge is glue_acknowledge in main/console_glue.c:132, reached solely by typing `aegis ack` over USB. The centre press on the ring's home view acknowledges a different latch entirely (ptw_acknowledge, pharos_ui.c:1022). Four other lenses (wifi.watch, wifi.ward, train.footprint, sys.audit) already use .on_select, and the contract comment for it makes exactly this argument about camping.
 
@@ -219,7 +219,7 @@ static const pharos_lens_t k_aegis = {
 **Fix.** Set PA_NOTE_THIN in pa_evaluate when the binding ceiling is low (after the ceiling pass, `if (ceiling < 70) out->notes |= PA_NOTE_THIN;` - 70 is where pharos_vigil.c's own un-discounted ceiling sits, and pw_ceiling's floor is 45, so it separates a thin sweep from a camped one). Then export the notes: add `prt_bool` entries for `thin`, `stale` and `single` plus `prt_u32(&w, "raw_score", v.raw_score)` to pharos_lens_aegis_report, append " (thin)" or " (stale)" to k_aegis_display's advice line, and add the corresponding CHECK to test_aegis.c so a thin contributor sets the flag.
 
 ### [medium] blind-spot — No Wi-Fi reconnaissance lens feeds the RECON stage
-`components/pharos_lens_rival/lens_rival.c:575`
+`lenses/pharos_lens_rival/lens_rival.c:575`
 
 **Wrong.** PA_STAGE_RECON is fed by exactly one lens - ble.vigil, a BLE tracker-following detector (lens_vigil.c:286). rf.rival, whose whole job is "Finds the other operator's hardware announcing itself" and which is armed every lap in the default ring, has no stage_report at all. So the first stage of the kill chain the engine's header narrates - "Somebody scans, then stands up a lookalike access point, then knocks clients off it" - has no Wi-Fi-side sensor behind it. PA_STAGE_DRIFT is similarly fed only by wifi.sentinel, which ships disarmed (`{ "wifi.sentinel", 3, false }`, pharos_ui.c:354), so in the default configuration DRIFT is unreachable without the operator opening Sentinel by hand.
 
@@ -477,7 +477,7 @@ Method note: I did not touch the connected board. Every finding below is reprodu
 **Fix.** Scope names to the cluster. Cheapest version that preserves the privacy design: store the arriving RSSI alongside each name hash (int8_t coh_name_rssi[PRV_NAME_SLOTS]), and in prv_evaluate count only names whose level is within PRV_COHERE_DB of the coh_at the peak was found at. Apply the same window filter as the addresses (see the expiry finding). If that is judged too loose, keep the flat list for diagnostics but gate PRV_NOTE_MANY_NAMES and the 74 floor on the cluster-scoped count only.
 
 ### [medium] ux — pair_worst_addr never reaches the glass, so the rate finding is described as its opposite
-`components/pharos_lens_rival/lens_rival.c:322`
+`lenses/pharos_lens_rival/lens_rival.c:322`
 
 **Wrong.** pair_worst_addr is one of the three triggers for PRV_NOTE_PAIR_SPAM and is the only one that fires for a single-address flood, but it is never rendered anywhere. The display falls back to the address-diversity wording, and row 6 shows the address count in DIM tone because it is below its own threshold.
 
@@ -507,7 +507,7 @@ Method note: I did not touch the connected board. Every finding below is reprodu
 4. **Non-Wi-Fi interference identification** (Cisco CleanAir / Spectrum Expert, MetaGeek Chanalyzer, MERL TR2014-018 "Classification of Wireless Interference on 2.4GHz Spectrum"). Every one of them keys on the same three-way combination: high measured medium utilisation, high CRC/FCS error rate, and low successful-decode rate — because a receiver cannot demodulate a non-802.11 emitter, so the only visible signature is "busy but nothing decodes". Household microwave ovens run ~50% duty over a 16.67 ms (60 Hz) or 20 ms (50 Hz) period; Bluetooth/BLE, analogue video senders and cordless phones straddle multiple channels. Pharos's sibling lens Squall implements this correctly (`broken_permil >= 250 && fcs_fail_total >= 40`), and Pharos's radio already tallies FCS failures in the promiscuous callback and drops the bytes — the count costs the bus nothing. Spectrum, the lens that tells the operator which channel to camp on, does not request it and does not read it.
 
 ### [high] dishonesty — Stop the airtime-share score from firing the audible alarm
-`components/pharos_lens_spectrum/lens_spectrum.c:222`
+`lenses/pharos_lens_spectrum/lens_spectrum.c:222`
 
 **Wrong.** The lens publishes `has_score = true` with a score that is one channel's SHARE of all frames heard, and correctly declares `has_alert` so the ring and the face colour do not read that share as a threat. But `alarm_pump()` in pharos_ui.c never looks at `has_alert` — it bands purely on `d->score` and plays a sound on every rising edge. Spectrum's share score is 100 whenever one AP dominates, which is the normal case in a flat, so the lens that the CHANGELOG says "cannot raise an alarm at all" plays the top alarm tone at a working router. The has_alert fix reached tower_state_of() (ring severity) and pharos_hud.c:1361 (face colour) and stopped at the speaker.
 
@@ -524,7 +524,7 @@ CHANGELOG.md:459 — "Spectrum and Sentinel cannot raise an alarm at all"
 **Fix.** Make alarm_pump honour the same contract the ring does. In pharos_ui.c:1346, before computing the band: `if (d->has_alert) { band = (d->alert >= 3) ? 4 : (d->alert == 2) ? 3 : (d->alert == 1) ? 1 : 0; } else { …existing score bands… }` — alert 1 ("worth knowing") must map below the SUSPECT/ALARM tones. Independently, Spectrum should stop exporting a non-threat number in the field every UI consumer treats as 0..100 threat: set `o->has_score = false`, put the share in `o->detail` ("ch6 holds 78% of what I heard"), and let `big` carry the channel number it already carries. Add a host check in test/host asserting that for every lens with `has_alert && alert <= 1`, alarm_pump's band is <= 1.
 
 ### [high] bug — Read the DWELL event's own frame count instead of the post-drop tally
-`components/pharos_lens_spectrum/lens_spectrum.c:104`
+`lenses/pharos_lens_spectrum/lens_spectrum.c:104`
 
 **Wrong.** The DWELL handler reads exactly one field — `.channel` — and throws away `frames`, `dwell_ms`, `busy_permil`, `peak_rssi`, `retries` and `fcs_fail`, substituting its own tally counted from events that survived the bus. The radio increments `s.dwell_frames++` inside the promiscuous callback, BEFORE `pharos_bus_push`, so `ev.u.dwell.frames` is the loss-free count and `s_cur[ch].frames` is the after-drop count. Worse, the DWELL push is best-effort on a drop-newest ring and is issued at peak ring fill (immediately after the burst it summarises). If it is dropped, spectrum_event never runs the copy OR the memset, so `s_cur[dc]` keeps accumulating and the next visit reports two visits' frames as one.
 
@@ -542,7 +542,7 @@ pharos_bus.h — "Overflow policy is drop-newest *and count*. That count is not 
 **Fix.** Take the numbers from the event, as lens_squall.c:88-97 already does: in the DWELL branch set `s_now[dc].frames = ev->u.dwell.frames; s_now[dc].peak_rssi = ev->u.dwell.peak_rssi;` carry `ev->u.dwell.busy_permil` and `ev->u.dwell.dwell_ms` into new fields, keep `beacons` from the per-frame path (the event has no beacon count) but mark it delivered-only, and `memset(&s_cur[dc], 0, …)` unconditionally so a dropped DWELL costs one stale refresh instead of a doubled count. Then drive the bar and the `busy` byte from `busy_permil` — a value normalised by the visit's real length — rather than from a raw count compared across visits of different duration.
 
 ### [high] dishonesty — Never print "quiet" for a channel the receiver has not visited
-`components/pharos_lens_spectrum/lens_spectrum.c:272`
+`lenses/pharos_lens_spectrum/lens_spectrum.c:272`
 
 **Wrong.** The channel map always emits PHAROS_CHAN_MAX (14) rows and labels any row with zero frames "quiet", but the scan plan is built from `pharos_region_max_channel()`, so channels above the region's limit are never tuned at all. `pharos_region.h` is #included by this lens and then never called. The lens is reporting a positive fact about air it has not sampled once — the exact house-rule violation ("a detector must never read its own missing instrumentation as a finding").
 
@@ -560,7 +560,7 @@ pharos_region.c:8-12 — FCC returns 11, WORLD (the default) returns 13
 **Fix.** Use the include that is already there. Cap the row count at `pharos_region_max_channel()` so out-of-plan channels are not listed at all, and add a `bool visited` to spec_cell_t set in the DWELL branch; for a channel in the plan that has not completed a first visit print `--` or `unseen` with PHAROS_TONE_DIM instead of `quiet`, and leave its bar blank. A host test should assert that for each region, no row index maps to a channel outside `pharos_scan_plan_survey()`'s channel list, and that an unvisited cell never renders the string "quiet".
 
 ### [high] blind-spot — Request and display FCS failures so a non-Wi-Fi emitter is not read as a free channel
-`components/pharos_lens_spectrum/lens_spectrum.c:80`
+`lenses/pharos_lens_spectrum/lens_spectrum.c:80`
 
 **Wrong.** Every quantity Spectrum measures comes from successfully decoded 802.11 frames. A microwave oven, analogue video sender, BLE piconet or CW jammer occupies the medium and produces no decodable frames, so the affected channel shows FEWER frames, a shorter bar and PHAROS_TONE_DIM — and the lens then advises camping on the loudest DECODABLE channel. The interference reads as emptiness, and emptiness reads as a recommendation. The signal exists and is free: `want_fcsfail` opens WIFI_PROMIS_FILTER_MASK_FCSFAIL, the callback tallies broken frames and drops the bytes (so the bus cost is zero), and the count already rides the DWELL event this lens receives.
 
@@ -578,7 +578,7 @@ pharos_event.h:177-186 — "It is the difference between 'frames are not arrivin
 **Fix.** Set `plan.want_fcsfail = true;` in spectrum_start(). Add `uint16_t fcs_fail;` to spec_cell_t and take it from `ev->u.dwell.fcs_fail` in the DWELL branch (alongside the frame count from finding 2). Show it in the row: `ch 9 ........   0 ap` with right column `48 bad` in PHAROS_TONE_WARN whenever `fcs_fail * 4 > fcs_fail + frames` (the same 250-per-mille ratio Squall uses at pharos_squall.c:222). And suppress the camp advice — or qualify it — for any channel whose broken share is high: "ch 9: heard 48 broken, 0 decoded - something non-Wi-Fi may be here." That is a positive claim about frames that arrived, not an inference from silence.
 
 ### [high] dishonesty — Stop counting the scanner's own hop events in the activity ribbon
-`components/pharos_lens_spectrum/lens_spectrum.c:101`
+`lenses/pharos_lens_spectrum/lens_spectrum.c:101`
 
 **Wrong.** `pharos_pulse_note()` is called before the PHAROS_EV_DWELL early return, so every channel-change summary the radio emits is counted as "activity" in the 16-second ribbon. Every other frame-counting lens filters first and notes second. The ribbon normalises against its own peak, so on a genuinely dead band the only events in the window are the scanner's own ~8.3 DWELLs per second — every slot holds the same value, the peak equals that value, and all sixteen slots normalise to 255: a full-height ribbon claiming maximum activity in an empty room.
 
@@ -595,7 +595,7 @@ pharos_pulse.h — "a flat ribbon is a claim that the room was quiet and an empt
 **Fix.** Move the `pharos_pulse_note(&s_pulse, ev->t_us);` call below the DWELL branch, immediately after the `if (ev->type != PHAROS_EV_DOT11) { return; }` guard, matching lens_census.c. A dead band then leaves the pulse unprimed, `pharos_pulse_fill` returns false, `has_history` is false and the HUD draws no ribbon — which is the documented and correct statement. Add a host check that feeds a pulse only DWELL-shaped events and asserts `has_history == false`.
 
 ### [high] dishonesty — Put the "deaf above 2.4 GHz" disclaimer somewhere permanent
-`components/pharos_lens_spectrum/lens_spectrum.c:210`
+`lenses/pharos_lens_spectrum/lens_spectrum.c:210`
 
 **Wrong.** The file header and the README both state that this lens carries the 2.4-GHz-only disclaimer permanently on screen. It does not. The only string on the face that mentions the band lives in the `if (!total_frames)` branch and is replaced the instant one frame arrives; from then on the face reads BUSIEST CH / n frames n beacons n dBm / "Camp here to hear it properly" and says nothing about the band at all. The quiet-branch string does not make the point either — "Sweeping 2.4 GHz." is a statement about what it is doing, not an admission of what it cannot hear.
 
@@ -605,7 +605,7 @@ lens_spectrum.c:7-10 — "It also carries the single most important honest discl
 lens_spectrum.c:206-212 — `if (!total_frames) { … snprintf(o->advice, sizeof(o->advice), "Sweeping 2.4 GHz."); … }`
 lens_spectrum.c:214-218 — the populated branch: `"BUSIEST CH"` / `"%u frames  %u beacons  %d dBm"` / `"Camp here to hear it properly."`
 README.md:155 — "States, permanently, that it is deaf above 2.4 GHz."
-Grep for "5 GHz", "6 GHz" or "deaf" across components/pharos_ui/ and components/pharos_lens_spectrum/ returns only comments, never a display string.
+Grep for "5 GHz", "6 GHz" or "deaf" across components/pharos_ui/ and lenses/pharos_lens_spectrum/ returns only comments, never a display string.
 ```
 
 **Why it matters.** The case the disclaimer exists for is an operator looking at a sparse map in a modern office and concluding the building is quiet. That is precisely the case where `total_frames` is non-zero — a handful of legacy beacons on ch 1 and 11 while every real client is on 5 GHz — so the disclaimer has already been replaced by advice to go camp on the emptiest band in the building. The one moment it is shown (`total_frames == 0`) is the one moment the operator can already see there is nothing there.
@@ -613,7 +613,7 @@ Grep for "5 GHz", "6 GHz" or "deaf" across components/pharos_ui/ and components/
 **Fix.** Put it in a row, not in the advice line — rows are permanent and the advice line is not. Emit index 0 from k_spectrum_row as a fixed header row: left `2.4 GHz only`, right `5/6 deaf`, `tone = PHAROS_TONE_DIM`, and shift the channel rows to index 1..n (adjusting the `index >= …` bound). Additionally set `o->band` to `"BUSIEST CH (2.4)"` so the live face carries the band at all times, and change the quiet-branch advice to say the thing that matters: `"2.4 GHz only - a quiet band is not a quiet building."`
 
 ### [high] ux — Give Spectrum the camp control its own advice tells the operator to use
-`components/pharos_lens_spectrum/lens_spectrum.c:218`
+`lenses/pharos_lens_spectrum/lens_spectrum.c:218`
 
 **Wrong.** The face's advice is "Camp here to hear it properly." — and there is no control anywhere that camps this lens. The centre tap in VIEW_LIVE dispatches to `live->on_select()`, and the lens table has no `.on_select` member. The console `scan` command is declared with min 0 / max 0 arguments and calls run_scan with `argc = 0, argv = NULL`, so `scan camp 6` is rejected by the arg check and would be discarded even if it were not. Watch, Ward, Footprint and System all wire the tap; Spectrum is the lens that asks for it and does not have it.
 
@@ -630,7 +630,7 @@ pharos_console.c:403 — `{ "scan", "scan", "2.4 GHz airtime waterfall (Spectrum
 **Fix.** Add `static void spectrum_select(void)` modelled on watch_select: snapshot the busiest channel under s_lock, then toggle — if `pharos_radio_is_camped()` restart with `pharos_scan_plan_survey()` (dwell_ms 120, want_mgmt/want_data), otherwise restart with `pharos_scan_plan_camp(busiest)` (which already carries want_data across, per pharos_radio.c:113-126). Wire `.on_select = spectrum_select,` into k_spectrum. Widen the console entry to `{ "scan", "scan [camp <ch>|survey]", …, 0, 2, cmd_scan }` and have cmd_scan pass `argc - 1, argv + 1` like cmd_watch does. While camped, change the advice to say so and note that the other channels' rows are now frozen at their last visit.
 
 ### [medium] dishonesty — Lower the ceiling: a hopping receiver is not entitled to 100
-`components/pharos_lens_spectrum/lens_spectrum.c:223`
+`lenses/pharos_lens_spectrum/lens_spectrum.c:223`
 
 **Wrong.** The lens hard-codes `o->ceiling = 100` — "the most this observation could have earned" set to certainty — for a number assembled from thirteen non-simultaneous 120 ms samples at roughly 1/13 duty, after an unbounded number of bus drops it never reads. Because the HUD only draws the ceiling tick when `ceiling < 100`, Spectrum is also the one lens on the device that shows no ceiling mark at all: the arc reads as a complete measurement.
 
@@ -648,7 +648,7 @@ pharos_bus.h — `uint16_t pharos_bus_yield_permil(const pharos_bus_t *bus);` �
 **Fix.** Either (a) keep the score and cap it honestly: `const uint16_t dw = pharos_radio_dwell_permil(busiest); const uint16_t y = pharos_bus_yield_permil(&s_bus); o->ceiling = (uint8_t)(40u + (50u * dw * y) / (1000u * 1000u));` — ~44 hopping, ~88 camped, never 100 — and clamp `o->score` to it so the tick and the arc agree; or (b) accept that a share of airtime is not a confidence-bearing verdict, set `has_score = false`, and move the share into `o->detail`. Option (b) also fixes finding 1. Do not leave it at 100.
 
 ### [medium] ux — Either draw the waterfall or stop naming it
-`components/pharos_lens_spectrum/lens_spectrum.c:61`
+`lenses/pharos_lens_spectrum/lens_spectrum.c:61`
 
 **Wrong.** `s_waterfall` is written once a second by spectrum_tick and is not read anywhere in components/, main/, tools/ or test/. The 1 Hz mutex acquisition in spectrum_tick exists solely to write it. Meanwhile three shipped user-facing strings promise it: the lens summary on the info card, the README feature table, and the console help line for `scan`. docs/ROADMAP.md lists "the Spectrum waterfall" under pending M2 work, so the gap is known — what is wrong is that the copy the operator reads presents it as a feature of the build they are holding.
 
@@ -666,7 +666,7 @@ docs/ROADMAP.md:48 — "⏳ LVGL 9 widgets: the evidence gauge (with denied arcs
 **Fix.** Draw it: the detail page already has the geometry, and a 64-row x 13-column heat strip (oldest at the top, `busy` mapped through ps_score_colour or a dim-to-warn ramp) is one pharos_round primitive. Add a lens hook — `bool (*heat)(uint8_t rows, uint8_t cols, const uint8_t **out);` or simply a `pharos_lens_spectrum_waterfall()` accessor the HUD calls — since the lens vtable currently has no way to hand the UI a 2-D buffer. Until that lands, change `.summary` to "2.4 GHz channel map" and the console help to match, and gate the buffer and the tick behind the same #ifdef so the build does not carry dead state. Note that the rows should be fed from `busy_permil` per finding 2, not from the frame-count ladder, or the waterfall will inherit the same unit error.
 
 ### [medium] bug — Delete the invented -95 dBm noise floor, or measure a real one
-`components/pharos_lens_spectrum/lens_spectrum.c:36`
+`lenses/pharos_lens_spectrum/lens_spectrum.c:36`
 
 **Wrong.** `spec_cell_t` carries a `noise_floor` that is never measured, never displayed, and initialised to a fabricated constant. `spectrum_mount` sets every `s_now[c].noise_floor = -95`, and the first DWELL overwrites it with 0 because `s_now[dc] = s_cur[dc]` copies a struct that was memset — so the field silently transitions from an invented -95 dBm to an equally meaningless 0 dBm. It is a fake instrument reading sitting in a struct waiting for the next person to render it.
 
@@ -779,7 +779,7 @@ pharos_squall.c:17-38 — pq_observe accumulates frames, retries, fcs_fail, dwel
 **Fix.** Add `int8_t peak_best;` to pq_channel_t and set it in pq_observe (`if (d->peak_rssi != 0 && (c->peak_best == 0 || d->peak_rssi > c->peak_best)) c->peak_best = d->peak_rssi;`). Then in classify(), use it as a consistency check rather than a threshold in its own right: when `barren` and peak_best is strong (say >= -60 dBm), the silence is not emptiness — that is the low-PDR/high-RSS quadrant, and it should upgrade QUIET to DEGRADED and be eligible as a second, genuinely independent family (a new PQ_FAM_STRONG). When `barren` and peak_best is weak or absent, keep QUIET and keep the existing "or a receiver that is not hearing" disclosure. Because peak_rssi is a field an attacker cannot usefully forge downward, the rule must only ever raise suspicion: a strong peak may promote a state, a weak one may never demote one.
 
 ### [high] ux — raw_score is computed, has a display slot, and never reaches the glass or the report
-`components/pharos_lens_squall/lens_squall.c:183`
+`lenses/pharos_lens_squall/lens_squall.c:183`
 
 **Wrong.** pq_evaluate sets `out->raw_score = (uint8_t)score;` before the ceiling is applied, and struct pharos_lens_display carries a documented field for it ("raw_score; /* what the evidence earned BEFORE the caps */"). k_squall_display sets score, ceiling and has_score but never raw_score, and pharos_lens_squall_report does not emit it either. Watch, Rival and Ward all do both.
 
@@ -796,7 +796,7 @@ lens_watch.c:392  `o->raw_score = v.raw_score;`  and lens_watch.c:546-547  `snpr
 **Fix.** Add `o->raw_score = v.raw_score;` to k_squall_display, `prt_u32(&w, "raw_score", s_verdict.raw_score);` to the report next to score/ceiling, and a detail row in k_squall_row on the Watch pattern — left "evidence/ceiling", right `"%u/%u"` of raw_score and ceiling, toned WARN when raw_score > score so a capped verdict is visible as a capped verdict.
 
 ### [high] ux — The lens whose advice says "camp on the channel" has no camp control
-`components/pharos_lens_squall/lens_squall.c:270`
+`lenses/pharos_lens_squall/lens_squall.c:270`
 
 **Wrong.** k_squall registers no on_select, so the centre tap does nothing while Squall is live: pharos_ui.c dispatches `if (live && live->on_select) { live->on_select(); }` and falls through to nothing otherwise. Squall's own advice strings instruct the operator to camp, in two states, and Squall's ceiling depends on camping more than any other lens's — pq_ceiling subtracts 12 and the dwell share collapses to roughly 77 permil when hopping, giving ~36, against up to 90 when camped, and PQ_NOTE_THIN adds a hard 66-point cap on top while hopping. Watch, Ward, Footprint and System all implement on_select; the UI comment says plainly why it exists.
 
@@ -828,7 +828,7 @@ pharos_squall.h:21-24  `*     energy is high AND decodable frames are LOW   -> D
 **Fix.** No new hardware and no transmission: make the limit explicit and make the state carry information. (a) Extend pq_state_advice(PQ_STATE_QUIET) to name the third cause — an emitter with no 802.11 preamble is indistinguishable from empty air to this receiver, and the way to tell them apart is to check whether other channels also went silent at the same moment. (b) Add a note bit, PQ_NOTE_DEAF, set when a channel that previously carried traffic drops to zero frames within the window from finding 2 — a transition to silence is positive evidence in a way that steady silence is not, and it is available once the ring exists. (c) Add one line to the lens header comment stating that the loud-and-barren discriminator only sees interference that produces preamble detections, so the claim in pharos_squall.h:21-24 is scoped to what the radio can actually hear.
 
 ### [medium] ux — The detail line pins a band-wide retry percentage to one channel number
-`components/pharos_lens_squall/lens_squall.c:180`
+`lenses/pharos_lens_squall/lens_squall.c:180`
 
 **Wrong.** The on-glass detail line prints the worst channel and the retry percentage side by side, but retry_permil is the aggregate across every graded channel (`out->retry_permil = (uint16_t)(frames ? (retries * 1000u) / frames : 0);` over the summed totals), while worst_channel is one specific channel. The same mismatch runs through the family logic: PQ_STATE_DEGRADED is assigned from the *per-channel* `retry_permil >= 400`, but PQ_FAM_RETRIES is set from the *aggregate*, so the channel that produced the headline can be retrying at 90% while no retry family lights and the `families == 0` rule caps the score at 45.
 
@@ -844,7 +844,7 @@ pharos_squall.c:99-102  `} else if (retry_permil >= 400 && !barren) {`  /  `c->s
 **Fix.** Add `uint16_t worst_retry_permil;` to pq_verdict_t, set it from the channel that wins the worst_sev comparison, and print that in the detail line and in row 5 next to the channel number (keep the aggregate as a separate row labelled "band retry" if it is still wanted). Then set PQ_FAM_RETRIES on `out->retry_permil >= 350 || out->worst_retry_permil >= 500` so the family reflects the evidence that produced the headline, and export worst_retry_permil in the report.
 
 ### [medium] ux — The BROKEN evidence never reaches the report the DENIAL advice tells you to capture
-`components/pharos_lens_squall/lens_squall.c:146`
+`lenses/pharos_lens_squall/lens_squall.c:146`
 
 **Wrong.** pharos_lens_squall_report writes state, worst_channel, score, ceiling, families, notes, channels_graded, channels_denial, channels_congested, retry_permil and advice. It does not write broken_permil or fcs_fail_total — the two fields the header calls the direct physical signature and "the one measurement that shows it happening". The console summary in main/console_glue.c omits them too. `notes` is exported as a raw integer bitfield and is never decoded anywhere, on the glass or in the report, so PQ_NOTE_THIN, PQ_NOTE_NARROW, PQ_NOTE_FEW and PQ_NOTE_NOFLOOR are unreadable by the person holding the device.
 
@@ -861,7 +861,7 @@ pharos_squall.h:94-95  `* That is the distinction this engine exists to make, an
 **Fix.** Add `prt_u32(&w, "broken_permil", s_verdict.broken_permil);` and `prt_u32(&w, "fcs_fail_total", s_verdict.fcs_fail_total);` alongside retry_permil, and add the same two figures to the console line in main/console_glue.c:169. For the notes, either emit them as a string array of decoded names ("thin", "narrow", "few", "nofloor") rather than an integer, or add a helper `const char *pq_note_short(uint8_t notes)` in the engine returning the single most limiting disclosure and render it in the display's `why[48]` field, which Squall currently leaves empty.
 
 ### [medium] bug — k_squall_display and k_squall_stage read the verdict without the mutex
-`components/pharos_lens_squall/lens_squall.c:177`
+`lenses/pharos_lens_squall/lens_squall.c:177`
 
 **Wrong.** Both take a copy of the shared s_verdict on the UI task with no lock, while squall_tick concurrently rewrites it through pq_evaluate — which begins with `memset(out, 0, sizeof(*out))`. The lens already has the correct accessor: pharos_lens_squall_snapshot takes s_lock with a 5 ms timeout, and k_squall_row uses it. Watch's display uses its own snapshot for the same reason.
 
@@ -891,7 +891,7 @@ lens_squall.c:129  `if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) { re
 (3) Working implementations are explicit about what their data model does and does not keep. Kismet's wardrive mode (kismetwireless.net/docs/readme/configuring/wardrive/) documents exactly what it throws away — `dot11_ap_only_survey=true`, `dot11_fingerprint_devices=false`, `dot11_keep_ietags=false`, `kis_log_channel_history=false` — so a reader knows the limits of the log; and Kismet/WiGLE key on BSSID, with per-record first/last-seen timestamps, so "how long was this here" is always answerable. Where our approach differs and is better: our Probe engine already does the thing Kismet's wardrive mode switches off, relinking randomised MACs by IE fingerprint + sequence continuation (`dev->identities++`) in the spirit of Vanhoef's and Martin et al.'s randomisation work — but the Survey then throws that link away at the hook boundary and re-keys on the rewritten address, which is the single most consequential gap found here.
 
 ### [high] bug — Send present=false for tools that have gone, or "pentest hardware in the room" latches for the whole session
-`components/pharos_lens_rival/lens_rival.c:398`
+`lenses/pharos_lens_rival/lens_rival.c:398`
 
 **Wrong.** `pharos_survey_tool` has exactly one producer in the firmware, and it only ever passes `true`. The loop it sits in enumerates `prv_device_at_now(...)`, which skips anything the Rival engine has already dropped ("if (stale_on_listen(d, s->listen_us)) { continue; }") — so a Flipper that leaves the room simply stops being enumerated, and no call with present=false is ever made. `psv_note_tool` only flips `present` on an explicit call, so the flag set on first sight stays set until reboot. The engine supports the transition and test_survey.c:258 exercises it (`psv_note_tool(&s, 6, false, T0 + 2ull * MIN)` then CHECK_EQ(r.tools_present, 0)); nothing in the firmware ever calls it that way.
 
@@ -947,7 +947,7 @@ pharos_survey.c:180-188 — "} else if (out->no_mfp && out->no_mfp == out->netwo
 **Fix.** Guard the universal: `else if (out->no_mfp && out->no_mfp == out->networks && out->networks >= 4)` -> "every network heard floods"; add a fallthrough for small samples that states the count instead of quantifying, e.g. `else if (out->no_mfp && out->no_mfp == out->networks)` -> "all %u heard are floodable" (fits 25 chars up to 3 digits, but headline is a const char* so use a small static table or reuse "some networks are floodable"). Change "here" to "heard" in both the every- and most-strings. Extend the cases table in test_survey_quantifiers_are_honest with { 1, 1 }, { 2, 2 }, { 3, 3 } asserting the non-universal wording.
 
 ### [high] blind-spot — The one screen titled "what this place is like" never states it is deaf above 2.4 GHz
-`components/pharos_lens_survey/lens_survey.c:115`
+`lenses/pharos_lens_survey/lens_survey.c:115`
 
 **Wrong.** k_survey_row's fixed block offers exactly five context rows — surveyed for, worst grade seen, hidden names, network names leaked, counts are complete — and none of them states the receiver's band. The lens summary is "What this place is like: every network and device seen so far", the row header is "WHAT THIS PLACE IS LIKE", the first sentence is "%u networks seen here" and the headline can read "every network here is floodable". Every other summarising lens in this repo carries its deafness permanently instead: lens_spectrum.c:8-9 "on screen, permanently: this radio hears 2.4 GHz only"; lens_census.c:221 `prt_bool(&w, "band_5ghz", false); /* this radio is deaf above 2.4 GHz */`; lens_rival.c "Three rows of context first - including, permanently, the two things this receiver is structurally deaf to. A quiet Rival screen must never be read as 'there is nothing here'." Survey is the outlier, and it is the one that aggregates.
 
@@ -961,7 +961,7 @@ lens_survey.c:115-153 — `switch (k) { case 0: ... "surveyed for" ... case 1: .
 **Fix.** Add a permanent DIM row at the top of the fixed block (shift the existing cases down by one): left "hears 2.4 GHz only", right "5/6 GHz unseen", tone PHAROS_TONE_DIM, rendered whatever the counts are. Change psv_line's first sentence from "%u networks seen here" to "%u on 2.4 GHz here" (17 chars at 3 digits, inside the 25-char bound test_survey.c:163 enforces) so the band travels with the count into the console `survey` output and the headline's sibling lines too.
 
 ### [high] dishonesty — `trackable` is built from the forgeable locally-administered bit while the proven relink sits unused in the same struct
-`components/pharos_lens_probe/lens_probe.c:227`
+`lenses/pharos_lens_probe/lens_probe.c:227`
 
 **Wrong.** psv_report_t::trackable is documented "leaking despite address randomisation" and rendered as "%u beat MAC randomising" — a claim that this receiver defeated randomisation. It is computed from bit 1 of the first address octet, which is a bit the device sets about itself: it says the device claims to be randomising, not that anything was beaten. The Probe engine meanwhile already computes the real thing — `dev->identities` ("distinct MACs linked to this device"), incremented only after an IE-fingerprint match plus a sequence-counter continuation inside PP_LINK_WINDOW_US — and raises PP_NOTE_RELINKED at pharos_probe.c:306 when identities > 1. That field is in scope at the survey call site on the very next line and is not passed.
 
@@ -975,7 +975,7 @@ lens_probe.c:227-228 — "const bool randomised = (d->addr[0] & 0x02) != 0; phar
 **Fix.** Extend the hook to `pharos_survey_device(const uint8_t mac[6], uint8_t names, bool randomised, uint8_t identities)` and store `uint8_t identities` in psv_dev_t (keep the max, same rule as `names`). Split the report: `trackable` becomes the count of devices with identities > 1 (positive evidence, rendered "%u followed across MACs"), and the current LA-bit population becomes a separate `randomised` count shown only on a counts row, never as a claim that randomisation was defeated. That also makes finding 7's fix a one-line change, since identities is already the merge signal.
 
 ### [high] bug — The device dedup key is the address the Probe engine deliberately rewrites, so one rotating phone becomes N devices
-`components/pharos_lens_probe/lens_probe.c:228`
+`lenses/pharos_lens_probe/lens_probe.c:228`
 
 **Wrong.** psv_note_device dedups on the 6-byte MAC (`same_addr` / memcmp). The lens pushes `d->addr` — which the Probe engine overwrites in place whenever it successfully relinks a randomised device to its new address. So a phone the engine has correctly merged into ONE pp_device_t is presented to the Survey under a different key every time it rotates, and the Survey allocates a fresh psv_dev_t each time, carrying the full (and monotonically growing) n_networks with it.
 
@@ -1180,7 +1180,7 @@ if (claimed->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) {
 **Fix.** Fix the comment first — cite phy_80211.cc's >10 per BSSID per second and note that kismet_alerts.conf's pair is a throttle. Then decide the anchor deliberately: keep the low start if the aim is a sensitive hint, but compute the RATE family over the DOMINANT SOURCE's disconnects rather than the air-wide total (the hit ring already carries per-source counts, and dom_hits is already computed) so a room full of healthy APs cannot accumulate into 'notable'. If the aggregate is kept, say so in the comment and raise the first knee toward Kismet's 10/s so the words keep their meaning.
 
 ### [medium] ux — Show the notes - the operator never learns the numbers were qualified
-`components/pharos_lens_watch/lens_watch.c:335`
+`lenses/pharos_lens_watch/lens_watch.c:335`
 
 **Wrong.** The engine computes eight note bits describing how much the verdict should be trusted — PW_NOTE_NO_RATE, PW_NOTE_SAMPLED, PW_NOTE_THIN_DWELL, PW_NOTE_LOSSY, PW_NOTE_SHORT_WINDOW, PW_NOTE_HARD, PW_NOTE_MFP_TARGET, PW_NOTE_PROTECTED — and the lens renders none of them. k_watch_display() (line 379) uses band, score, families, why and history; the twenty case-file rows (line 458) never mention notes; the only consumer is the JSON report, as a bare integer.
 
@@ -1188,7 +1188,7 @@ if (claimed->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) {
 ```c
     prt_u32(&w, "notes", v.notes);
 /* the only place v.notes is read in the whole lens - grep for PW_NOTE_ in
-   components/pharos_lens_watch/ returns nothing */
+   lenses/pharos_lens_watch/ returns nothing */
 ```
 
 **Why it matters.** Two of these change what the numbers on the glass mean. PW_NOTE_NO_RATE says the engine refused to quote a rate because it had under 400 ms of channel time — the rate row then reads 'rate 0/34' in dim, which an operator reads as 'no disconnect traffic', the opposite of 'I could not measure'. PW_NOTE_SAMPLED says the shape figures came from a sample, which is guaranteed during a real flood: PW_MAX_HITS is 256 while the window is 15 s, so above ~17 frames/s the broadcast share, victim count, burst and reason monoculture describe only the last few seconds. The device is at its least transparent exactly when it matters.
@@ -1196,7 +1196,7 @@ if (claimed->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) {
 **Fix.** Add one row at the end of the case file — left 'observation', right a compact code built from the notes (e.g. 'HOP/SAMP', 'NO RATE'), tone WARN when any of NO_RATE, SAMPLED, LOSSY or SHORT_WINDOW is set. Cheaper and sharper: when PW_NOTE_NO_RATE is set write the rate row's right column as '--/34' instead of '0/34', and when PW_NOTE_SAMPLED is set append '*' to the four shape rows. Both fit the existing 12-character right column.
 
 ### [medium] dishonesty — Do not paint a test that never ran green
-`components/pharos_lens_watch/lens_watch.c:531`
+`lenses/pharos_lens_watch/lens_watch.c:531`
 
 **Wrong.** The 'counter violations' row is the only PHAROS_TONE_GOOD in the lens, and it is given on a zero that can mean two different things. pw_evaluate assigns out->seq_violations only inside the branch where the claimed BSSID was actually heard beaconing (pharos_watch.c:735); when the source was never heard — the PW_FORGE_GHOST path — seq_violations stays at its memset zero, as do rssi_delta and rssi_spread. The case file then shows 'counter violations 0' in green and 'level vs its beacon 0dB/0' in neutral while the FORGE pip is lit on the live face.
 
@@ -1346,7 +1346,7 @@ static const uint32_t k_hz[PAC_BAND_COUNT] = {
 **Fix.** Two parts, both receive-only. (a) The Hann window from Finding 3 drops the sidelobe skirt by ~18 dB and removes most of this. (b) Add a mainlobe test that can say 'this did not come from here'. With the sub-probes from Finding 3 already in place, a tone genuinely at the band centre gives a peak at the centre sub-probe with both outer sub-probes below it; leakage from outside gives a MONOTONE ramp across the four sub-probes toward whichever edge faces the true source. In pac_evaluate, for the winning band, if the sub-probe margins are monotone increasing toward the lowest or highest sub-probe AND the adjacent out-of-band guard (16500 or 22500 Hz, added in Finding 4) is at least as strong as the winning band, set a new note PAC_NOTE_OUT_OF_BAND (1u << 4) and clamp the ceiling to 30 -- below TONE PRESENT -- because the engine cannot say where the energy came from. Surface it in lens_whisper.c's `why` line as 'energy from outside 18-21 kHz'. Add the host test: pure tones at 6300, 12000, 15000, 16000, 17000, 17050 and 17500 Hz at -8.7 dBFS must all stay at or below PAC_BAND_TRACE and must all set PAC_NOTE_OUT_OF_BAND.
 
 ### [high] dishonesty — Stop printing 'Nothing above the room.' when the microphone is dead
-`components/pharos_lens_whisper/lens_whisper.c:217`
+`lenses/pharos_lens_whisper/lens_whisper.c:217`
 
 **Wrong.** When PAC_NOTE_DEAF is set the engine does the honest thing -- ceiling 0, score 0 -- but score 0 maps to PAC_BAND_QUIET, and the lens then renders that band's name and hint unconditionally. The advice line is taken from pac_band_hint(PAC_BAND_QUIET), which is the string 'Nothing above the room.'. So the glass simultaneously shows 'MIC SILENT - cannot hear' on the detail line and 'Nothing above the room.' as the advice, under the headline word QUIET. Because ceiling is 0, the HUD's `d->ceiling > 0 && d->ceiling < 100` test fails and it prints a bare '0' with no ceiling tick, so nothing on screen marks the score as suppressed either.
 
@@ -1366,7 +1366,7 @@ static const uint32_t k_hz[PAC_BAND_COUNT] = {
 **Fix.** Give 'cannot hear' its own vocabulary rather than borrowing QUIET's. In pharos_acoustic.h add PAC_BAND_DEAF to pac_verdict_band_t (placed before PAC_BAND_QUIET so the band_with_kerb `lo[]` table and the >= comparisons in k_whisper_display keep their ordering -- or add it as a separate flag if renumbering the enum is invasive), return 'CANNOT HEAR' from pac_band_name and 'Not a reading. Check the mic.' (28 chars, under the 34-char limit the vocabulary test enforces) from pac_band_hint, and set out->band = PAC_BAND_DEAF in pac_evaluate whenever PAC_NOTE_DEAF is set. Then in k_whisper_display set `o->has_score = false;` and `snprintf(o->big, sizeof(o->big), "--")` for that case, so the HUD shows a dash instead of a zero that reads as a measurement. Extend test_acoustic_deaf_is_not_quiet() to assert `v.band != PAC_BAND_QUIET` and that strstr(pac_band_hint(v.band), "Nothing") == NULL, and extend test_acoustic_vocabulary() to cover the new band.
 
 ### [high] ux — Carry a real raw_score through the acoustic verdict instead of feeding the HUD the capped one
-`components/pharos_lens_whisper/lens_whisper.c:229`
+`lenses/pharos_lens_whisper/lens_whisper.c:229`
 
 **Wrong.** struct pharos_lens_display documents raw_score as 'what the evidence earned BEFORE the caps'. Whisper assigns it the post-cap score, so raw_score and score are identical by construction and the field carries no information. The underlying reason is that pac_verdict_t is the only engine verdict in this firmware with no raw_score member -- pharos_watch.h, pharos_rival.h, pharos_squall.h, pharos_flood.h, pharos_census.h, pharos_karma.h, pharos_sentinel.h, pharos_vigil.h, pharos_twin.h, pharos_harvest.h and pharos_aegis.h all have one, and their engines set it before applying caps. So the lens has nothing correct it could assign.
 
@@ -1382,7 +1382,7 @@ static const uint32_t k_hz[PAC_BAND_COUNT] = {
 **Fix.** Add `uint8_t raw_score;` to pac_verdict_t in pharos_acoustic.h next to `score` and `ceiling`. In pac_evaluate, immediately after `uint32_t score = (uint32_t)out->c_level + out->c_narrow + out->c_persist;` and before any of the family or ceiling clamps, set `out->raw_score = (uint8_t)((score > 100u) ? 100u : score);`. In lens_whisper.c change line 229 to `o->raw_score = v.raw_score;` and add a detail row after case 3 mirroring lens_watch.c: left 'capped at', right `snprintf(..., "%u/%u", v.raw_score, v.ceiling)`, tone `(v.raw_score > v.score) ? PHAROS_TONE_WARN : PHAROS_TONE_DIM`. While adding that row, also surface the note the operator currently never sees -- extend the `why` chain in k_whisper_display with `else if (v.notes & PAC_NOTE_SHORT) snprintf(o->why, sizeof(o->why), "not enough windows yet");`, since PAC_NOTE_SHORT clamps the ceiling to 45 and is the only note with no on-screen explanation at all.
 
 ### [medium] ux — Feed the activity ribbon; whisper leaves it flat, which the HUD contract reads as 'nothing happened'
-`components/pharos_lens_whisper/lens_whisper.c:231`
+`lenses/pharos_lens_whisper/lens_whisper.c:231`
 
 **Wrong.** k_whisper_display never touches o->history[] and never sets o->has_history, so pharos_hud_live takes the else branch and calls ribbon_set(i, 0, rgb) for all 16 slots. Whisper and footprint are the only two of the fifteen PHAROS_LENS_OBSERVE lenses that do this; census, karma, mirage, probe, rival, roster, harvest, spectrum, sentinel, vigil, ward, squall and watch all fill it.
 

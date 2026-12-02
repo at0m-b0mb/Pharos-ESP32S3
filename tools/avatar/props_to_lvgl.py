@@ -4,7 +4,7 @@
     python3 tools/avatar/props_to_lvgl.py
 
 reads   assets/avatar/props/<prop>.png            (RGBA, from build_props.py)
-writes  components/pharos_ui/pharos_prop_img.c    (RGB565A8, const, in flash)
+writes  components/pharos_ui/img/pharos_prop_img.c    (RGB565A8, const, in flash)
         assets/avatar/props_sheet.png             (every prop at device size)
 
 Same pixel format and the same reasons as to_lvgl.py: RGB565A8 because the
@@ -22,7 +22,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 RENDER = os.path.join(ROOT, "assets", "avatar", "props")
-OUT_C = os.path.join(ROOT, "components", "pharos_ui", "pharos_prop_img.c")
+OUT_C = os.path.join(ROOT, "components", "pharos_ui", "img", "pharos_prop_img.c")
 SHEET = os.path.join(ROOT, "assets", "avatar", "props_sheet.png")
 HALO_H = os.path.join(ROOT, "components", "pharos_ui", "include", "pharos_halo.h")
 

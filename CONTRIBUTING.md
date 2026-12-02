@@ -54,7 +54,7 @@ the quote will omit that it was hearing 7% of one band at the time.
 
 ## Adding a lens
 
-One file. See `docs/DESIGN.md` §6 and copy `components/pharos_lens_watch/`.
+One file. See `docs/DESIGN.md` §6 and copy `lenses/pharos_lens_watch/`.
 
 Your component's `CMakeLists.txt` needs the `--whole-archive` lines: lenses
 register through constructor attributes, so nothing in the project holds a

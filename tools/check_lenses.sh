@@ -33,17 +33,17 @@ echo "========================="
 
 # Source of truth: the ids declared in the lens sources themselves, so adding
 # a lens extends this check automatically.
-IDS=$(grep -rhoE '^\s*\.id\s*=\s*"[^"]+"' components/pharos_lens_*/ 2>/dev/null \
+IDS=$(grep -rhoE '^\s*\.id\s*=\s*"[^"]+"' lenses/pharos_lens_*/ 2>/dev/null \
       | sed -E 's/.*"([^"]+)".*/\1/' | sort -u)
 
 if [ -z "$IDS" ]; then
-  bad "no lens ids found in components/pharos_lens_*/ - has the layout changed?"
+  bad "no lens ids found in lenses/pharos_lens_*/ - has the layout changed?"
   exit 1
 fi
 
 echo
 echo "[1] every lens component declares WHOLE_ARCHIVE"
-for d in components/pharos_lens_*/; do
+for d in lenses/pharos_lens_*/; do
   name=$(basename "$d")
   if grep -q "WHOLE_ARCHIVE" "$d/CMakeLists.txt" 2>/dev/null; then
     ok "$name"
@@ -54,7 +54,7 @@ done
 
 echo
 echo "[2] every lens is listed in main/CMakeLists.txt"
-for d in components/pharos_lens_*/; do
+for d in lenses/pharos_lens_*/; do
   name=$(basename "$d")
   if grep -q "\b${name}\b" main/CMakeLists.txt 2>/dev/null; then
     ok "$name"
@@ -103,17 +103,26 @@ fi
 
 # EVERY WATCH ON THE HOME RING IS A LENS THAT EXISTS.
 #
-# The ring is a hand-written list of lens ids in pharos_ui.c. A typo there does
+# The ring is a hand-written list of lens ids in the UI's ui_tower.inc. A typo there does
 # not break the build and does not crash: the ring simply carries one fewer
 # watch, which is indistinguishable from a deliberate choice. "rf.rival" was
 # written "ble.rival" and the only symptom was seven dots instead of eight.
 echo
 echo "[ring] every watch on the home ring resolves to a registered lens"
 ring_bad=0
-ring_ids=$(sed -n '/k_ring\[\] = {/,/};/p' components/pharos_ui/pharos_ui.c | \
+ring_ids=$(cat components/pharos_ui/pharos_ui.c components/pharos_ui/ui/*.inc | \
+           sed -n '/k_ring\[\] = {/,/};/p' | \
            grep -oE '"[a-z0-9]+\.[a-z0-9]+"' | tr -d '"')
+# A list that cannot be found is a failure, not a pass: when the UI file was
+# split by topic this check read the old path, found nothing, and reported
+# that all zero watches resolved.
+if [ -z "$ring_ids" ]; then
+  printf '%s  BAD%s  the home ring list (k_ring) was not found - has the UI layout changed?\n' "$RED" "$RST"
+  ring_bad=1
+  fail=1
+fi
 for rid in $ring_ids; do
-  if ! grep -rqF "\"$rid\"" components/pharos_lens_*/*.c; then
+  if ! grep -rqF "\"$rid\"" lenses/pharos_lens_*/*.c; then
     printf '%s  BAD%s  home ring names "%s", which no lens registers\n' "$RED" "$RST" "$rid"
     ring_bad=1
     fail=1
@@ -136,7 +145,7 @@ fi
 echo
 echo "[.] every lens has a plain-English purpose that fits the dial"
 purpose_bad=0
-for f in components/pharos_lens_*/*.c; do
+for f in lenses/pharos_lens_*/*.c; do
   ids=$(grep -cE '^\s*\.id = "' "$f" 2>/dev/null || echo 0)
   purposes=$(grep -cE '^\s*\.purpose = "' "$f" 2>/dev/null || echo 0)
   if [ "$ids" -gt 0 ] && [ "$purposes" -lt "$ids" ]; then
@@ -150,7 +159,7 @@ while IFS= read -r pstr; do
     bad "purpose too long for the dial ($len > 22): $pstr"
     purpose_bad=1
   fi
-done <<< "$(grep -rhoE '\.purpose = "[^"]*"' components/pharos_lens_*/*.c | sed 's/\.purpose = "//; s/"$//')"
+done <<< "$(grep -rhoE '\.purpose = "[^"]*"' lenses/pharos_lens_*/*.c | sed 's/\.purpose = "//; s/"$//')"
 if [ "$purpose_bad" -eq 0 ]; then
   ok "every lens explains itself in 22 characters or fewer"
 fi
@@ -174,7 +183,7 @@ alert_bad=0
 # These four score an attack directly: deauth, a radio answering any name,
 # beacon floods, handshake collection. Their numbers ARE threat.
 threat_ok=" watch karma mirage harvest "
-for f in components/pharos_lens_*/*.c; do
+for f in lenses/pharos_lens_*/*.c; do
   grep -q "PHAROS_LENS_OBSERVE" "$f" 2>/dev/null || continue
   grep -q "has_score = true" "$f" 2>/dev/null || continue
   name=$(basename "$(dirname "$f")"); name=${name#pharos_lens_}
@@ -201,7 +210,7 @@ fi
 echo
 echo "[.] every lens that declares a mutex actually takes it"
 lock_bad=0
-for f in components/pharos_lens_*/*.c; do
+for f in lenses/pharos_lens_*/*.c; do
   grep -q "xSemaphoreCreateMutex" "$f" 2>/dev/null || continue
   name=$(basename "$(dirname "$f")"); name=${name#pharos_lens_}
   takes=$(grep -c "xSemaphoreTake" "$f" 2>/dev/null || echo 0)
@@ -228,7 +237,7 @@ fi
 echo
 echo "[.] no lens name is longer than the ring can draw"
 name_bad=0
-for f in components/pharos_lens_*/*.c; do
+for f in lenses/pharos_lens_*/*.c; do
   grep -q "PHAROS_LENS_OBSERVE" "$f" 2>/dev/null || continue
   n=$(sed -nE 's/^[[:space:]]*\.name = "([^"]+)".*/\1/p' "$f" | head -1)
   [ -n "$n" ] || continue
