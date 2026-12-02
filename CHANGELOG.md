@@ -1,5 +1,93 @@
 # Changelog
 
+## v4.4.0 - always listening
+
+> [!IMPORTANT]
+> **Erase when you flash this.** The modelled props took the app past 6 MB:
+> the app partition is now 7 MB and the evidence partition moved to
+> `0x710000`. The browser flasher offers to erase; with esptool run
+> `erase_flash` first. Nothing writes to the evidence partition yet, so
+> nothing is lost. A board updated with `idf.py app-flash` alone will not
+> boot - the partition table has to go too (`idf.py flash`).
+
+**A frame used to reach one detector - the one holding the radio.** Each
+detector listened for about five seconds in thirty, and an attack shorter
+than its absence did not exist for it. This release starts ending that.
+Watch, the disconnect-flood detector, now receives every management frame
+whichever detector holds the radio, is judged four times a second in the
+background, and asks for the radio itself when it hears something. A burst
+caught in one hopping visit is a named *possible* attack at once (TAKE CARE,
+no chime) and becomes an alarm only when time on the channel confirms it,
+or when the evidence is a contradiction that needs no airtime. Every
+out-of-turn hand-over shares one budget - one in fifteen seconds, three in
+a minute - so nothing that can trigger one can pin the receiver.
+
+Measured against the owner's own network with the console recorded:
+
+| | v4.3.0 | v4.4.0 |
+|---|---|---|
+| flood start to the named alert | 45 s | about 1 s |
+| a verdict while another detector holds the radio | impossible | yes |
+| receiver stop at a detector switch | a whole dwell, up to 1 s | 1-8 ms |
+| the attack declared over | never | 15 s after the last frame |
+
+**An attack is named, held, and declared over.** The card and the headline
+say which network and channel - "Deauth: Home-WiFi ch6" - instead of
+"someone is deauthing". Watch keeps the radio while the frames keep coming.
+Fifteen seconds after the last one the card turns amber STOPPED, with how
+long it lasted, one falling note and a small cheer; the home face reads
+ATTACK OVER and one press clears it. A second attack on the same network is
+a new episode, announced again and graded afresh. The alert no longer needs
+the home face to be showing: it used to fire only from there, which is why
+it was 45 seconds late.
+
+**The drill: the device tests itself.** `drill <n>` on the console plays one
+of six scenarios - calm, roaming, disconnect flood, proven forgery, evil
+twin, probe leak - through the real detection, hand-over, alert, sound and
+card path, in real time, with nothing transmitted. Everything it raises is
+marked: the pill reads DRILL, the home face says "this is a drill - all is
+well", its networks are called DRILL-NET. `drill stop` ends it.
+
+**The confidence ceiling tells the truth across a hand-over.** How long the
+receiver was on each channel is now the radio's own ledger, kept across
+restarts and detector switches and answered as a floor, never flattered. A
+detector handed the radio no longer reads "100% on this channel" for frames
+it heard while hopping.
+
+**The keeper speaks, and the things it finds are modelled.** A few notes on
+the speaker, never words: hello on a touch, *hmm*, a worried note, a cheer,
+a yawn, a ta-da for a camera, a drone or a tool - never over the alarm, and
+*Quick settings, page 2* turns it off. A finding's card shows the thing
+itself at the keeper's side: a security camera, a body camera, a plate
+reader, camera glasses, a drone, a tracker tag, the orange handheld, the
+pocket sniffer, a box with antennas, a transmitting mast, a phone leaking
+names - eleven props built in Blender in the keeper's own studio. The
+README banner blinks.
+
+**Interface faults, from a review of every screen and gesture.** The ring's
+dots were coloured from the wrong scale (quiet drew yellow, alarm drew
+grey). The second page of ATTACKED? and THIS PLACE could not be reached by
+touch. A tap on a dimmed screen was thrown away. The glass said ALL QUIET a
+second after power-on: it says LISTENING, with how far the first look has
+got, until every check has had a turn. A check opened by hand paused every
+other check silently: it says so, and goes back on guard after two minutes
+untouched. A tap near a ring dot opened that detector and paused the rest:
+the dots are status only. A possible attack is TAKE CARE, not a second
+WORTH A LOOK.
+
+**The radio, measured.** `air` on the console prints where the receiver
+listened, what it lost, and what a channel switch (0.4 ms) and the receive
+callback (44 us) cost. One number shapes what comes next: Wi-Fi hears 97%
+of beacons with Bluetooth idle and about half while it scans at today's
+window, so always-on Bluetooth needs a much shorter one.
+
+**Also:** `screen dump` works again (the app image is copied into PSRAM at
+boot, and the dump's second buffer no longer fitted - it streams a row at a
+time now); a hop task that is made once instead of every start; the survey
+behind the plan in [docs/LANDSCAPE.md](docs/LANDSCAPE.md) - 78 detections
+and features across the comparable defensive tools, checked against this
+source; bench tools in `tools/bench/`.
+
 ## v4.3.0 - four questions on the ring
 
 **A place is a question now, and the detectors are the evidence under it.**
