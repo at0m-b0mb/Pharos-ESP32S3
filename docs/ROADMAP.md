@@ -22,12 +22,12 @@ This page is written from the source, not from the plan. [CHANGELOG.md](../CHANG
 | The front page | The keeper, **What I found**, three levels of warning, one rule for what may interrupt, and an attack that is named, held and declared over. |
 | Naming things | A camera and surveillance catalogue checked row by row against the IEEE registry (`tools/check_catalogue.py`), attack hardware that announces itself, deauthentication tool signatures, tracker tags, and beacon clock skew. |
 | Drills | Eleven scripted attacks the device plays to its own detectors (`drill N` on the console). Footprint's button reaches the first six. Nothing is transmitted. |
-| The round screen | LVGL 9 on the 466 px AMOLED: touch (tap zones, four swipes, hold for home), a splash, page changes drawn in the dark, a screen saver, themes, rotation. |
+| The round screen | LVGL 9 on the 466 px AMOLED: touch (tap zones, four swipes, hold for home), a splash, pages that fade out and in, a screen saver, themes, rotation. |
 | The board | Battery level and charging from the AXP2101, stillness and steps from the QMI8658, chimes on the speaker, 18-21 kHz band levels from the microphone. |
 | Serial console | A receive-only REPL over USB: status, lens control, `drill`, `air`, `devices`, `screen dump` and the rest. |
 | Tests | The host suite (`make -C test/host` prints the count), two seeded fuzz harnesses under ASan and UBSan, and a CI firmware build on two ESP-IDF versions. |
 
-Everything in this table is in v4.5.0. [CHANGELOG.md](../CHANGELOG.md) says which release brought each part.
+Everything in this table is in v4.6.0. [CHANGELOG.md](../CHANGELOG.md) says which release brought each part.
 
 ## Built, not connected
 
