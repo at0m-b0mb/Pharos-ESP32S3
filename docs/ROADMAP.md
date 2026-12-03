@@ -27,7 +27,7 @@ This page is written from the source, not from the plan. [CHANGELOG.md](../CHANG
 | Serial console | A receive-only REPL over USB: status, lens control, `drill`, `air`, `devices`, `screen dump` and the rest. |
 | Tests | The host suite (`make -C test/host` prints the count), two seeded fuzz harnesses under ASan and UBSan, and a CI firmware build on two ESP-IDF versions. |
 
-Since v4.4.0 and not yet released: Bluetooth heard all the time instead of only on a Bluetooth detector's turn; Harvest and Rival listening under every other watch; a custom splash and the dissolve into the first page; a home page drawn in well under half the time it took; and 5 MB of PSRAM returned to the heap by leaving read-only data in flash.
+Everything in this table is in v4.5.0. [CHANGELOG.md](../CHANGELOG.md) says which release brought each part.
 
 ## Built, not connected
 
@@ -54,11 +54,10 @@ One known thin spot that is connected: Probe's device fingerprint is built from 
 
 In this order.
 
-1. **Release v4.5.0** with what the section above lists as unreleased.
-2. **Wi-Fi checks that need one frame.** A receiver passing through a channel hears a few frames and moves on. Signatures that can be read from a single frame suit that; rates and patterns do not.
-3. **More things it can name**, including aircraft broadcasting Remote ID.
-4. **Kept lists and an event log.** This is where the report writer, the record chain and the `evidence` partition get connected. It has to honour [POLICY.md](POLICY.md) §6: a deliberate act by the owner, addresses redacted when written, never a tracking database.
-5. **Photographs of the interface** for the README, taken off the panel.
+1. **Wi-Fi checks that need one frame.** A receiver passing through a channel hears a few frames and moves on. Signatures that can be read from a single frame suit that; rates and patterns do not.
+2. **More things it can name**, including aircraft broadcasting Remote ID.
+3. **Kept lists and an event log.** This is where the report writer, the record chain and the `evidence` partition get connected. It has to honour [POLICY.md](POLICY.md) §6: a deliberate act by the owner, addresses redacted when written, never a tracking database.
+4. **Photographs of the interface** for the README, taken off the panel.
 
 ## Later, undecided
 

@@ -1,5 +1,196 @@
 # Changelog
 
+## v4.5.0 - the whole ring listens
+
+> [!NOTE]
+> **Coming from v4.4.0, no erase is needed.** The partition table has not
+> changed. From v4.3.0 or older, erase when you flash, as v4.4.0 asked:
+> the app partition grew to 7 MB in that release.
+
+**v4.4.0 let one detector hear every frame. Now every detector that can
+use it does.** Mirage, Karma, Twin, Harvest, Roster, Rival and Vigil were
+wiped each time they were given the radio and judged on the five seconds
+they then got. An evil twin needs the genuine radio and the copy in the
+table at once. A bait network needs the phone's question and the trap's
+answer inside one turn. A handshake capture had to happen in Harvest's own
+slice, and Harvest was switched off. Each of them now overhears the frames
+it needs under whichever detector holds the radio, keeps what it has
+learned, is judged four times a second in the background, and asks for the
+radio when it hears something. Karma and Harvest are armed at first boot:
+nine detectors of the sixteen on the ring.
+
+Rehearsed on the board with the drills, under the ordinary ring. A drill
+is the device playing an attack to its own detectors; nothing is
+transmitted, and these are not measurements of a live attack. Times are
+from the first attacking frame:
+
+| drill | first sign | the alarm |
+|---|---|---|
+| fake network flood (6) | 0.1 s | 4.2 s |
+| bait network (7) | 0.4 s | 4.3 s |
+| evil twin (4) | 0.5 s | 3.8 s |
+| pairing spam (8) | | 2.4 to 7.0 s over three runs |
+| handshake grab (9) | 3.7 s | 7.3 s |
+| PMKID harvest (10) | 2.4 s | 7.3 s |
+
+In v4.4.0 each of these waited for its detector's turn to come round, and
+two of the detectors had no turn.
+
+**Bluetooth is heard all the time.** It was heard only while Vigil, Rival
+or Roster held the radio, about five seconds in a minute, and a tag
+separated from its owner advertises every two seconds. A second passive
+scan now runs in the background, 10 ms in every 100, and steps aside while
+a detector runs its own. The one 2.4 GHz receiver is shared, so the price
+was measured before the number was chosen:
+
+| Bluetooth | Wi-Fi beacons heard |
+|---|---|
+| off | 100 % |
+| background, 10 ms in every 200 | 95 % |
+| background, 10 ms in every 100 (the default) | 90 % |
+| background, 20 ms in every 100 | 82 % |
+| a detector's own scan, 30 ms in every 60 | 44-57 % |
+
+`listen` on the console shows and changes it, and `air` now splits the
+hear rate three ways.
+
+**Overhearing is a lead. Staying is the judge.** A frame caught while
+hopping past a channel, or through a tenth of the Bluetooth air, is not
+the evidence a turn is, and each detector was rebuilt around the
+difference:
+
+- What is heard counts whenever it is heard. What is *not* heard - a PMKID
+  request nobody answered, a join that never sent data - counts only if
+  the receiver sat on that channel for the whole wait. Otherwise the
+  outcome is unknown, and it stays unknown.
+- Rival counts in heard time: a second of the background scan is a fifth
+  of a second of evidence, so a full room is not multiplied into an
+  attack.
+- A confidence ceiling is earned from the receiver's real share of the
+  suspect's channel, never from the turn it happened to be in.
+- Something overheard that cannot be judged yet scores nothing and asks
+  for the radio, inside the budget v4.4.0 set. A turn that comes to
+  nothing doubles the wait before the next, from 30 seconds up to ten
+  minutes, so a busy room costs a look now and then and never an alarm.
+
+So that Harvest can listen at all, data frames are now received under
+every detector and thinned in the receive callback: every handshake
+message is kept, and of the rest one frame per pair of addresses per half
+second.
+
+**What listening all day found.** A detector that ran for five seconds and
+was then wiped never lived long enough to show these. Each was reproduced
+at the desk, fixed in the engine and pinned by a test:
+
+- *A full room was an advertisement flood.* 120 phones, watches and
+  earbuds advertising once a second were called a flood on 180 of 240
+  judgements. The engine now counts addresses heard for the first time.
+  No flood in rooms of up to 200 devices, and a real one started in the
+  same room is still named inside two seconds.
+- *A device with an old password was a handshake capture*: HARVEST LIKELY
+  at 78 in 21 seconds with nobody attacking anything. The access point's
+  own retries are recognised, and the page says "A device keeps failing to
+  join - usually an old password".
+- *Sitting still was being followed.* While another detector camped on one
+  channel Vigil saw a different set of access points, took it for a new
+  place, and told a board that had not left the desk "A tracker stayed
+  with you". A window gathered without a sweep of the band is set aside.
+- *A copy of a network that had been switched off* went on being accused
+  until its row aged out, two minutes later. Twin judges only radios heard
+  in the last 20 seconds.
+- *An attacker's Wi-Fi tool left Rival's list* at the moment the device
+  camped elsewhere to look at the attack. Channels nobody has visited are
+  no longer read as silent.
+- *A network's weaknesses were never forgotten* once Roster's table was
+  kept: each is now dropped after two minutes of the network being heard
+  without stating it.
+
+**Signatures, held to the registers they came from.** Checked against the
+Bluetooth SIG's assigned numbers, the IEEE register and the published
+message formats:
+
+- "Separated from its owner" was read from the wrong place for Apple's
+  network, and was the wrong way round: a tag in its owner's pocket could
+  be called lost. The test is now the shape of the message. Tile, SmartTag
+  and Chipolo tags that only list their service are seen, the cross-vendor
+  unwanted-tracking advertisement is read, and so is Google's lost mode.
+- The pairing-popup test read a byte that never changes as the pairing
+  code, so that half of it could not fire; earbuds already in use were
+  counted as requests to pair.
+- A smart switch waiting to be set up was being called a cable implant.
+  The match is now the network name the maker publishes. The same fact
+  fixed a miss: an access point on an ESP8266, the chip most deauthers are
+  built on, had never been seen as a dev board.
+- An Amazon address block was listed as a Ring camera. Ring's own eleven
+  blocks are in, and three Bluetooth appearance codes are corrected.
+- A Flipper whose shell colour was never set is recognised.
+
+The camera and surveillance catalogue is checked row by row against the
+IEEE registry by `tools/check_catalogue.py`.
+
+**Opening a detector shows a card, not a gauge.** The old sensor face - a
+score, an arc and the detector's code word - is deleted. A detector's page
+is the card an alert opens on: the keeper, a picture of what this check
+finds, one verdict on the one ladder, its plain name ("Kicked off Wi-Fi",
+"Copycat network"), what it is seeing and what to do. One step in is WHO
+AND WHAT; one more is the detector's own numbers. Every attack the keeper
+can name has its own picture, eight new ones. The screenshots in the
+README still show the old face; retaking them off the panel is on the
+roadmap.
+
+**A start-up you can see, and pages that arrive whole.** The splash had
+never been on the glass: it was drawn before the widgets existed, and it
+said v3.6.1. It is held now, carries the build's own version, and
+dissolves into the first page. The panel is brought up dark and lit only
+once a frame has been sent, to remove the white flash at power-on; the log
+shows the order, and it has not yet been confirmed by eye. A page used to
+be watched arriving a strip at a time, so pages now change with the light
+out, for 86 to 145 ms. The beam sits on the dots it points at and sweeps
+to the next detector, and the keeper glances after it, upward too.
+
+Then each part of the home page was hidden in turn on the board and a
+redraw timed:
+
+| home page | v4.4.0 | v4.5.0 |
+|---|---|---|
+| full redraw | 327 ms | 130 ms |
+| drawn in the dark, on arrival | 204-219 ms | 121-145 ms |
+| frames over 50 ms | 7.2 % | 0.1 % |
+
+**5 MB of memory back.** Three options copied from the board maker's demo
+in August copied the whole app into PSRAM at boot. The app is 6.5 MB now,
+most of it the keeper's rendered frames, and an 8 MB chip had 568 KB left
+with everything running. Read-only data stays in flash: 5,712 KB free.
+What was given up is that a settings write now pauses code outside IRAM
+for as long as it takes, as on nearly every ESP32. Tried with sixteen
+writes, eight of them during the handshake-grab drill: no frame dropped
+and the verdicts landed where they did before.
+
+**The keeper no longer makes sounds of its own.** v4.4.0 gave it six short
+tunes. They are gone, with their setting and the second page of quick
+settings that held it. The alert chimes, their switch and quiet mode are
+untouched.
+
+**The documents were rewritten from the source.**
+[docs/DETECTIONS.md](docs/DETECTIONS.md) is new: every detector, each
+finding with the words it puts on the glass, the evidence it needs and
+where it is known to be wrong. [ROADMAP](docs/ROADMAP.md),
+[DESIGN](docs/DESIGN.md) and [REDBLUE](docs/REDBLUE.md) described v1.0.0
+and were redone claim by claim, and the roadmap now lists what is built
+and tested but connected to nothing: session reports, the record chain,
+the evidence partition, the runtime estimate. Rival, Vigil and Aegis each
+called their lowest band CLEAR, a word the policy forbids; they say QUIET,
+and one shared test now holds every band, grade and state name to that
+rule.
+
+**Also:** five new drills, eleven in all (`drill 6` to `drill 10`: fake
+network flood, bait network, pairing spam, handshake grab, PMKID harvest);
+`screen splash` and `screen fx` on the console; the detectors moved to
+`lenses/` and the interface split by topic, whole functions moved and
+nothing else; the host suite went from 199,858 checks to 1,469,729, most
+of the increase being the beam and layout tests walking every ring size
+and every millisecond.
+
 ## v4.4.0 - always listening
 
 > [!IMPORTANT]
