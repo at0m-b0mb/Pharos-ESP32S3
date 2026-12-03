@@ -85,7 +85,7 @@ There is one deliberate way past the hopping ceiling. Some evidence does not dep
 
 **Made visible.** The owner should be able to see what the observation quality cost them. Today that is text. A check's **WHO AND WHAT** page says "HOW SURE" as a band and "N of a possible M", and a detector's own rows show what each family earned and the score "earned / allowed". A drawn gauge that renders the points lost to the ceiling as denied arcs exists as tested geometry (`pd_gauge_layout`) and is not on the device.
 
-**No word for safe.** No band, string or state anywhere means "safe". The best a detector can say is a word like QUIET, CLEAR or CONSISTENT, which describes the absence of a finding in the part of the air that was heard.
+**No word for safe.** No band, string or state anywhere means "safe". The best a detector can say is a word like QUIET, UNCHANGED or CONSISTENT, which describes the absence of a finding in the part of the air that was heard. One function in the test support header (`band_word_forbidden`) holds every engine's band names to the same list of words they may not use.
 
 ## 6. From a verdict to a warning
 

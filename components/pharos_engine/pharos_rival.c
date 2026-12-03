@@ -552,7 +552,7 @@ static prv_band_t band_of(uint8_t score)
     if (score >= 60) return PRV_BAND_ACTIVE;
     if (score >= 40) return PRV_BAND_CAPABLE;
     if (score >= 20) return PRV_BAND_NOTED;
-    return PRV_BAND_CLEAR;
+    return PRV_BAND_QUIET;
 }
 
 void prv_settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
@@ -1431,7 +1431,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
     /* Two things this receiver is structurally deaf to, stated on every single
      * verdict rather than in a footnote. */
     out->notes = PRV_NOTE_BREDR_BLIND | PRV_NOTE_SUBGHZ_BLIND;
-    out->band = PRV_BAND_CLEAR;
+    out->band = PRV_BAND_QUIET;
     out->headline = "Nothing announced itself to this receiver.";
     if (!s) {
         return;
@@ -1583,7 +1583,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
      * diversity test scores as one model and would otherwise miss entirely. */
     /* Three shapes now. Diversity of payload, diversity of address, or sheer
      * rate - because an iOS-targeted flood varies neither of the first two
-     * and was therefore scored CLEAR while raising dialogs twenty-two times a
+     * and was therefore scored QUIET while raising dialogs twenty-two times a
      * second. */
     /* The busiest single address inside the window. */
     for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
@@ -1618,7 +1618,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
 
     /* Three shapes. Diversity of payload, diversity of address, or one
      * address hammering - because an iOS-targeted flood varies neither of the
-     * first two and was scored CLEAR while raising dialogs 22 times a second. */
+     * first two and was scored QUIET while raising dialogs 22 times a second. */
     const bool pair_spam = (out->pair_advs >= PRV_SPAM_ADVS) &&
                            (out->pair_models >= PRV_SPAM_MODELS ||
                             out->pair_addrs >= PRV_SPAM_ADDRS ||
@@ -1769,7 +1769,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
     if (out->score >= 60)      out->band = PRV_BAND_ACTIVE;
     else if (out->score >= 40) out->band = PRV_BAND_CAPABLE;
     else if (out->score >= 20) out->band = PRV_BAND_NOTED;
-    else                       out->band = PRV_BAND_CLEAR;
+    else                       out->band = PRV_BAND_QUIET;
 
     out->headline = prv_band_advice(out->band);
 }
@@ -1920,7 +1920,7 @@ const char *prv_kind_note(prv_kind_t k)
 const char *prv_band_name(prv_band_t b)
 {
     switch (b) {
-    case PRV_BAND_CLEAR:   return "CLEAR";
+    case PRV_BAND_QUIET:   return "QUIET";
     case PRV_BAND_NOTED:   return "NOTED";
     case PRV_BAND_CAPABLE: return "CAPABLE";
     case PRV_BAND_ACTIVE:  return "IN USE";
@@ -1931,7 +1931,7 @@ const char *prv_band_name(prv_band_t b)
 const char *prv_band_advice(prv_band_t b)
 {
     switch (b) {
-    case PRV_BAND_CLEAR:
+    case PRV_BAND_QUIET:
         return "Nothing announced itself to this receiver.";
     case PRV_BAND_NOTED:
         return "Ordinary hardware in view. Owning a tool is not an offence.";

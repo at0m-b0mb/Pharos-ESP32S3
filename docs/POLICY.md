@@ -122,15 +122,15 @@ deliberate opt-out.
 "secure", or assert that no attack is present.
 
 **Why.** See §2. The best grade Pharos gives is `A+`, and even its headline says
-what the network *survived*, not that it is safe. Each engine's tests check
-its band names, so the rule cannot erode one cheerful string at a time.
+what the network *survived*, not that it is safe. One function in the test
+support header, `band_word_forbidden`, holds every engine's band, grade and
+state names to the same list, so the rule cannot erode one cheerful string at
+a time.
 
-**Known gap.** Rival, Vigil and Aegis each name their lowest band `CLEAR`, and
-the tests for those three check for "safe" and "secure" only. Their headlines
-at that band are careful ("Nothing announced itself to this receiver", "No
-tracker has followed you between places so far"), but the band name itself
-breaks this rule as written. Either the three bands are renamed or the rule is
-narrowed; until one of those happens it is not fully kept.
+It did erode once. Each suite used to spell out its own check, the checks
+drifted, and three engines (Rival, Vigil, Aegis) shipped a lowest band named
+`CLEAR` that none of their own suites looked for. Those bands are `QUIET` now,
+and the single shared check is why.
 
 ---
 

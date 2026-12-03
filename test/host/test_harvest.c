@@ -2041,8 +2041,7 @@ void test_harvest(void)
         const char *nm = ph_band_name((ph_band_t)b);
         const char *ad = ph_band_advice((ph_band_t)b);
         CHECK(nm && *nm && ad && *ad, "band %d described", b);
-        CHECK(strstr(nm, "SAFE") == NULL && strstr(nm, "SECURE") == NULL,
-              "no band claims safety");
+        CHECK_BAND_WORD(nm);
         CHECK(strstr(ad, " is safe") == NULL, "advice never says safe");
     }
     CHECK(strcmp(ph_family_name(PH_FAM_PMKID), "pmkid") == 0, "families named");

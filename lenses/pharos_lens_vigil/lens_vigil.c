@@ -165,7 +165,7 @@ static bool vigil_arm(void)
         s_locale_ms = 0;
         s_swept_ms = 0;
         memset(&s_verdict, 0, sizeof(s_verdict));
-        s_last_band = PV_BAND_CLEAR;
+        s_last_band = PV_BAND_QUIET;
         s_motion_gated = false;
         s_primed = true;
     }

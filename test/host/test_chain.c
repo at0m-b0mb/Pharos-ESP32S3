@@ -590,7 +590,7 @@ void test_karma(void)
         const char *nm = pk_band_name((pk_band_t)b);
         const char *ad = pk_band_advice((pk_band_t)b);
         CHECK(nm && *nm && ad && *ad, "band %d described", b);
-        CHECK(strstr(nm, "SAFE") == NULL, "no band claims safety");
+        CHECK_BAND_WORD(nm);
         CHECK(strstr(ad, " is safe") == NULL, "advice never says safe");
     }
 }

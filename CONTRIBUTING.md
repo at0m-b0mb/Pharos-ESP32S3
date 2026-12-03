@@ -46,9 +46,9 @@ Two patterns to reuse rather than reinvent:
 ## 4. No all-clear
 
 Band names may not contain "safe", "clear" or "secure", and advice strings may
-not assert the absence of an attack. Each engine's tests check its band names.
-(Three older bands are named `CLEAR` and are a known gap: see
-`docs/POLICY.md` §5. Do not add a fourth.)
+not assert the absence of an attack. A new engine's test calls
+`CHECK_BAND_WORD` on every name it can return; that one check is shared by
+every suite, so no engine is held to a shorter list than another.
 
 The reasoning is in `docs/POLICY.md` §5. Short version: a device that says
 "safe" will eventually be quoted saying it about somewhere that was not, and

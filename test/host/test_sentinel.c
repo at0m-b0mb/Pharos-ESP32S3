@@ -325,8 +325,7 @@ void test_sentinel(void)
         const char *nm = ps_band_name((ps_band_t)b);
         const char *ad = ps_band_advice((ps_band_t)b);
         CHECK(nm && *nm && ad && *ad, "band %d described", b);
-        CHECK(strstr(nm, "SAFE") == NULL && strstr(nm, "SECURE") == NULL,
-              "no band claims safety");
+        CHECK_BAND_WORD(nm);
         CHECK(strstr(ad, " is safe") == NULL, "advice never says safe");
     }
     for (int c = PS_CHANGE_NONE; c < PS_CHANGE_COUNT; c++) {

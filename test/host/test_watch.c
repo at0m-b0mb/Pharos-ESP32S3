@@ -697,8 +697,7 @@ static void test_watch_vocabulary(void)
         const char *advice = pw_band_advice((pw_band_t)b);
         CHECK(name && *name, "band %d named", b);
         CHECK(advice && *advice, "band %d advised", b);
-        CHECK(strstr(name, "SAFE") == NULL, "no band claims safety: %s", name);
-        CHECK(strstr(name, "CLEAR") == NULL, "no band claims all-clear: %s", name);
+        CHECK_BAND_WORD(name);
         CHECK(strstr(advice, " is safe") == NULL, "advice never says safe");
         CHECK(strstr(advice, "no attack") == NULL, "advice never rules out attack");
     }
