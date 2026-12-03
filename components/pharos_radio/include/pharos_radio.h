@@ -150,6 +150,31 @@ void pharos_radio_ble_scan_now(uint16_t *window_ms, uint16_t *interval_ms);
 uint8_t pharos_radio_channel(void);
 bool pharos_radio_is_camped(void);
 
+/* ---- DATA FRAMES FOR THE DETECTORS THAT OVERHEAR -----------------------
+ *
+ * The promiscuous filter used to be the active lens's alone: under the six
+ * watches that ask only for management frames, no data frame reached anyone,
+ * so a detector that needs them - the handshake watch, whose evidence IS a
+ * data frame - was deaf for every turn but its own.
+ *
+ * With this on (the default) every capture takes data frames. A lens that
+ * asked for them gets them all, as before. Under a lens that did not, they
+ * are thinned in the receive callback before they cost anything: every
+ * handshake message is kept, and otherwise one frame per pair of addresses
+ * per half second (pair_talk_due) - enough to know who is talking, a few
+ * events a second instead of thousands. Still receive-only: this changes
+ * what the receiver passes up, never what it sends, which is nothing.
+ *
+ * Takes effect at the next capture start. */
+void pharos_radio_overhear_data(bool on);
+bool pharos_radio_overhear_data_on(void);
+
+/* WHAT THE RECEIVER IS DOING RIGHT NOW, for a detector that has to tell an
+ * absence from a gap: the channel it is on, when it arrived there, and
+ * whether data frames are being delivered (in full or thinned). A hop is a
+ * new arrival even back to the same channel. channel 0: not receiving. */
+void pharos_radio_hearing(uint8_t *channel, uint64_t *since_us, bool *data);
+
 /* Per mille of recent wall time spent on `channel`. This is the number the
  * engines multiply their confidence ceiling by: camped => ~1000, hopping =>
  * roughly 1000 / n_channels. */
@@ -210,6 +235,9 @@ typedef struct {
     uint32_t ring_ok, ring_drop;        /* pushes our ring took / refused    */
     uint32_t ble_reports;
     uint32_t cb_n, cb_us_sum, cb_us_max;   /* inside the receive callback    */
+    /* Data frames under a lens that did not ask for them: handed on / dropped
+     * in the callback. See pharos_radio_overhear_data(). */
+    uint32_t data_kept, data_thinned;
     uint32_t sw_n, sw_us_sum, sw_us_max;   /* one channel switch             */
     uint32_t starts, start_ms_last, start_ms_max;
     uint32_t stops, stop_ms_last, stop_ms_max, hop_wait_ms_max;

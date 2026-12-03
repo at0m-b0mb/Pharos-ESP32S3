@@ -86,6 +86,34 @@ uint16_t pair_yield_permil(const pharos_air_t *a, uint64_t since_us, uint64_t no
 bool pair_heard_class(const pharos_air_t *a, uint8_t cls, uint64_t since_us,
                       uint64_t now_us);
 
+/* ---- who is talking: data frames, thinned --------------------------------
+ *
+ * Data frames are most of what is on the air, and a detector that overhears
+ * them needs almost none: that a handshake message went by (those are never
+ * thinned), and that a given radio is talking to a given network at all.
+ * One frame per pair of addresses per PAIR_TALK_MS answers the second
+ * question and costs the ring a few events a second instead of thousands.
+ *
+ * A small table written only by the receive callback. Each pair has two
+ * places it may sit and takes the one unused for longest, because with one
+ * place each, two busy conversations that shared it threw each other out
+ * on every frame and nothing was thinned at all - in exactly the crowded
+ * room the thinning exists for. When a pair does lose its place the cost is
+ * a frame let through that could have been dropped. It is never the other
+ * way round: no talker waits longer than PAIR_TALK_MS to be heard. */
+#define PAIR_TALK_SLOTS 256u
+#define PAIR_TALK_MS    500u
+
+typedef struct {
+    uint32_t at_ms[PAIR_TALK_SLOTS];
+    uint16_t tag[PAIR_TALK_SLOTS];
+} pair_talk_t;
+
+/* True when a frame from `tx` to `rx` is due - none passed in the last
+ * PAIR_TALK_MS - and notes that this one did. */
+bool pair_talk_due(pair_talk_t *t, const uint8_t rx[6], const uint8_t tx[6],
+                   uint32_t now_ms);
+
 /* ---- an episode: how long has this evidence existed? -------------------
  *
  * A detector's window should be the life of the thing it is judging, not a
