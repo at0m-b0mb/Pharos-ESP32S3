@@ -65,7 +65,7 @@ typedef enum {
 #define PA_STAGE_ALARM 45
 
 typedef enum {
-    PA_BAND_CLEAR = 0,  /*  0-19  nothing raised                          */
+    PA_BAND_QUIET = 0,  /*  0-19  nothing raised                          */
     PA_BAND_NOTED,      /* 20-44  something worth knowing, not acting on  */
     PA_BAND_ELEVATED,   /* 45-69  one real finding, or several small ones */
     PA_BAND_INCIDENT,   /* 70-100 several stages, in order: an operation  */

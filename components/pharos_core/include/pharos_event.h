@@ -4,8 +4,8 @@
  * from the ingest core to the analytics core. The struct is deliberately
  * fixed-size and free of pointers: the producer is an ISR-adjacent callback
  * in the Wi-Fi driver task that must return in single-digit microseconds, so
- * it copies a summary and moves on. Raw frames, when a lens wants them, go
- * to a separate capture ring that is never in the detector's hot path.
+ * it copies a summary and moves on. The frame itself is not kept: there is
+ * no capture ring, and nothing downstream ever sees more than this summary.
  */
 #ifndef PHAROS_EVENT_H
 #define PHAROS_EVENT_H

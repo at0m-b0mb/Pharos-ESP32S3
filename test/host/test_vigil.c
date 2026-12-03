@@ -1127,11 +1127,11 @@ void test_vigil(void)
     /* Nothing at all. */
     pv_reset(&s);
     pv_evaluate(&s, 10 * MIN, &v);
-    CHECK_EQ(v.band, PV_BAND_CLEAR);
+    CHECK_EQ(v.band, PV_BAND_QUIET);
     CHECK_EQ(v.n_tags, 0);
     CHECK(v.notes & PV_NOTE_ROTATION, "rotation limit always disclosed");
     CHECK(strstr(pv_band_advice(v.band), "not a clean bill of health") != NULL,
-          "CLEAR never reassures");
+          "QUIET never reassures");
 
     /* THE false positive to avoid: a café full of other people's trackers, and
      * you have not moved. Must never exceed SEEN. */
@@ -1230,7 +1230,7 @@ void test_vigil(void)
     }
     pv_evaluate(&s, 50 * MIN, &v);
     CHECK_EQ(v.n_tags, 0);
-    CHECK_EQ(v.band, PV_BAND_CLEAR);
+    CHECK_EQ(v.band, PV_BAND_QUIET);
 
     /* A short session cannot be confident, however much it saw. */
     {
@@ -1275,12 +1275,11 @@ void test_vigil(void)
     CHECK(true, "NULL arguments do not crash");
 
     /* Vocabulary. This subject in particular must never promise safety. */
-    for (int b = PV_BAND_CLEAR; b < PV_BAND_COUNT; b++) {
+    for (int b = PV_BAND_QUIET; b < PV_BAND_COUNT; b++) {
         const char *nm = pv_band_name((pv_band_t)b);
         const char *ad = pv_band_advice((pv_band_t)b);
         CHECK(nm && *nm && ad && *ad, "band %d described", b);
-        CHECK(strstr(nm, "SAFE") == NULL && strstr(nm, "SECURE") == NULL,
-              "no band claims safety");
+        CHECK_BAND_WORD(nm);
         CHECK(strstr(ad, "you are safe") == NULL, "advice never says you are safe");
         CHECK(strstr(ad, "no tracker") == NULL, "advice never promises absence");
     }

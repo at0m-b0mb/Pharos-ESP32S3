@@ -208,7 +208,7 @@ typedef enum {
  *
  * Both tests above are DIVERSITY tests: how many models, or how many
  * addresses. An iOS-targeted flood measured on hardware satisfied neither -
- * three action codes from a single address - and was scored CLEAR.
+ * three action codes from a single address - and was scored QUIET.
  *
  * It was, at the same moment, sending eighty-eight popup-triggering
  * advertisements in a four-second window. Twenty-two a second.
@@ -247,7 +247,7 @@ typedef enum {
  * much. Counted against the same wall-clock windows, a flood has to be five
  * times faster to be called - twenty rotating pairing payloads a second,
  * which is what the common tools send, lands four in the window instead of
- * twenty and was scored CLEAR.
+ * twenty and was scored QUIET.
  *
  * Dividing the thresholds by five is the wrong repair. Four advertisements
  * are not twenty: the diversity tests (six models, eight fresh addresses)
@@ -474,7 +474,7 @@ typedef enum {
 #define PRV_CAP_PRESENCE_ONLY 55
 
 typedef enum {
-    PRV_BAND_CLEAR = 0,  /*  0-19  nothing announced itself           */
+    PRV_BAND_QUIET = 0,  /*  0-19  nothing announced itself           */
     PRV_BAND_NOTED,      /* 20-39  ordinary hardware in view          */
     PRV_BAND_CAPABLE,    /* 40-59  something genuinely capable is here */
     PRV_BAND_ACTIVE,     /* 60-100 and it is being used               */

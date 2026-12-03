@@ -461,8 +461,7 @@ void test_squall(void)
         const char *nm = pq_state_name((pq_state_t)i);
         const char *ad = pq_state_advice((pq_state_t)i);
         CHECK(nm && *nm && ad && *ad, "state %d described", i);
-        CHECK(strstr(nm, "SAFE") == NULL && strstr(nm, "SECURE") == NULL,
-              "no state claims safety");
+        CHECK_BAND_WORD(nm);
         CHECK(strstr(ad, " is safe") == NULL, "advice never says safe");
     }
 }

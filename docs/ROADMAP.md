@@ -1,86 +1,81 @@
 # Roadmap
 
-Pharos is built judgement-first: the part that must be *correct* — the detection
-engines and the honesty model — is done and tested before the part that must be
-*pretty*. This page is honest about what is proven versus scaffolded.
+Where Pharos is, what is built but not connected, and what comes next.
+
+This page is written from the source, not from the plan. [CHANGELOG.md](../CHANGELOG.md) is the record of what each release did, and [DETECTIONS.md](DETECTIONS.md) is the full list of what the device can warn about today.
 
 ## Legend
 
-- ✅ **done & host-tested** — proven on a laptop, no board required
-- 🧱 **scaffolded** — code exists, compiles, but is unproven on hardware
-- ⏳ **planned**
+- **On the device.** It runs on the board and has been exercised there.
+- **Built, not connected.** The code exists and is tested on a laptop, and nothing on the device calls it. Treat it as absent until it moves up a section.
+- **Not started.**
 
-## v1.0.0 — the judgement layer (shipped)
+## On the device
 
-| Area | State | Notes |
-|------|-------|-------|
-| Transmit fence (4 mechanisms) | ✅ | source-audited in CI; ELF audit in the IDF job |
-| Capability model + lens registry | ✅ | self-registering, host-tested lifecycle |
-| Lock-free ingest bus | ✅ | drop-count feeds the ceiling; ordering proven |
-| Watch (deauth) engine | ✅ | families, ceiling, all caps tested |
-| Census (posture A+…F) engine | ✅ | ceilings for open/WEP/WPA1/TKIP/WPS/no-MFP |
-| Twin (evil-twin) engine | ✅ | roaming scored zero; posture-gated alarm |
-| Probe (privacy) engine | ✅ | randomisation defeat via fingerprint + seq |
-| Range (training) engine | ✅ | drives the real engines; verdicts asserted |
-| Report writer | ✅ | bounded, escaped, redacted-on-write |
-| Round-screen geometry + gauge + dial | ✅ | tested as maths |
-| Power planner, region clamp | ✅ | |
-| Radio HAL (RX) | 🧱 | compiles; unproven on silicon (M1) |
-| BSP bring-up | 🧱 | wraps Waveshare BSP; pins marked `VERIFY` |
-| UI runtime loop | 🧱 | drives lenses over serial; no pixels yet |
+| Area | What there is |
+|---|---|
+| Transmit fence | Four mechanisms. The source is audited on every commit and the linked image is audited in CI (`tools/check_tx_fence.sh build/pharos.elf`). |
+| Radio | 2.4 GHz promiscuous receive. The receive callback reads the header and the elements a detector needs (name, security, WPS, channel, the sign-in handshake's message number) into one fixed-size event. A passive Bluetooth Low Energy observer runs in the background for 10 ms in every 100. Both are measured on the board; the figures are in `pharos_radio.h`. |
+| The watchtower | Sixteen detectors take five-second turns on the one receiver. Nine are armed at first boot. The choice and each detector's cadence are saved. |
+| Always-on listening | Every frame is handed to each armed detector that asked for that kind of frame, whichever one holds the radio, and those detectors are judged four times a second. A detector that overhears something may ask for the radio out of turn, on a budget. |
+| Detectors | Watch, Twin, Mirage, Karma, Harvest, Rival, Roster, Census, Vigil, Ward, Probe, Squall, Whisper, Sentinel, Spectrum and Footprint on the ring; Locate, Aegis, Survey, System and Ring as pages. |
+| The front page | The keeper, **What I found**, three levels of warning, one rule for what may interrupt, and an attack that is named, held and declared over. |
+| Naming things | A camera and surveillance catalogue checked row by row against the IEEE registry (`tools/check_catalogue.py`), attack hardware that announces itself, deauthentication tool signatures, tracker tags, and beacon clock skew. |
+| Drills | Eleven scripted attacks the device plays to its own detectors (`drill N` on the console). Footprint's button reaches the first six. Nothing is transmitted. |
+| The round screen | LVGL 9 on the 466 px AMOLED: touch (tap zones, four swipes, hold for home), a splash, page changes drawn in the dark, a screen saver, themes, rotation. |
+| The board | Battery level and charging from the AXP2101, stillness and steps from the QMI8658, chimes on the speaker, 18-21 kHz band levels from the microphone. |
+| Serial console | A receive-only REPL over USB: status, lens control, `drill`, `air`, `devices`, `screen dump` and the rest. |
+| Tests | The host suite (`make -C test/host` prints the count), two seeded fuzz harnesses under ASan and UBSan, and a CI firmware build on two ESP-IDF versions. |
 
-**Total: 4,139 host checks, 0 failures.**
+Since v4.4.0 and not yet released: Bluetooth heard all the time instead of only on a Bluetooth detector's turn; Harvest and Rival listening under every other watch; a custom splash and the dissolve into the first page; a home page drawn in well under half the time it took; and 5 MB of PSRAM returned to the heap by leaving read-only data in flash.
 
-## M1 — hardware bring-up
+## Built, not connected
 
-Turn 🧱 into ✅ on real silicon.
+Each of these has code and tests. None of them does anything on the device today.
 
-- ⏳ Flash on the board; confirm boot banner + clean fence on-device.
-- ⏳ I²C scan; resolve every `VERIFY` address in `board_pins.h`.
-- ⏳ Wire AXP2101 telemetry into the power planner; measure the baseline current
-  and drop the `estimated` flag.
-- ⏳ QMI8658 orientation for wrist-raise / still-detect.
-- ⏳ Re-audit the linked ELF in CI (`check_tx_fence.sh build/pharos.elf`).
+| What | Where | State |
+|---|---|---|
+| Session reports | `pharos_report.c`, and a `*_report()` function in eleven lenses | Nothing calls them. The console `report` command answers "not wired on this build". |
+| Tamper-evident record chain | `pharos_chain.c` | Tested. Nothing commits a record. |
+| The `evidence` partition | `partitions.csv` | Reserved (8.9 MB). Never mounted, never written. |
+| Runtime estimate | `pharos_power.c`, each lens's `budget_ma` | The planner has no caller and the budgets are read by nothing. Battery level and charging state on the glass are live readings; there is no "hours left". |
+| Evidence gauge with denied arcs | `pd_gauge_layout` in `pharos_dial.c` | Tested as geometry, never drawn. The same information is shown as text: see [DESIGN.md](DESIGN.md) §5. |
+| Dial hit-testing, zones, burn-in walk | `pd_dial_hit`, `pr_zone_of`, `pr_burnin_offset` | Tested, unused. The screen saver (dim at one minute, dark at five) is what protects the panel. |
+| A site baseline for Twin | `pharos_lens_twin_adopt_profile` | Never called, so Twin's ceiling of 95 "with a baseline" cannot be reached. Sentinel's baseline does work, in memory. |
+| Drill narration | `pr_range_beats` | The beats exist; the device shows one line per scenario in the console listing and nothing on the glass. |
+| The Spectrum waterfall | `lens_spectrum.c` | The history is recorded. The page shows channel load as rows. |
+| Orientation | `pharos_bsp_orientation` | A stub. Stillness and steps work; wrist-raise does not exist. |
+| Capability tokens beyond the radio | `pharos_caps.h` | Receive, channel control and Bluetooth scan are refused to a lens that did not declare them. The microphone, motion, speaker, storage and battery tokens are declared and checked nowhere, and there is no card that shows them. |
+| Drones | the `DRONE` card and tally | A Remote ID decoder is being written and is not in the firmware. Nothing can raise a drone finding. |
 
-## M2 — the round HUD
+One known thin spot that is connected: Probe's device fingerprint is built from the frame header (flags and rate), not from the order of the frame's elements, so it corroborates a link between two addresses and cannot make one alone.
 
-The geometry is done; this draws it.
+## Next
 
-- ⏳ LVGL 9 widgets: the evidence gauge (with denied arcs), the Lamp Room dial,
-  the lens cards, the Spectrum waterfall.
-- ⏳ CST9217 touch → dial hit-testing and the crown-style rotate gesture.
-- ⏳ Boot splash from `assets/branding/boot_splash.svg`.
-- ⏳ Per-lens info card showing declared capabilities before launch.
+In this order.
 
-## M3 — evidence & sessions
+1. **Release v4.5.0** with what the section above lists as unreleased.
+2. **Wi-Fi checks that need one frame.** A receiver passing through a channel hears a few frames and moves on. Signatures that can be read from a single frame suit that; rates and patterns do not.
+3. **More things it can name**, including aircraft broadcasting Remote ID.
+4. **Kept lists and an event log.** This is where the report writer, the record chain and the `evidence` partition get connected. It has to honour [POLICY.md](POLICY.md) §6: a deliberate act by the owner, addresses redacted when written, never a tracking database.
+5. **Photographs of the interface** for the README, taken off the panel.
 
-- ⏳ Write reports to the `evidence` partition; browse/export on device.
-- ⏳ Session tally; site-profile save/load for Twin baselines.
-- ⏳ Redaction profile chooser in Settings.
+## Later, undecided
 
-## M4 — BLE observer
+- A runtime estimate from the measured current, once the baseline draw is measured and not assumed.
+- A choice of redaction level on the device.
+- An element-order fingerprint for Probe.
+- Replaying the owner's own captures through the engines.
+- An export format for review on a desktop.
 
-- ⏳ NimBLE observer-only scan path (the header exists and refuses cleanly).
-- ⏳ A BLE-privacy lens (tracker/beacon exposure), same honesty model.
+## Non-goals, permanently
 
-## M5 — deeper Wi-Fi
+Not "later". Never. See [REDBLUE.md](REDBLUE.md) and [POLICY.md](POLICY.md).
 
-- ⏳ Capture-ring body walk: full RSN/WPS/SSID information elements into Census
-  and the Probe IE-order fingerprint (today's are header-derived).
-- ⏳ Reason-code and vendor enrichment in reports.
+- Any transmit, injection, soft-AP or deauthentication capability.
+- Capturing handshakes or PMKIDs for cracking. Harvest detects other people doing this; it reads one message number and one flag from each sign-in frame and keeps none of the material.
+- Credential or captive-portal harvesting.
+- Storage built to follow a device across sessions.
+- Features for evading detection.
 
-## M6 — polish
-
-- ⏳ Audio-assisted alerts (ES8311), respecting the outward-capability indicator.
-- ⏳ Replay of the operator's *own* captures through the engines (offline range).
-- ⏳ Companion export format for desktop review.
-
-## Non-goals — permanently
-
-Not "later". Never. See [REDBLUE.md](REDBLUE.md) and [POLICY.md](POLICY.md):
-
-- ✗ any transmit / injection / soft-AP / deauth capability
-- ✗ handshake/PMKID capture-for-cracking
-- ✗ credential or captive-portal harvesting
-- ✗ cross-session tracking storage
-- ✗ detection-evasion features
+And one that is silicon, not policy: the ESP32-S3 hears 2.4 GHz only. 5 GHz and 6 GHz are out of reach for this board.

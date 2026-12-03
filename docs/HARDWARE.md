@@ -1,9 +1,9 @@
 # Hardware reference — Waveshare ESP32-S3-Touch-AMOLED-1.75C
 
-The board Pharos targets, the pin map it uses, and — most importantly — every
-constant that is **not yet verified against the schematic**. An unverified pin
-that looks confident costs somebody a bring-up session; one marked `VERIFY`
-costs nobody anything, so this page is honest about the difference.
+The board Pharos targets, the pin map it uses, and what has and has not been
+confirmed on real hardware. An unverified constant that looks confident costs
+somebody a bring-up session; one marked `VERIFY` costs nobody anything, so
+this page is honest about the difference.
 
 ## The board
 
@@ -57,48 +57,55 @@ definition and the vendor header.
 | I²S DOUT (codec) | 8 | I²S DIN (mic) | 10 |
 | Speaker enable | 46 | AXP2101 addr | 0x34 |
 
-### Open `VERIFY` items
+### Settled on the board
 
-| Item | Assumed | Why it is unverified |
-|------|---------|----------------------|
-| Touch I²C address | 0x5A | CST9217 typical; confirm on the bus scan. |
-| IMU I²C address | 0x6B | QMI8658 is 0x6A/0x6B by SA0 strap. |
-| Codec / ADC addresses | 0x18 / 0x40 | ES8311 / ES7210 typical; confirm. |
-| LCD TE line | unused | Tearing-effect pin may not be routed. |
-| PMU IRQ line | none | May not be broken out to a GPIO. |
-| microSD slot | **absent** | The 1.75C wiki summary does not clearly expose one; evidence storage defaults to a flash partition. |
-| Discrete RTC | **absent** | No discrete RTC named; AXP2101 + ESP32-S3 RTC assumed, a PCF85063 probed at boot if present. |
-| Battery capacity | 500 mAh | MX1.25 pack varies; the power planner treats it as an estimate. |
+| Item | How it was settled |
+|------|--------------------|
+| Display and touch | Running. Pharos brings the panel up itself from the vendor component's public pieces, in an order that never shows an undrawn panel; the vendor component owns the pins and the touch address. |
+| PMU | AXP2101 answers at 0x34 and is identified by its chip ID. Battery level, charging and external power are live readings. |
+| IMU | QMI8658 is found by its identity register at 0x6A or 0x6B; the driver tries both. |
+| Speaker and microphones | Working through the vendor component, which owns the codec addresses. |
+
+### Still open
+
+| Item | Assumed | Why it is open |
+|------|---------|----------------|
+| Battery capacity | 500 mAh | The MX1.25 pack varies. `PHAROS_BOARD_BATTERY_MAH` is marked `VERIFY`, and nothing on the device turns it into a runtime figure. |
+| LCD TE line, PMU IRQ line | unused | Neither is used by the firmware, so neither has been checked. |
+| microSD slot | **absent** | The 1.75C is not documented with one and nothing in the firmware looks for one. |
+| Discrete RTC | **absent** | None is named for this board and none is probed for. There is no wall clock: times on the glass are ages ("5m ago"), not dates. |
 
 ## Storage
 
-Because a microSD slot is not confirmed, evidence defaults to a flash `evidence`
-partition (see [`partitions.csv`](../partitions.csv)) — 8.9 MB, SPIFFS, kept
-separate from the app and NVS so a settings reset never touches evidence and an
-evidence wipe never risks the firmware. If a board revision routes SD, set
-`BSP_HAS_SD` and the SD pins in `board_pins.h`.
+Settings live in NVS. A separate 8.9 MB flash partition named `evidence` is
+reserved in [`partitions.csv`](../partitions.csv), kept apart from the app and
+NVS so that a settings reset could never touch evidence and an evidence wipe
+could never risk the firmware. **Nothing mounts or writes it yet**: the device
+keeps no record of what it hears. See [ROADMAP.md](ROADMAP.md).
 
 ## Radio reality
 
 The ESP32-S3 radio is **2.4 GHz only**. It cannot hear 5 GHz or 6 GHz, where
 most modern office and home traffic now lives. This is not a firmware limitation
-Pharos can lift; it is the silicon. Every report and the Spectrum lens state it
-plainly, and no verdict is allowed to imply coverage the antenna does not have.
+Pharos can lift; it is the silicon. The Spectrum lens states it plainly, and
+no verdict is allowed to imply coverage the antenna does not have.
 
 One receiver, one antenna: the device hears one channel at a time and hops to
 cover the band. That single fact is the origin of the entire confidence-ceiling
-model in [DESIGN.md](DESIGN.md) §4.
+model in [DESIGN.md](DESIGN.md) §5.
 
-## Bring-up checklist (milestone M1)
+## Checking a board
+
+Bring-up is done for the board this page describes. For a new unit, or a board
+revision:
 
 1. `idf.py set-target esp32s3 && idf.py build flash monitor`.
-2. Confirm the boot banner lists all lenses and `transmit fence clean`.
-3. I²C scan: confirm touch, IMU, PMU (and RTC if present) addresses; update the
-   `VERIFY` addresses in `board_pins.h`.
-4. Confirm the CO5300 comes up via the Waveshare BSP (`bsp_display_start`).
-5. Confirm AXP2101 battery telemetry; wire `pharos_bsp_battery` to real values
-   and drop the `estimated` flag once the baseline current is measured.
-6. Re-run `tools/check_tx_fence.sh build/pharos.elf` to audit the linked image.
+2. The boot banner should list every lens with its declared powers, report
+   `display=1 touch=1 pmu=1`, and say `transmit fence clean`.
+3. `diag` on the serial console prints the board, display, radio and fence
+   state. `imu` says whether the motion sensor answered, and `air` gives the
+   radio's own measurements.
+4. `tools/check_tx_fence.sh build/pharos.elf` audits the image you just built.
 
-Each confirmed item moves a row from **`VERIFY`** to **Confirmed** above — please
-update this table and `board_pins.h` together in the same commit.
+If something on a revision differs, record it in the tables above and in
+`board_pins.h` in the same commit.

@@ -755,6 +755,10 @@ static void test_tower_peak_only_rises(void)
 
 void test_tower(void)
 {
+    /* The ring's own five words are on the glass too. */
+    for (int st = PTW_UNKNOWN; st <= PTW_ALARM; st++) {
+        CHECK_BAND_WORD(ptw_state_name((ptw_state_t)st));
+    }
     test_tower_disarm_keeps_the_latch();
     test_tower_disarm_current_moves_on();
     test_tower_latches_what_it_caught();

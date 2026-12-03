@@ -158,7 +158,7 @@ typedef enum {
 bool pv_kind_is_separated(pv_kind_t k);
 
 typedef enum {
-    PV_BAND_CLEAR = 0,   /*  0-19  nothing has followed across a move   */
+    PV_BAND_QUIET = 0,   /*  0-19  nothing has followed across a move   */
     PV_BAND_SEEN,        /* 20-44  trackers nearby - normal in public   */
     PV_BAND_PERSISTENT,  /* 45-69  one has stayed with you a long time  */
     PV_BAND_FOLLOWING,   /* 70-100 present across several locales       */

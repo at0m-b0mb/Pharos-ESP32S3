@@ -91,7 +91,7 @@ static pa_band_t band_of(uint8_t score)
     if (score >= 70) return PA_BAND_INCIDENT;
     if (score >= 45) return PA_BAND_ELEVATED;
     if (score >= 20) return PA_BAND_NOTED;
-    return PA_BAND_CLEAR;
+    return PA_BAND_QUIET;
 }
 
 void pa_evaluate(const pa_state_t *s, uint64_t now_us, pa_verdict_t *out)
@@ -157,7 +157,7 @@ void pa_evaluate(const pa_state_t *s, uint64_t now_us, pa_verdict_t *out)
 
     if (!any_contrib) {
         out->ceiling = PA_CEILING_MAX;
-        out->band = PA_BAND_CLEAR;
+        out->band = PA_BAND_QUIET;
         out->headline = "Nothing raised. No lens has reported a finding.";
         return;
     }
@@ -244,7 +244,7 @@ void pa_evaluate(const pa_state_t *s, uint64_t now_us, pa_verdict_t *out)
     case PA_BAND_NOTED:
         out->headline = "Background activity worth knowing about";
         break;
-    case PA_BAND_CLEAR:
+    case PA_BAND_QUIET:
     default:
         out->headline = "Nothing raised in what has been swept so far";
         break;
@@ -284,7 +284,7 @@ const char *pa_stage_meaning(pa_stage_t st)
 const char *pa_band_name(pa_band_t b)
 {
     switch (b) {
-    case PA_BAND_CLEAR:    return "CLEAR";
+    case PA_BAND_QUIET:    return "QUIET";
     case PA_BAND_NOTED:    return "NOTED";
     case PA_BAND_ELEVATED: return "ELEVATED";
     case PA_BAND_INCIDENT: return "INCIDENT";
@@ -295,7 +295,7 @@ const char *pa_band_name(pa_band_t b)
 const char *pa_band_advice(pa_band_t b)
 {
     switch (b) {
-    case PA_BAND_CLEAR:
+    case PA_BAND_QUIET:
         return "No lens has raised anything. This receiver hears one channel "
                "at a time and only reports what it was pointed at, so this is "
                "the absence of a finding rather than a clean bill of health.";

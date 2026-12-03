@@ -34,7 +34,7 @@ static pa_band_t s_last_band;
 static bool aegis_mount(void)
 {
     memset(&s_verdict, 0, sizeof(s_verdict));
-    s_last_band = PA_BAND_CLEAR;
+    s_last_band = PA_BAND_QUIET;
     return true;
 }
 
@@ -68,7 +68,7 @@ void pharos_lens_aegis_acknowledge(void)
 {
     pharos_ui_aegis_ack();
     memset(&s_verdict, 0, sizeof(s_verdict));
-    s_last_band = PA_BAND_CLEAR;
+    s_last_band = PA_BAND_QUIET;
 }
 
 bool pharos_lens_aegis_report(char *buf, size_t cap, prt_redact_t redact, uint32_t salt)

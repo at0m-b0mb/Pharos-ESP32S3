@@ -61,13 +61,13 @@ void test_aegis(void)
     /* Nothing observed at all. */
     pa_reset(&s);
     pa_evaluate(&s, 0, &v);
-    CHECK_EQ(v.band, PA_BAND_CLEAR);
+    CHECK_EQ(v.band, PA_BAND_QUIET);
     CHECK_EQ(v.score, 0);
     CHECK_EQ(v.n_raised, 0);
     CHECK(strstr(pa_band_advice(v.band), "one channel at a time") != NULL,
-          "even CLEAR admits the receiver's limit");
+          "even QUIET admits the receiver's limit");
 
-    /* Quiet background from several lenses is still CLEAR/NOTED, never more. */
+    /* Quiet background from several lenses is still QUIET/NOTED, never more. */
     pa_reset(&s);
     pa_observe(&s, PA_STAGE_RECON, 20, 90, 1 * SEC);
     pa_observe(&s, PA_STAGE_DRIFT, 15, 90, 2 * SEC);
@@ -76,10 +76,10 @@ void test_aegis(void)
     CHECK(v.band <= PA_BAND_NOTED, "background stays background (got %s)",
           pa_band_name(v.band));
 
-    /* THE CLEAR/NOTED FLOOR, FROM BOTH SIDES.
+    /* THE QUIET/NOTED FLOOR, FROM BOTH SIDES.
      *
      * The check above is one-sided on purpose - background must not be
-     * promoted - but it also accepts CLEAR, so nothing here pinned the floor
+     * promoted - but it also accepts QUIET, so nothing here pinned the floor
      * down. Twenty is the quietest reading this device is willing to put a
      * name to: NOTED says "worth a skim, not a response", which is a
      * different instruction from "nothing was raised". A floor that moves up
@@ -96,12 +96,12 @@ void test_aegis(void)
     CHECK(strstr(pa_band_advice(v.band), "background activity") != NULL,
           "and the advice at 20 does not deny the reading");
 
-    /* One count below the floor is the other side of it, and stays CLEAR. */
+    /* One count below the floor is the other side of it, and stays QUIET. */
     pa_reset(&s);
     pa_observe(&s, PA_STAGE_DRIFT, 24, 96, 1 * SEC); /* 24 * 0.8 = 19 */
     pa_evaluate(&s, 2 * SEC, &v);
     CHECK_EQ(v.score, 19);
-    CHECK_EQ(v.band, PA_BAND_CLEAR);
+    CHECK_EQ(v.band, PA_BAND_QUIET);
 
     /* THE anti-invention rule: one stage raised, alone, reports its OWN score.
      * Correlation with nothing to correlate must add exactly zero. */
@@ -182,7 +182,7 @@ void test_aegis(void)
     /* Acknowledging clears the latch so a fresh watch starts clean. */
     pa_acknowledge(&s);
     pa_evaluate(&s, 601 * SEC, &v);
-    CHECK_EQ(v.band, PA_BAND_CLEAR);
+    CHECK_EQ(v.band, PA_BAND_QUIET);
     CHECK_EQ(v.worst_peak, 0);
 
     /* THE ceiling rule: a conclusion is only as good as its worst input. A
@@ -233,7 +233,7 @@ void test_aegis(void)
     pa_observe(&s, (pa_stage_t)PA_STAGE_COUNT, 99, 99, 1 * SEC);
     pa_observe(&s, (pa_stage_t)-1, 99, 99, 1 * SEC);
     pa_evaluate(&s, 2 * SEC, &v);
-    CHECK_EQ(v.band, PA_BAND_CLEAR);
+    CHECK_EQ(v.band, PA_BAND_QUIET);
 
     /* NULLs are survivable. */
     pa_reset(NULL);
@@ -248,12 +248,11 @@ void test_aegis(void)
         CHECK(pa_stage_name((pa_stage_t)i)[0] != '?', "stage %d named", i);
         CHECK(pa_stage_meaning((pa_stage_t)i)[0] != '\0', "stage %d explained", i);
     }
-    for (int b = PA_BAND_CLEAR; b < PA_BAND_COUNT; b++) {
+    for (int b = PA_BAND_QUIET; b < PA_BAND_COUNT; b++) {
         const char *nm = pa_band_name((pa_band_t)b);
         const char *ad = pa_band_advice((pa_band_t)b);
         CHECK(nm && *nm && ad && *ad, "band %d described", b);
-        CHECK(strstr(nm, "SAFE") == NULL && strstr(nm, "SECURE") == NULL,
-              "no band claims safety");
+        CHECK_BAND_WORD(nm);
         CHECK(strstr(ad, " is safe") == NULL, "advice never says safe");
     }
 }

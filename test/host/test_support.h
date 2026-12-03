@@ -27,6 +27,36 @@ void banner(const char *s);
 #define CHECK_NEAR(a, b, tol) \
     CHECK(fabs((double)(a) - (double)(b)) <= (tol), "%g vs %g", (double)(a), (double)(b))
 
+/* THE WORDS NO BAND, GRADE OR STATE MAY BE CALLED.
+ *
+ * docs/POLICY.md section 5: nothing this device shows may say "safe",
+ * "clear" or "secure". Each suite used to spell out its own version of this
+ * check, and the versions drifted: most looked for SAFE, some for SECURE,
+ * two for CLEAR - and three engines shipped a lowest band named CLEAR,
+ * which none of their own suites was looking for. One function, used by
+ * every suite that names a band, so the next engine cannot be checked
+ * against a shorter list than the last. Case does not matter. */
+static inline const char *band_word_forbidden(const char *name)
+{
+    static const char *const k_words[] = { "SAFE", "CLEAR", "SECURE" };
+    char up[48];
+    size_t n = 0;
+    for (; name && name[n] && n + 1 < sizeof(up); n++) {
+        const char c = name[n];
+        up[n] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
+    }
+    up[n] = '\0';
+    for (size_t i = 0; i < sizeof(k_words) / sizeof(k_words[0]); i++) {
+        if (strstr(up, k_words[i])) {
+            return k_words[i];
+        }
+    }
+    return NULL;
+}
+#define CHECK_BAND_WORD(name)                                                \
+    CHECK(band_word_forbidden(name) == NULL, "\"%s\" says %s: no band may", \
+          (name), band_word_forbidden(name) ? band_word_forbidden(name) : "")
+
 /* Suites defined in test_engines.c */
 void test_census(void);
 void test_twin(void);

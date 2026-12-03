@@ -33,9 +33,12 @@ rests on the build instead:
 Adding a transmit primitive to the fence requires editing **three** places
 (the trap, the linker list, the audit script). That friction is intentional.
 
-**The device proves it about itself.** The System lens reads the fence status
-and shows it on screen — wrap linked, BLE observer-only, no transmit symbol,
-zero fence trips. Trust, but verify, on the operator's own hardware.
+**What the device can say about itself.** The System page shows the fence
+status: wrap linked, BLE observer-only, no transmit symbol, zero fence trips.
+The first three are statements about how the image was built, which firmware
+cannot prove from the inside; the fourth is a live count. The proof is the
+audit in item 4, run on the linked image in CI. Trust the audit, and read the
+screen as the device reporting its design and any trip of the trap.
 
 ---
 
@@ -54,24 +57,33 @@ hearing a fourteenth of one band at the time. So:
 - Weak evidence *scales* with observation quality rather than switching on and
   off: "I never heard it beacon" is meaningful when camped, nearly meaningless
   when hopping.
-- The UI shows the ceiling as a hard stop on the gauge and draws capped-away
-  points as **denied arcs**, so the honesty is visible, not buried.
+- The UI shows what the ceiling cost: a check's page says how sure it is as
+  "N of a possible M", and a detector's rows show the score as earned against
+  allowed. (A drawn gauge with the lost points as denied arcs exists as tested
+  geometry and is not on the device yet.)
 
-Asserted throughout [`test/host`](../test/host): a hopping receiver can never
-reach the alarm band; the same stream reads higher camped than hopping.
+Asserted throughout [`test/host`](../test/host): the same stream reads higher
+camped than hopping, and a hopping receiver cannot reach the alarm band on
+rate evidence. The one way past that is evidence that does not depend on how
+long the receiver listened, a contradiction provable from a single frame,
+which is allowed a ceiling of 88.
 
 ---
 
-## 3. Two families before an alarm
+## 3. More than one family before an alarm
 
 **The guardrail.** No single evidence family can raise a top-band alarm alone.
 
 **Why.** One loud signal is not a case. A very high frame rate on a normally
 shaped, correctly-addressed network is heavy housekeeping, not an attack.
-Requiring two independent families (rate, targeting shape, sender identity)
-before the alarm band makes a false positive require two things to go wrong at
-once. In the Watch engine this is arithmetic — two families cannot exceed 74,
-one below the threshold — not a rule that can drift.
+Requiring independent families to agree before the alarm band makes a false
+positive require several things to go wrong at once. In the Watch engine the
+families are rate, targeting shape, forgery and aftermath, and this is
+arithmetic, not a rule that can drift: one family caps at 45, two at 66, and
+volume with shape but nothing corroborating them at 74, one below the
+threshold. The alarm needs three, which always includes forgery or aftermath.
+Every other detector has its own caps, listed in
+[DETECTIONS.md](DETECTIONS.md).
 
 ---
 
@@ -96,6 +108,12 @@ choosing. A network named `", "admin": true, "x": "` must produce a JSON
 *string*, not forge a field in an evidence file. There is a test for exactly
 that name.
 
+The report writer is not connected on the device yet (see
+[ROADMAP.md](ROADMAP.md)). The one listing that does leave the device today,
+`devices` on the serial console, follows the same rule: the maker half of each
+address is kept, the device half is hashed, and `devices full` is the
+deliberate opt-out.
+
 ---
 
 ## 5. No vocabulary of safety
@@ -104,20 +122,31 @@ that name.
 "secure", or assert that no attack is present.
 
 **Why.** See §2. The best grade Pharos gives is `A+`, and even its headline says
-what the network *survived*, not that it is safe. A greppable test enforces the
-whole vocabulary, so the rule cannot erode one cheerful string at a time.
+what the network *survived*, not that it is safe. One function in the test
+support header, `band_word_forbidden`, holds every engine's band, grade and
+state names to the same list, so the rule cannot erode one cheerful string at
+a time.
+
+It did erode once. Each suite used to spell out its own check, the checks
+drifted, and three engines (Rival, Vigil, Aegis) shipped a lowest band named
+`CLEAR` that none of their own suites looked for. Those bands are `QUIET` now,
+and the single shared check is why.
 
 ---
 
 ## 6. Nothing kept past the session
 
 **The guardrail.** Live analysis state is in RAM and dies with the session.
-Persisted evidence is an explicit, redacted, operator-initiated act.
+Persisted evidence, when it exists, is an explicit, redacted,
+operator-initiated act. Today nothing heard off the air is persisted at all:
+what survives power-off is settings.
 
 **Why.** Pharos exists to *demonstrate* exposure, not to build a copy of it. The
 Probe lens can defeat MAC randomisation to make a point; it must not become a
-tracking database. Device tables are bounded, reset on lens mount, and never
-written anywhere unless the operator asks for a report.
+tracking database. Device tables are bounded, entries age out, and nothing in
+them is written anywhere. (A detector that listens in the background keeps
+its table across turns on the radio, since wiping it each turn would throw
+away what it overheard; it is still gone at power-off.)
 
 ---
 
@@ -128,8 +157,9 @@ regulatory region.
 
 **Why.** A monitor that tunes to a channel its region does not use is not
 illegal the way transmitting there would be, but it is a tool that does not
-know where it is. Pharos would rather know; the default is the safe World plan
-until the operator chooses, and the choice is nudged on first boot.
+know where it is. Pharos would rather know; the default is the safe World plan,
+set at build time. The System page shows the region in force, and `region` on
+the serial console changes it until the next power-off.
 
 ---
 

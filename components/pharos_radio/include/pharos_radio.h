@@ -82,7 +82,7 @@ pharos_scan_plan_t pharos_scan_plan_camp(uint8_t channel);
 
 /* Bring the Wi-Fi driver up in promiscuous receive. Refuses, returning false,
  * if the active lens has not declared CAP_WIFI_RX. Frames land on `bus` as
- * pharos_ev_dot11_t summaries; the raw body goes to the capture ring. */
+ * pharos_ev_dot11_t summaries; the raw body is not kept anywhere. */
 bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus);
 void pharos_radio_rx_stop(void);
 

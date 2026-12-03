@@ -190,7 +190,7 @@ static void test_rival_a_cafe_is_not_in_use(void)
  * Everything else here tests a flood far above sixty a second or a room far
  * below it, which leaves the boundary itself free to drift by one. It is a
  * boundary worth nailing down: on the quiet side the engine takes an early
- * exit and reports CLEAR, and on the loud side an advertisement flood sets
+ * exit and reports QUIET, and on the loud side an advertisement flood sets
  * the floor of its own band - so one step across it is the difference
  * between "nothing announced itself to this receiver" and ACTIVE.
  *
@@ -317,6 +317,7 @@ static void test_rival_listing_and_vocabulary(void)
         CHECK(n && *n, "band %d named", b);
         CHECK(a && *a, "band %d advised", b);
         CHECK(strstr(n, "HOSTILE") == NULL, "no band calls anybody hostile");
+        CHECK_BAND_WORD(n);
         CHECK(strstr(a, " safe") == NULL, "no band claims safety");
     }
 }
@@ -614,7 +615,7 @@ static void test_rival_switched_off_everywhere(void)
     CHECK_EQ(v.n_devices, 0);
     CHECK_EQ(v.n_flipper, 0);
     CHECK_EQ(v.worst_kind, PRV_KIND_NONE);
-    CHECK_EQ(v.band, PRV_BAND_CLEAR);
+    CHECK_EQ(v.band, PRV_BAND_QUIET);
     {
         prv_device_t d;
         CHECK(!prv_device_at_now(&s, 0, cold, &d), "and the list is empty");
@@ -966,7 +967,7 @@ static void test_rival_pineapple(void)
         }
         prv_evaluate(&s, T0 + 2000000ull, &v);
         CHECK_EQ(v.n_wifi_tools, 0);
-        CHECK_EQ(v.band, PRV_BAND_CLEAR);
+        CHECK_EQ(v.band, PRV_BAND_QUIET);
     }
 
     CHECK(prv_is_hak5_oui((const uint8_t[]){ 0x00, 0x13, 0x37, 0, 0, 0 }),
@@ -1144,7 +1145,7 @@ static void test_rival_devboard_access_points(void)
         }
         prv_evaluate(&s, T0 + 2000000ull, &v);
         CHECK_EQ(v.n_devices, 0);
-        CHECK(v.band == PRV_BAND_CLEAR, "an open cafe hotspot is not a finding");
+        CHECK(v.band == PRV_BAND_QUIET, "an open cafe hotspot is not a finding");
     }
 
     /* A board that ANNOUNCES itself keeps the more specific classification -
@@ -1525,7 +1526,7 @@ static void test_rival_ios_flood_varies_nothing(void)
 {
     banner("rival: an iOS flood varies neither payload nor address");
 
-    /* MEASURED ON HARDWARE AND SCORED CLEAR. Three action codes from one
+    /* MEASURED ON HARDWARE AND SCORED QUIET. Three action codes from one
      * address defeats both diversity tests; eighty-eight popup-triggering
      * advertisements in four seconds is the attack regardless. */
     prv_state_t s;

@@ -1196,7 +1196,9 @@ void pharos_bsp_brightness(uint8_t level)
 
 bool pharos_bsp_orientation(int16_t *pitch_cdeg, int16_t *roll_cdeg)
 {
-    /* QMI8658 read lands with the IMU driver at M1. */
+    /* NOT IMPLEMENTED, and nothing calls it. The IMU driver reads
+     * acceleration for stillness and steps (pharos_sense); it derives no
+     * pitch or roll. Returning false is the honest answer until it does. */
     if (pitch_cdeg) *pitch_cdeg = 0;
     if (roll_cdeg) *roll_cdeg = 0;
     return false;

@@ -234,8 +234,7 @@ static void test_acoustic_vocabulary(void)
         CHECK(h && *h, "band %d has a hint", b);
         CHECK(strlen(h) <= 34, "hint fits the glass: \"%s\" (%u)", h,
               (unsigned)strlen(h));
-        CHECK(strstr(n, "SAFE") == NULL, "no band claims safety");
-        CHECK(strstr(n, "CLEAR") == NULL, "no band claims all-clear");
+        CHECK_BAND_WORD(n);
     }
     for (int b = 0; b < PAC_BAND_COUNT; b++) {
         CHECK(pac_probe_hz((pac_band_t)b) > 0, "probe %d has a frequency", b);

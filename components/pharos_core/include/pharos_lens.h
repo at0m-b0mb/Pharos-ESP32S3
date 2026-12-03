@@ -249,7 +249,7 @@ struct pharos_lens_row {
 typedef struct pharos_lens {
     const char *id;      /* stable slug, used in logs: "wifi.census" */
     const char *name;    /* shown on the dial: "Census"              */
-    const char *summary; /* one line shown on the info card          */
+    const char *summary; /* one line shown in the list of checks     */
 
     /* WHAT IT DOES, IN WORDS SOMEBODY WHO DID NOT WRITE IT WOULD USE.
      *
@@ -268,10 +268,11 @@ typedef struct pharos_lens {
     const char *glyph;   /* icon name in the built-in atlas          */
 
     pharos_lens_kind_t kind;
-    pharos_caps_t caps; /* exhaustive; the HAL enforces this */
+    pharos_caps_t caps; /* exhaustive; the radio enforces its three */
 
-    /* Worst-case current draw in mA at 100% duty, used by the power budget
-     * planner to predict runtime on the dial before you launch anything. */
+    /* Worst-case current draw in mA at 100% duty. Declared for the power
+     * planner (pharos_power.c), which nothing calls yet, so today this
+     * number is read by nobody. */
     uint16_t budget_ma;
 
     /* Lifecycle. Any may be NULL. mount/unmount bracket allocation;
@@ -493,7 +494,7 @@ void pharos_lens_reset_for_test(void);
 /* THE RECEIVER DID NOT COME BACK. A lens that retunes (camps on a channel,
  * adopts a target) stops the radio and starts it again; when the start fails
  * the lens is still "running" with nothing coming in, and its last verdict -
- * often QUIET or CLEAR - sat on the glass for ever. The most dangerous thing
+ * often QUIET - sat on the glass for ever. The most dangerous thing
  * a guard can say is "all clear" while deaf, so those lenses paint this
  * instead. */
 void pharos_lens_radio_down(struct pharos_lens_display *out);

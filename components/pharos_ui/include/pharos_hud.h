@@ -1,7 +1,11 @@
 /* Pharos - the on-device screen.
  *
- * Two views, because a 466 px circle cannot show a list and a reading at the
- * same time and should not try:
+ * This header began with two views and has more pages now: HOME (the keeper
+ * and the ring), a finding's CARD and its STORY, the list pages, the
+ * first-run GUIDE and the splash. Each is described at its function below.
+ * The two it started with are still how a single check is shown, and the
+ * reasoning for them still holds: a 466 px circle cannot show a list and a
+ * reading at the same time and should not try:
  *
  *   BROWSE - one lens at a time, with its NAME, what it actually DOES in plain
  *            words, and where you are in the list. Nothing is running. This is

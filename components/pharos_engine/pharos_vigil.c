@@ -62,7 +62,7 @@ static bool is_known(const pv_state_t *s, const uint8_t addr[6])
  * proximity beacon. pv_observe_adv() then returns early for a beacon, because
  * a beacon is rightly not scored as a tracker - so the tracker never entered
  * the tag table at all. Not scored, not listed, invisible: score 0, band
- * CLEAR, for a tag present across three places.
+ * QUIET, for a tag present across three places.
  *
  * So the walk sees every structure and keeps the most alarming thing it
  * found. A tracker signature anywhere in the frame outranks any benign
@@ -615,7 +615,7 @@ static pv_band_t band_of(uint8_t score)
     if (score >= 70) return PV_BAND_FOLLOWING;
     if (score >= 45) return PV_BAND_PERSISTENT;
     if (score >= 20) return PV_BAND_SEEN;
-    return PV_BAND_CLEAR;
+    return PV_BAND_QUIET;
 }
 
 void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
@@ -754,7 +754,7 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
     case PV_BAND_SEEN:
         out->headline = "Trackers nearby - ordinary in a public place";
         break;
-    case PV_BAND_CLEAR:
+    case PV_BAND_QUIET:
     default:
         out->headline = s->n_locales <= 1
                             ? "Nothing following yet - but you have not moved"
@@ -840,7 +840,7 @@ const char *pv_kind_name(pv_kind_t k)
 const char *pv_band_name(pv_band_t b)
 {
     switch (b) {
-    case PV_BAND_CLEAR:      return "CLEAR";
+    case PV_BAND_QUIET:      return "QUIET";
     case PV_BAND_SEEN:       return "SEEN";
     case PV_BAND_PERSISTENT: return "PERSISTENT";
     case PV_BAND_FOLLOWING:  return "FOLLOWING";
@@ -851,7 +851,7 @@ const char *pv_band_name(pv_band_t b)
 const char *pv_band_advice(pv_band_t b)
 {
     switch (b) {
-    case PV_BAND_CLEAR:
+    case PV_BAND_QUIET:
         return "No tracker has followed you between places in what has been "
                "heard so far. This is not a clean bill of health: tags that "
                "rotate their address while their owner is nearby are missed, "

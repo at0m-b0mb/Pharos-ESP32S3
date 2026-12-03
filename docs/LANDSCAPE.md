@@ -177,7 +177,7 @@ Value and effort are 1 to 5. *Minimum* is the least listening that can decide it
 
 | Feature | Who has it | Pharos | Method | Minimum | Value | Effort |
 |---|---|---|---|---|---|---|
-| Host tests, emulator, OUI audit in CI | SquachWatch (66 test files, sim, IEEE audit, active-scan guard) | **has**: 199,730 host checks, two sanitizer fuzzers, renderer, on-device screen capture, tools/check_ouis.py, fence audit. | Engines testable off-device | n/a | 3 | 1 |
+| Host tests, emulator, OUI audit in CI | SquachWatch (66 test files, sim, IEEE audit, active-scan guard) | **has**: 1,469,729 host checks, two sanitizer fuzzers, renderer, on-device screen capture, tools/check_ouis.py, fence audit. | Engines testable off-device | n/a | 3 | 1 |
 
 ### Out of reach
 

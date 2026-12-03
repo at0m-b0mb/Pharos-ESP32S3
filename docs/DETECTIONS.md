@@ -6,7 +6,7 @@ Three things hold everywhere and are not repeated in every section:
 
 - Pharos only listens. It has one 2.4 GHz Wi-Fi receiver, a passive Bluetooth Low Energy observer and a microphone. It never transmits, joins a network or asks a device a question.
 - No detector reaches 100. Each one carries a confidence ceiling that depends on how much of the air it actually heard, and one kind of evidence alone is never enough for an alarm.
-- Nothing here ever means "safe". A quiet reading is the absence of a finding on the part of the air that was heard. The best band a detector has is a word like QUIET, CLEAR or CONSISTENT, never a clean bill of health.
+- Nothing here ever means "safe". A quiet reading is the absence of a finding on the part of the air that was heard. The best band a detector has is a word like QUIET, UNCHANGED or CONSISTENT, never a clean bill of health. No band is called safe, clear or secure, and a test holds every engine to that.
 
 ## 1. What a warning is
 
@@ -103,7 +103,7 @@ Pages that are not watches and are never on the ring:
 | Page | What it is |
 |---|---|
 | Find a transmitter (Locate) | Walk toward a chosen transmitter: `WARMER`, `COLDER`, `STEADY`, `HERE`, `GONE QUIET`. Reports closeness, never metres; walls and bodies move the signal by 20 dB |
-| Aegis | Latches the peak of each attack stage (recon, impersonate, disrupt, harvest, drift) with its age. Bands `CLEAR`, `NOTED`, `ELEVATED`, `INCIDENT`. One stage alone never scores higher here than it did on its own |
+| Aegis | Latches the peak of each attack stage (recon, impersonate, disrupt, harvest, drift) with its age. Bands `QUIET`, `NOTED`, `ELEVATED`, `INCIDENT`. One stage alone never scores higher here than it did on its own |
 | Survey | Running counts for the session: networks, open ones, ones without 802.11w, devices naming networks, tools seen |
 | System | Battery, region, and the transmit fence's own status |
 | Ring | Which detectors are armed, and the lap time that results |
@@ -198,11 +198,11 @@ Limits. One family caps at 62. Evidence made of things that did *not* happen (a 
 
 Recognises attack hardware by what it announces, and separately detects Bluetooth advertisement flooding. The devices it can name are listed in section 4.
 
-Bands: `CLEAR` 0-19, `NOTED` 20-39, `CAPABLE` 40-59, `IN USE` 60-100.
+Bands: `QUIET` 0-19, `NOTED` 20-39, `CAPABLE` 40-59, `IN USE` 60-100.
 
 | Band | Words |
 |---|---|
-| Clear | "Nothing announced itself to this receiver." |
+| Quiet | "Nothing announced itself to this receiver." |
 | Noted | "Ordinary hardware in view. Owning a tool is not an offence." |
 | Capable | "Capable hardware is present. Nothing says it is being used." |
 | In use | "Advertisement flooding in progress. Something is being run." |
@@ -255,7 +255,7 @@ Census is a survey of other people's configuration, so the ring is told "worth k
 
 A tag nearby means nothing; a cafe has a dozen. Vigil asks whether one has **stayed with you across places**. A "place" is inferred from the Wi-Fi landscape turning over (about two thirds different, confirmed twice), and the accelerometer can veto a move.
 
-Bands: `CLEAR` 0-19, `SEEN` 20-44, `PERSISTENT` 45-69, `FOLLOWING` 70-100.
+Bands: `QUIET` 0-19, `SEEN` 20-44, `PERSISTENT` 45-69, `FOLLOWING` 70-100.
 
 | Situation | Score |
 |---|---|
@@ -400,7 +400,7 @@ Each of these is stated in the source.
 - **Bluetooth Classic.** Only Low Energy adverts are heard. The serial modules found in real card skimmers are Classic, which is why there is no skimmer category and a serial bridge is never called one.
 - **Sub-GHz, NFC, infrared, iButton, cellular, LoRa.** No receiver for any of them. A Flipper using those radios is silent here.
 - **Anything not transmitting.** A device that is switched off, in a shielded bag, or purely listening (a passive handshake sniffer, a camera recording to a card) gives nothing to hear.
-- **Drones.** There is a `DRONE` card and a DRONES tally, and a Remote ID decoder exists in the source tree, but the decoder is **not yet** compiled into the firmware or connected to either radio. Nothing can raise a drone finding today. The decoder's own header says it has never seen a real aircraft. Even once wired it would only see aircraft that broadcast Remote ID.
+- **Drones.** There is a `DRONE` card and a DRONES tally, and a Remote ID decoder is being written, but it is **not yet** part of the firmware or connected to either radio. Nothing can raise a drone finding today. Even once wired it would only see aircraft that broadcast Remote ID.
 - **Renamed or re-addressed hardware.** Name matches fail on a rename; prefix matches fail on a randomised address.
 - **A careful evil twin.** Same settings, same channel, synchronised clock: Twin has nothing left to measure.
 - **Sound above about 22 kHz**, and anything near 21 kHz is at the edge of the microphone.

@@ -43,13 +43,13 @@
 
 /* Optional peripherals Pharos probes for rather than assumes.
  *
- * microSD: the 1.75C is not documented with a card slot, so evidence storage
- * targets the flash `evidence` partition (see partitions.csv). Set this if a
- * board revision routes SD.
+ * microSD: the 1.75C is not documented with a card slot. A flash `evidence`
+ * partition is reserved instead (see partitions.csv) and nothing writes to
+ * it yet. Set this if a board revision routes SD.
  *
  * RTC: no discrete RTC is named for this board; the AXP2101 plus the ESP32-S3
  * internal RTC cover timekeeping. A PCF85063-class part would appear on the
- * I2C bus at 0x51 and is probed for, never assumed. */
+ * I2C bus at 0x51; nothing probes for one, and nothing needs a wall clock. */
 #define PHAROS_BOARD_HAS_SD           0
 #define PHAROS_BOARD_HAS_DISCRETE_RTC 0
 

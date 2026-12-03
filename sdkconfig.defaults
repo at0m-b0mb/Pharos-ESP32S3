@@ -69,9 +69,34 @@ CONFIG_SPIRAM_SPEED_80M=y
 # Anything that genuinely needs internal or DMA memory asks by capability
 # and is unaffected by this number either way.
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+# CODE RUNS FROM PSRAM. READ-ONLY DATA STAYS IN FLASH.
+#
+# All three of these options were switched on together, copied from the
+# board maker's demo, when this app was 300 KB. They copy the app into PSRAM
+# at boot and run it from there. By the time anybody looked, the app was
+# 6.5 MB - 5.3 MB of it the keeper's rendered frames - and what was left of
+# an 8 MB chip for the heap was 620 KB. Every comment in this tree that says
+# "const, so it lives in flash and costs no RAM" was describing a build
+# that did not exist: each 53 KB frame of the keeper came off that heap.
+#
+# With the read-only data left where it is, measured on the board:
+#
+#     PSRAM heap            623 KB  ->  5,807 KB
+#     first frame after     3,058 ms -> 2,941 ms   (less to copy at boot)
+#     reset
+#     home page, redraw     155-163 ms -> 161 ms   (no dearer to draw from flash)
+#     list page, redraw     90 ms -> 90 ms
+#
+# What was given up: with BOTH options on, code keeps running while flash
+# is being written. Now a write to flash (a setting saved to NVS, a few
+# times a day) pauses everything that is not in IRAM for as long as it
+# takes, which is how nearly every ESP32 application has always worked.
+# Nothing in this tree has an interrupt handler of its own that would mind.
+# The instructions stay in PSRAM: it is the faster of the two to fetch from,
+# and 1.3 MB is a fair price.
 CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
-CONFIG_SPIRAM_RODATA=y
-CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+CONFIG_SPIRAM_RODATA=n
+CONFIG_SPIRAM_XIP_FROM_PSRAM=n
 # Large lens buffers (event rings, engine tables) live in PSRAM via
 # EXT_RAM_BSS_ATTR; this is what permits it. Without it the link overflows
 # internal DRAM once several lenses are compiled in.

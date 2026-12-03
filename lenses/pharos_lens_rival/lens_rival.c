@@ -166,7 +166,7 @@ static bool rival_arm(void)
         memset(s_raw, 0, sizeof(s_raw));
         s_raw_n = 0;
         s_raw_total = 0;
-        s_last_band = PRV_BAND_CLEAR;
+        s_last_band = PRV_BAND_QUIET;
         /* From its first advertisement this engine is one that is given
          * turns: until the first, everything it hears is overheard. */
         prv_turn_end(&s_engine, (uint64_t)esp_timer_get_time(), rival_overhears());
@@ -501,7 +501,7 @@ static bool k_rival_display(struct pharos_lens_display *o)
     }
     /* The short form: the long one does not fit the glass. */
     switch (v.band) {
-    case PRV_BAND_CLEAR:
+    case PRV_BAND_QUIET:
         snprintf(o->advice, sizeof(o->advice), "Nothing announced itself.");
         break;
     case PRV_BAND_NOTED:

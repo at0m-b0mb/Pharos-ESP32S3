@@ -379,8 +379,8 @@ void pw_history(const pw_engine_t *e, uint64_t now_us,
 
 const char *pw_band_name(pw_band_t band);
 
-/* The full sentence, for reports and the lens info card, where there is room
- * for a clause. */
+/* The full sentence, for the check's own page, where there is room for a
+ * clause. */
 const char *pw_band_advice(pw_band_t band);
 
 /* The SAME advice, short enough to survive a round screen.

@@ -46,7 +46,9 @@ Two patterns to reuse rather than reinvent:
 ## 4. No all-clear
 
 Band names may not contain "safe", "clear" or "secure", and advice strings may
-not assert the absence of an attack. There is a test that greps for it.
+not assert the absence of an attack. A new engine's test calls
+`CHECK_BAND_WORD` on every name it can return; that one check is shared by
+every suite, so no engine is held to a shorter list than another.
 
 The reasoning is in `docs/POLICY.md` §5. Short version: a device that says
 "safe" will eventually be quoted saying it about somewhere that was not, and
@@ -54,15 +56,18 @@ the quote will omit that it was hearing 7% of one band at the time.
 
 ## Adding a lens
 
-One file. See `docs/DESIGN.md` §6 and copy `lenses/pharos_lens_watch/`.
+One folder. See `docs/DESIGN.md` §8 and copy `lenses/pharos_lens_spectrum/`,
+the shortest real one.
 
-Your component's `CMakeLists.txt` needs the `--whole-archive` lines: lenses
-register through constructor attributes, so nothing in the project holds a
-reference to your translation unit and the linker would otherwise discard it.
+Your component's `CMakeLists.txt` must pass `WHOLE_ARCHIVE` to
+`idf_component_register`: lenses register through constructor attributes, so
+nothing in the project holds a reference to your translation unit and the
+linker would otherwise discard it. `tools/check_lenses.sh` checks the linked
+image for exactly this.
 
-Declare every capability you use. The HAL will refuse you otherwise, and the
-declaration is what the operator reads on the info card before launching your
-tool.
+Declare every capability you use. The radio layer refuses receive, channel
+control and Bluetooth scanning to a lens that did not declare them, and the
+declaration is printed on the boot banner for anyone to read.
 
 ## Hardware claims
 

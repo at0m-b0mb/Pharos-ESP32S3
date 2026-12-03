@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://at0m-b0mb.github.io/Pharos-ESP32S3/"><img alt="flash from browser" src="https://img.shields.io/badge/⚡_flash-from_your_browser-1FB6C9"></a>
   <a href="#the-transmit-fence"><img alt="posture: receive-only" src="https://img.shields.io/badge/posture-receive--only-3DDC84"></a>
-  <img alt="host checks" src="https://img.shields.io/badge/host_checks-199858_passing-C9973F">
+  <img alt="host checks" src="https://img.shields.io/badge/host_checks-1469729_passing-C9973F">
   <img alt="platform" src="https://img.shields.io/badge/platform-ESP32--S3-2A6C82">
   <img alt="idf" src="https://img.shields.io/badge/ESP--IDF-5.5%20%7C%206.0-444">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
@@ -89,7 +89,7 @@ So every verdict Pharos produces carries a **confidence ceiling** derived from h
 
 But the ceiling has to punish the **right** thing, and that distinction is the heart of the Watch engine. Hopping weakens an *extrapolated rate* — you heard 7% of a second and multiplied by fourteen. It does not weaken a **contradiction**. If a network advertises that its management frames are cryptographically protected (802.11w), then an *unprotected* deauthentication frame claiming to come from it is forged, and hearing it during a 200 ms visit makes it no less forged. Evidence like that is dwell-independent, and Pharos says so: such a verdict raises its own ceiling to 88 and may alarm while hopping. Nothing ever reaches 100.
 
-This honesty is not a disclaimer bolted on. It is arithmetic, and it is [tested](test/host): 199,858 host checks assert, among much else, that volume and targeting shape **together** can never reach the alarm band — a busy network is not an attack — and that every forgery test has a benign twin it must refuse to fire on.
+This honesty is not a disclaimer bolted on. It is arithmetic, and it is [tested](test/host): 1,469,729 host checks assert, among much else, that volume and targeting shape **together** can never reach the alarm band — a busy network is not an attack — and that every forgery test has a benign twin it must refuse to fire on.
 
 ## What it looks like
 
@@ -295,11 +295,11 @@ cleaning already-clean text changes nothing, and that a parser's answer about a
 
 ## The lenses
 
-A **lens** is one tool. The dial is built from whatever lenses are compiled in; adding one is adding a single `.c` file. Every lens declares its hardware powers at compile time, and the radio refuses any power a lens did not declare.
+A **lens** is one tool. The device is built from whatever lenses are compiled in; adding one is adding a folder with one `.c` file. Every lens declares its hardware powers at compile time, and the radio layer refuses to receive, tune or scan for a lens that did not declare it.
 
 | Lens | Team | What it does |
 |------|------|--------------|
-| **Spectrum** | 🔵 recon | 2.4 GHz airtime waterfall — the map you read the others against. States, permanently, that it is deaf above 2.4 GHz. |
+| **Spectrum** | 🔵 recon | 2.4 GHz channel load, one row a channel — the map you read the others against. States, permanently, that it is deaf above 2.4 GHz. |
 | **Watch** | 🔵 detect | Grades deauthentication / disassociation floods across four evidence families — rate, targeting shape, forgery, and whether the clients actually came back — with a confidence ceiling. The headliner. |
 | **Census** | 🔵 audit | Grades every nearby network A+…F on what it would take to break in — auth, 802.11w, cipher, WPS. |
 | **Twin** | 🔵 detect | Finds the rogue AP wearing a name that belongs to someone else — and scores BSSID multiplicity at *zero*, because roaming is not an attack. |
@@ -319,7 +319,7 @@ A **lens** is one tool. The dial is built from whatever lenses are compiled in; 
 | **Survey** | 🔵 audit | Running counts for the session: networks, open ones, ones without 802.11w, devices naming networks, tools seen. |
 | **Ring** | ⚙️ setup | Which detectors take a turn on the radio, and the lap time that results. |
 | **Footprint** | 🔴 train | The red team's mirror: grades how *detectable* an attack is, names the family that gives it away, and tells you whether a hopping defender would even notice. Receive-only OPSEC. |
-| **System** | ⚙️ audit | Battery, region, and live proof the transmit fence is clean. |
+| **System** | ⚙️ audit | Battery, region, settings, and the transmit fence's own status. |
 
 Red, blue, and purple all run on the **same engines**. A drill (`drill N` on the console, or Footprint's button) doesn't simulate a detector — it drives the actual one, so what you learn on it is exactly what you see in the field. **Everything the device can warn about, the exact words it uses and what it cannot see is in [docs/DETECTIONS.md](docs/DETECTIONS.md).** See [docs/REDBLUE.md](docs/REDBLUE.md) for how Pharos serves each side.
 
@@ -343,7 +343,7 @@ Receive-only is the product, so it is enforced four ways, and CI checks all four
 3. **Build-time role fence.** NimBLE is compiled **observer-only**; the advertising and connection code is not in the image. The BLE scan is additionally **passive** — an *active* scan answers every advertisement with a `SCAN_REQ`, which is a transmission, so `passive = 1` is audited in CI like every other mechanism.
 4. **Source audit.** [`tools/check_tx_fence.sh`](tools/check_tx_fence.sh) greps the tree for transmit primitives and verifies all four mechanisms, on every commit.
 
-The **System** lens reads the fence's own status and shows it on screen. A device that asks to be trusted in a building it does not own can *prove* it is only listening.
+The **System** lens shows the fence's status on screen: how the image was built, and a live count of trapped transmit attempts, which must be zero. The proof is the audit below, which CI runs against the linked image. A device that asks to be trusted in a building it does not own should be able to show its working, and this one can.
 
 ```bash
 ./tools/check_tx_fence.sh        # → FENCE INTACT - receive-only posture verified.
@@ -351,8 +351,14 @@ The **System** lens reads the fence's own status and shows it on screen. A devic
 
 ## Evidence you can defend
 
-A report anyone can edit afterwards is a note, not evidence. Every record Pharos
-commits is hash-linked to the one before it:
+> [!NOTE]
+> **Built and tested, not yet connected.** The record chain and the report
+> writer below are engines with their own tests. Nothing on the device calls
+> them yet: Pharos keeps no record of what it hears and cannot write a report
+> today. [docs/ROADMAP.md](docs/ROADMAP.md) says where this is going.
+
+A report anyone can edit afterwards is a note, not evidence. Every record the
+chain commits is hash-linked to the one before it:
 
 ```
 H(n) = SHA-256( H(n-1) || seq || t_us || kind || payload )
@@ -374,7 +380,7 @@ the honest version of the guarantee, and it is the one Pharos makes.
 **The engines and UI geometry build and test with no board at all** — do this first, it is fast and catches the most:
 
 ```bash
-make -C test/host                # 199858 checks, 0 failures
+make -C test/host                # 1469729 checks, 0 failures
 ```
 
 > [!TIP]
@@ -394,11 +400,11 @@ idf.py set-target esp32s3
 idf.py build flash monitor
 ```
 
-The board driver, LVGL, and the panel init come from Waveshare's managed BSP component (pinned in [`main/idf_component.yml`](main/idf_component.yml)); Pharos does not re-drive the AMOLED.
+The pin map, the panel and touch drivers and LVGL come from Waveshare's managed BSP component (pinned in [`main/idf_component.yml`](main/idf_component.yml)). Pharos starts the panel itself from those pieces, so that it never shows an undrawn screen, and has its own small drivers for the battery chip and the motion sensor.
 
 ## Architecture at a glance
 
-Two cores, split by role. The radio side has a hard real-time budget and does the minimum; everything that *reasons* runs on the other core, in pure C, against copied data — which is why all of it is testable on a laptop.
+Two cores, split by role. The receive callback has a hard real-time budget and does the minimum; every frame it summarises is handed to the detectors on the other core, and the engines that *reason* are pure C working on copied data — which is why all of it is testable on a laptop.
 
 ```mermaid
 flowchart LR
@@ -416,12 +422,12 @@ flowchart LR
   subgraph C1["core 1 · analytics — pure C, host-tested"]
     direction TB
     ENG["detection engines<br/>watch · census · twin · karma · mirage<br/>probe · locate · sentinel · harvest<br/>aegis · opsec · flood · range · power"]
-    EVID["evidence<br/>report · redact-at-write<br/>sha256 + tamper-evident chain"]
+    EVID["evidence (built, not yet connected)<br/>report · redact-at-write<br/>sha256 + tamper-evident chain"]
     ENG --> EVID
   end
 
-  UI["round-screen HUD<br/>Lamp Room dial · evidence gauge<br/>built from the lens registry"]
-  AUDIT(["CI audits<br/>fence · lenses · bounds · 4,396 checks"])
+  UI["round-screen HUD<br/>keeper · home ring · What I found<br/>built from the lens registry"]
+  AUDIT(["CI audits<br/>fence · lenses · display · sources · host tests · fuzzing"])
 
   CAP -->|"frame summaries"| RING --> ENG
   ENG -->|"verdict snapshot"| UI
@@ -445,9 +451,10 @@ Full detail in [docs/DESIGN.md](docs/DESIGN.md).
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture, the honesty model, and how to add a lens. |
 | [docs/REDBLUE.md](docs/REDBLUE.md) | How Pharos serves red, blue and purple teams — lawfully. |
 | [docs/POLICY.md](docs/POLICY.md) | The safety guardrails, and *why* each one exists. |
-| [docs/HARDWARE.md](docs/HARDWARE.md) | The board, the pin map, and every `VERIFY` still open. |
+| [docs/DETECTIONS.md](docs/DETECTIONS.md) | Everything the device can warn about, in its own words, and what it cannot see. |
+| [docs/HARDWARE.md](docs/HARDWARE.md) | The board, the pin map, and what is settled versus still open. |
 | [docs/SAFETY.md](docs/SAFETY.md) | Legal & ethical use. Read before switching on. |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones M1–M6 and what is proven vs. scaffolded. |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | What is on the device, what is built but not connected, and what comes next. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | The four rules that are the product, not style. |
 | [⚡ Web flasher](https://at0m-b0mb.github.io/Pharos-ESP32S3/) | Flash from Chrome/Edge over USB — no toolchain. |
 
@@ -457,7 +464,7 @@ Full detail in [docs/DESIGN.md](docs/DESIGN.md).
 
 | Layer | State | Detail |
 |---|---|---|
-| **Detection & evidence engines** | ✅ complete, **199,858 host checks, 0 failures** | 30 engines, every one pure C11 with no ESP-IDF, no float and no allocation, so the whole analysis surface runs and is tested on a laptop |
+| **Detection & evidence engines** | ✅ complete, **1,469,729 host checks, 0 failures** | 30 engines, every one pure C11 with no ESP-IDF, no float and no allocation, so the whole analysis surface runs and is tested on a laptop |
 | **Hostile-input fuzzing** | ✅ **515,084,483 parser post-conditions**, **50,704,513 verdict invariants** | two seeded harnesses under ASan + UBSan, in CI on every push; the second drives the scoring engines with time deliberately out of order |
 | **Round-screen geometry & HUD** | ✅ complete & tested | layout maths host-tested; all 21 lenses photographed off the real panel each release, checked for anything outside the glass |
 | **Transmit fence** | ✅ enforced & audited | 4 mechanisms, verified against the linked ELF on every build — receive-only is enforced at link time, not promised in a comment |

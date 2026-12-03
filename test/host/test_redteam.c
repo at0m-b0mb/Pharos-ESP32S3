@@ -803,7 +803,7 @@ void test_flood(void)
         const char *nm = pf_band_name((pf_band_t)band);
         const char *ad = pf_band_advice((pf_band_t)band);
         CHECK(nm && *nm && ad && *ad, "band %d described", band);
-        CHECK(strstr(nm, "SAFE") == NULL, "no band claims safety");
+        CHECK_BAND_WORD(nm);
     }
 }
 
@@ -836,6 +836,9 @@ static void watch_pair(pw_verdict_t *camped, pw_verdict_t *hopping, uint16_t int
 
 void test_opsec(void)
 {
+    for (int g = PO_GRADE_GHOST; g <= PO_GRADE_BLARING; g++) {
+        CHECK_BAND_WORD(po_grade_name((po_grade_t)g));
+    }
     banner("opsec: how detectable is this attack?");
     pw_verdict_t camped, hopping;
     po_report_t r;

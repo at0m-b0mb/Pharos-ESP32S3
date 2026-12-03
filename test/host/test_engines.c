@@ -188,7 +188,7 @@ void test_census(void)
     for (int g = PC_GRADE_UNGRADED; g <= PC_GRADE_A_PLUS; g++) {
         const char *nm = pc_grade_name((pc_grade_t)g);
         CHECK(nm && *nm, "grade %d named", g);
-        CHECK(strstr(nm, "SAFE") == NULL, "no grade claims safety");
+        CHECK_BAND_WORD(nm);
     }
     pc_grade(&best, &v);
     CHECK(strstr(pc_grade_advice(&v), "not the same as no exposure") != NULL,
@@ -721,7 +721,7 @@ void test_twin(void)
         const char *nm = pt_band_name((pt_band_t)b);
         const char *ad = pt_band_advice((pt_band_t)b);
         CHECK(nm && *nm && ad && *ad, "band %d described", b);
-        CHECK(strstr(nm, "SAFE") == NULL, "no band claims safety");
+        CHECK_BAND_WORD(nm);
         CHECK(strstr(ad, " is safe") == NULL, "advice never says safe");
     }
     /* STRUCTURAL DIVERGENCE: the beacon is BUILT differently.
