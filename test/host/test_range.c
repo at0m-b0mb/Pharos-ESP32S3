@@ -9,6 +9,7 @@
  */
 #include "pharos_census.h"
 #include "pharos_flood.h"
+#include "pharos_harvest.h"
 #include "pharos_karma.h"
 #include "pharos_probe.h"
 #include "pharos_rival.h"
@@ -495,6 +496,257 @@ void test_range_pair_spam(void)
     CHECK(sustained, "and what is overheard afterwards keeps it up between turns");
     }
     CHECK(quick >= 7u, "most drills have their lead inside twelve seconds (%u of 12)", quick);
+}
+
+/* THE TWO HANDSHAKE DRILLS, PLAYED THE WAY THE DEVICE PLAYS THEM.
+ *
+ * A drill on the device feeds its frames to every watch whatever the radio
+ * is doing, and Harvest asks the radio where it really is. So the player
+ * here keeps a receiver too: hopping thirteen channels, 200 ms each, under
+ * somebody else's plan, until Harvest asks for a turn - which the ring
+ * grants a second later, and Harvest then camps on the channel it named.
+ * The ceiling is earned the way the lens earns it, from the share of the
+ * last twelve seconds spent on that channel.
+ *
+ * `full` is the other fixture: a receiver that sat on the channel from the
+ * start, which is the old lens with the radio to itself. */
+typedef struct {
+    bool calm_finding;      /* anything at SUSPECTED or above before the attack */
+    bool lead;              /* PH_NOTE_LEAD was raised                          */
+    bool alarm_overheard;   /* LIKELY while still hopping                       */
+    bool absence_overheard; /* a silence billed while hopping                   */
+    bool misnamed;          /* "a handshake was captured" with none forced      */
+    uint8_t best_overheard; /* highest band reached before the turn             */
+    uint8_t most_unused;    /* most joins ever billed as "never used it"        */
+    uint8_t most_orphans;   /* most PMKID requests ever billed as unanswered    */
+    uint64_t storm_us, ask_us, turn_us, alarm_us, end_us;
+    uint64_t asked_until_us; /* the last moment it was still asking             */
+    uint64_t quiet_us;       /* when it fell back under SUSPECTED for good      */
+    ph_verdict_t at_alarm, last;
+} hs_run_t;
+
+static void hs_play(pr_scenario_t sc, uint32_t seed, bool full, hs_run_t *o)
+{
+    static ph_state_t s;
+    pr_range_t r;
+    pr_config_t c = cfg(sc, 1000, 0);
+    c.seed = seed;
+    pr_range_init(&r, &c);
+    ph_reset(&s);
+    memset(o, 0, sizeof(*o));
+
+    pharos_event_t ev;
+    bool have = pr_range_next(&r, &ev);
+    uint64_t t = have ? ev.t_us : 0;
+    const uint64_t t0 = t;
+    uint64_t camped_since = full ? t0 : 0, turn_at = 0;
+    unsigned n = 0;
+    ph_verdict_t v;
+    memset(&v, 0, sizeof(v));
+
+    /* 50 ms steps: the lens is judged four times a second and settles on
+     * each; frames arrive in between. Run on past the last frame, so that
+     * what the drill leaves behind is timed too. */
+    for (; have || t < o->end_us + PH_EVIDENCE_US + 30000000ull; t += 50000ull) {
+        if (turn_at && t >= turn_at) {
+            turn_at = 0;
+            camped_since = t;
+            o->turn_us = t;
+            ph_turn_granted(&s, t);
+        }
+        while (have && ev.t_us <= t) {
+            const bool attack = n >= PR_HS_CALM_EVENTS;
+            if (attack && !o->storm_us) {
+                o->storm_us = ev.t_us;
+            }
+            ph_observe(&s, &ev.u.dot11, ev.t_us);
+            n++;
+            have = pr_range_next(&r, &ev);
+            if (!have) {
+                o->end_us = t;
+            }
+        }
+        if (full) {
+            ph_hearing(&s, PH_HEAR_EVERYTHING, 0);
+        } else if (camped_since) {
+            ph_hearing(&s, 6, camped_since);
+        } else {
+            /* Thirteen channels, 200 ms each: channel 6 comes round for a
+             * fifth of a second in every 2.6. */
+            const uint64_t slot = (t - t0) / 200000ull;
+            ph_hearing(&s, (uint8_t)(1u + slot % 13u), t0 + slot * 200000ull);
+        }
+        ph_settle(&s, t);
+        if (((t - t0) / 50000ull) % 5u) {
+            continue;
+        }
+        uint32_t dwell = 77; /* one channel in thirteen */
+        if (camped_since) {
+            const uint64_t on = t - camped_since;
+            dwell = on >= 12000000ull ? 1000u : (uint32_t)(77u + (on * 923ull) / 12000000ull);
+        }
+        ph_context_t ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.dwell_permil = (uint16_t)dwell;
+        ctx.yield_permil = 1000;
+        ctx.now_us = t;
+        ph_evaluate(&s, &ctx, &v);
+
+        const bool on_turn = camped_since != 0;
+        if (!o->storm_us && v.band >= PH_BAND_SUSPECTED) {
+            o->calm_finding = true;
+        }
+        o->lead = o->lead || (v.notes & PH_NOTE_LEAD);
+        o->misnamed = o->misnamed || (v.forced_cycles == 0 && v.headline &&
+                                      strstr(v.headline, "handshake was captured"));
+        if (v.touch_and_go > o->most_unused) {
+            o->most_unused = (uint8_t)v.touch_and_go;
+        }
+        if (v.pmkid_orphans > o->most_orphans) {
+            o->most_orphans = (uint8_t)v.pmkid_orphans;
+        }
+        if (!on_turn) {
+            o->alarm_overheard = o->alarm_overheard || v.band == PH_BAND_HARVEST_LIKELY;
+            o->absence_overheard = o->absence_overheard || v.touch_and_go || v.pmkid_orphans;
+            if ((uint8_t)v.band > o->best_overheard) {
+                o->best_overheard = (uint8_t)v.band;
+            }
+            if (v.ask_turn && !turn_at) {
+                o->ask_us = t;
+                turn_at = t + 1000000ull; /* the ring hands over within a second */
+            }
+        }
+        if (v.band == PH_BAND_HARVEST_LIKELY && !o->alarm_us) {
+            o->alarm_us = t;
+            o->at_alarm = v;
+        }
+        if (v.ask_turn) {
+            o->asked_until_us = t;
+        }
+        if (v.band >= PH_BAND_SUSPECTED) {
+            o->quiet_us = 0;
+        } else if (o->alarm_us && !o->quiet_us) {
+            o->quiet_us = t;
+        }
+    }
+    o->last = v;
+}
+
+/* How long the device keeps a Harvest drill's findings marked as the
+ * drill's after its last frame: drill_tail_us() in ui/ui_drill.inc. The
+ * engine must have let go of everything by then, or a drill's finding
+ * outlives its mark and is shown as the room's. */
+#define HS_DRILL_TAIL_US 130000000ull
+
+void test_range_hs_grab(void)
+{
+    banner("range: the handshake grab counts overheard and is called on the watch's turn");
+    hs_run_t o;
+
+    hs_play(PR_SCENARIO_HS_GRAB, 0xBEEF, true, &o);
+    CHECK(!o.calm_finding, "three clients using a network are not an attack");
+    CHECK(o.alarm_us, "with the channel to itself it is called");
+    CHECK((o.at_alarm.families & PH_FAM_FORCED) && (o.at_alarm.families & PH_FAM_BREADTH),
+          "as forced cycles across several victims (families %02x)", o.at_alarm.families);
+    CHECK_EQ(o.at_alarm.victims, PR_HS_GRAB_VICTIMS);
+    CHECK(o.most_unused == 0 && o.most_orphans == 0,
+          "and nothing else, start to finish: the victims are real clients, back on "
+          "the network (%u, %u)", (unsigned)o.most_unused, (unsigned)o.most_orphans);
+    CHECK(o.alarm_us - o.storm_us <= 8000000ull, "inside eight seconds (%u ms)",
+          (unsigned)((o.alarm_us - o.storm_us) / 1000ull));
+
+    /* The victims know the passphrase, so every handshake they run is a
+     * whole one. A drill that stopped at message 2 would be rehearsing a
+     * join that fails, which is a different thing and reads differently. */
+    {
+        pr_range_t r;
+        pr_config_t c = cfg(PR_SCENARIO_HS_GRAB, 1000, 0);
+        c.seed = 0xBEEF;
+        pr_range_init(&r, &c);
+        pharos_event_t ev;
+        unsigned msg[5] = { 0 }, knocked = 0;
+        while (pr_range_next(&r, &ev)) {
+            if (ev.u.dot11.type == PHAROS_FT_DATA && ev.u.dot11.eapol <= 4u) {
+                msg[ev.u.dot11.eapol]++;
+            }
+            if (ev.u.dot11.type == PHAROS_FT_MGMT && ev.u.dot11.subtype == PHAROS_ST_DEAUTH) {
+                knocked++;
+            }
+        }
+        CHECK_EQ(knocked, PR_HS_GRAB_CYCLES);
+        CHECK(msg[1] == PR_HS_GRAB_CYCLES && msg[2] == PR_HS_GRAB_CYCLES &&
+              msg[3] == PR_HS_GRAB_CYCLES && msg[4] == PR_HS_GRAB_CYCLES,
+              "every cycle is a whole handshake (%u %u %u %u)", msg[1], msg[2], msg[3], msg[4]);
+    }
+
+    unsigned worst_ask = 0, worst_call = 0;
+    for (uint32_t seed = 1; seed <= 12u; seed++) {
+        hs_play(PR_SCENARIO_HS_GRAB, seed * 2654435761u, false, &o);
+        CHECK(!o.calm_finding, "quiet before the attack");
+        CHECK(o.best_overheard == PH_BAND_SUSPECTED,
+              "overheard, the cycles count - as far as hopping allows (%s)",
+              ph_band_name((ph_band_t)o.best_overheard));
+        CHECK(!o.alarm_overheard, "which is not as far as the alarm");
+        CHECK(!o.absence_overheard, "and no silence was billed by a receiver that hopped");
+        CHECK(o.ask_us && o.turn_us, "it asks for the radio and is given it");
+        CHECK(o.alarm_us > o.turn_us, "the alarm comes on its own turn");
+        const unsigned ask_ms = (unsigned)((o.ask_us - o.storm_us) / 1000ull);
+        const unsigned call_ms = (unsigned)((o.alarm_us - o.turn_us) / 1000ull);
+        worst_ask = ask_ms > worst_ask ? ask_ms : worst_ask;
+        worst_call = call_ms > worst_call ? call_ms : worst_call;
+        CHECK(o.asked_until_us <= o.end_us + PH_LIVE_US + 1000000ull,
+              "it stops asking once the attack has stopped");
+        CHECK(o.quiet_us && o.quiet_us - o.end_us <= HS_DRILL_TAIL_US,
+              "and the finding is gone inside the drill's tail (%u s)",
+              (unsigned)((o.quiet_us - o.end_us) / 1000000ull));
+        CHECK(o.last.band == PH_BAND_QUIET && o.last.forced_cycles == 0,
+              "leaving nothing behind (%s)", ph_band_name(o.last.band));
+    }
+    CHECK(worst_ask <= 8000u, "every drill asks inside eight seconds (%u ms)", worst_ask);
+    CHECK(worst_call <= 6000u, "and is called inside six of its turn (%u ms)", worst_call);
+}
+
+void test_range_pmkid(void)
+{
+    banner("range: the PMKID harvest is a lead overheard and a verdict only once listened to");
+    hs_run_t o;
+
+    hs_play(PR_SCENARIO_PMKID, 0xBEEF, true, &o);
+    CHECK(!o.calm_finding, "four networks beaconing are not an attack");
+    CHECK(o.alarm_us, "with the channel to itself it is called");
+    CHECK((o.at_alarm.families & PH_FAM_PMKID) && (o.at_alarm.families & PH_FAM_REACH),
+          "as unanswered PMKIDs from one radio shopping (families %02x)",
+          o.at_alarm.families);
+    CHECK_EQ(o.at_alarm.forced_cycles, 0);
+    CHECK(o.last.band == PH_BAND_QUIET, "and it ends (%s)", ph_band_name(o.last.band));
+
+    unsigned worst_lead = 0, worst_call = 0;
+    for (uint32_t seed = 1; seed <= 12u; seed++) {
+        hs_play(PR_SCENARIO_PMKID, seed * 2654435761u, false, &o);
+        CHECK(!o.calm_finding, "quiet before the attack");
+        CHECK(!o.absence_overheard, "hopping, no missing answer is billed");
+        CHECK(o.best_overheard < PH_BAND_SUSPECTED, "so overheard it is not a finding (%s)",
+              ph_band_name((ph_band_t)o.best_overheard));
+        CHECK(o.lead && o.ask_us, "it is a lead, and the lead asks for the radio");
+        CHECK(!o.misnamed, "and at no point is it described as a captured handshake");
+        CHECK(o.alarm_us > o.turn_us && o.turn_us, "the verdict comes on the turn it asked for");
+        CHECK((o.at_alarm.families & (PH_FAM_PMKID | PH_FAM_TOUCH_GO)) &&
+                  o.at_alarm.pmkid_orphans + o.at_alarm.touch_and_go >= 2u,
+              "from what it stayed to not hear (%u unanswered, %u joins unused)",
+              (unsigned)o.at_alarm.pmkid_orphans, (unsigned)o.at_alarm.touch_and_go);
+        const unsigned lead_ms = (unsigned)((o.ask_us - o.storm_us) / 1000ull);
+        const unsigned call_ms = (unsigned)((o.alarm_us - o.turn_us) / 1000ull);
+        worst_lead = lead_ms > worst_lead ? lead_ms : worst_lead;
+        worst_call = call_ms > worst_call ? call_ms : worst_call;
+        CHECK(o.quiet_us && o.quiet_us - o.end_us <= HS_DRILL_TAIL_US,
+              "and the finding is gone inside the drill's tail (%u s)",
+              (unsigned)((o.quiet_us - o.end_us) / 1000000ull));
+        CHECK(o.last.band == PH_BAND_QUIET, "leaving nothing behind (%s)",
+              ph_band_name(o.last.band));
+    }
+    CHECK(worst_lead <= 4000u, "every drill has its lead inside four seconds (%u ms)",
+          worst_lead);
+    CHECK(worst_call <= 8000u, "and its verdict inside eight of the turn (%u ms)", worst_call);
 }
 
 void test_range_vocabulary(void)

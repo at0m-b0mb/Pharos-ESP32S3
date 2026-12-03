@@ -580,6 +580,8 @@ int main(void)
     test_range_beacon_flood();
     test_range_karma();
     test_range_pair_spam();
+    test_range_hs_grab();
+    test_range_pmkid();
     test_range_vocabulary();
     test_sha256();
     test_chain();

@@ -52,6 +52,15 @@ typedef enum {
      * one that proves an attack OVERHEARD at a tenth of full hearing still
      * ends in an alarm - see PR_PAIR_SPAM_* below. */
     PR_SCENARIO_PAIR_SPAM,
+    /* Harvest's two fixtures, one for each thing it has to get right as a
+     * listener. The grab is made of frames that ARE heard (a disconnect,
+     * the rejoin, the handshake), so it counts while another watch holds
+     * the radio. The PMKID harvest is made of what is NOT heard (a client
+     * that never answers, never sends data), which only a receiver that
+     * stayed on the channel can say - so overheard it is a lead, and the
+     * verdict waits for the turn it asks for. */
+    PR_SCENARIO_HS_GRAB,      /* clients knocked off, handshakes collected */
+    PR_SCENARIO_PMKID,        /* one radio asking four networks for a key  */
     PR_SCENARIO_COUNT,
 } pr_scenario_t;
 /* How many scenarios the trainer's lessons cover (Footprint cycles these;
@@ -65,6 +74,16 @@ typedef enum {
 #define PR_PAIR_SPAM_CALM_EVENTS  60u
 #define PR_PAIR_SPAM_STORM_EVENTS 1250u
 #define PR_PAIR_SPAM_MODELS       14u
+
+/* The two handshake drills, in numbers a test can hold them to. Both start
+ * with three seconds of the place as it is, then run for about forty-five:
+ * the grab forces a client every 1.2 s, three clients in turn; the PMKID
+ * harvest approaches a network every 1.5 s, four networks in turn. */
+#define PR_HS_CALM_EVENTS    30u
+#define PR_HS_GRAB_CYCLES    36u
+#define PR_HS_GRAB_VICTIMS   3u
+#define PR_PMKID_APPROACHES  32u
+#define PR_PMKID_NETWORKS    4u
 
 typedef struct {
     pr_scenario_t scenario;
