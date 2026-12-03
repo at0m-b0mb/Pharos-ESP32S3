@@ -105,6 +105,11 @@ void pharos_ui_aegis_ack(void);
  * it back, and how the `guide` console command works. */
 void pharos_ui_guide_start(void);
 
+/* Show the boot splash again and hold it for hold_ms (0 = as long as at
+ * boot, at most thirty seconds), then go back to whatever was showing. The
+ * `screen splash` console command; nothing but the picture is affected. */
+void pharos_ui_splash_replay(uint32_t hold_ms);
+
 /* How much of the battery reaches the glass, and the control that cycles it.
  * Remembered across boots: a preference somebody sets once should not have to
  * be set again after every reboot. */

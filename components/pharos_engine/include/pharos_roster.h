@@ -212,6 +212,11 @@ void rd_observe_wifi(rd_roster_t *r, const uint8_t mac[6], bool is_ap,
 void rd_observe_wps(rd_roster_t *r, const uint8_t bssid[6], const char *vendor,
                     const char *model, bool pin_exposed, uint64_t t_us);
 
+/* What a BLE GAP appearance value says the device is, or RD_UNKNOWN for a
+ * category this does not name. Pure, and public so the table can be held to
+ * the Bluetooth SIG's list by a test. */
+rd_class_t rd_class_from_appearance(uint16_t appearance);
+
 /* PULL THE FIELDS A ROSTER ENTRY NEEDS OUT OF ONE ADVERTISEMENT.
  *
  * The lens was handed the whole 31-byte advertisement and passed NULL and 0

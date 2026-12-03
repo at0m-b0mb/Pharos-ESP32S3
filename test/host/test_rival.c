@@ -472,9 +472,10 @@ static const uint8_t *apple_pair(uint8_t model, uint8_t *len)
     g_pair[4] = 0xFF;              /* manufacturer specific */
     g_pair[5] = 0x4C; g_pair[6] = 0x00;  /* Apple, little-endian */
     g_pair[7] = 0x0F;              /* Nearby Action */
-    g_pair[8] = 0x05;
-    g_pair[9] = model;             /* the action/model code */
-    g_pair[10] = 0x00; g_pair[11] = 0x00;
+    g_pair[8] = 0x05;              /* its length */
+    g_pair[9] = 0xC0;              /* action flags - the same in every one */
+    g_pair[10] = model;            /* the action type: the code that varies */
+    g_pair[11] = 0x00;
     *len = 12;
     return g_pair;
 }
@@ -1193,7 +1194,9 @@ static void test_rival_serial_bridge_by_profile(void)
           "the profile gives it away despite the name (got %s)",
           prv_kind_name(v.worst_kind));
 
-    /* FFF0, the other common clone family. */
+    /* FFF0 IS NOT ONE. It was matched as "the other clone family"; the
+     * Bluetooth SIG has allocated it to a door-credential standard, and it
+     * is what a great many lamps and toys advertise. */
     static const uint8_t fff0[] = {
         0x02, 0x01, 0x06,
         0x03, 0x03, 0xF0, 0xFF,
@@ -1205,7 +1208,11 @@ static void test_rival_serial_bridge_by_profile(void)
                             T0 + (uint64_t)i * 100000ull);
     }
     prv_evaluate(&s2, T0 + 2000000ull, &v);
-    CHECK(v.worst_kind == PRV_KIND_SERIAL_BRIDGE, "so does FFF0");
+    CHECK_EQ(v.n_devices, 0);
+    CHECK(v.worst_kind != PRV_KIND_SERIAL_BRIDGE,
+          "a badge reader is not a serial bridge (got %s)",
+          prv_kind_name(v.worst_kind));
+    prv_evaluate(&s, T0 + 2000000ull, &v);
 
     /* AND IT IS STILL ONLY A SERIAL BRIDGE. The identical module is inside
      * scoreboards, door locks and a thousand hobby projects - calling it a
@@ -1233,52 +1240,199 @@ static void test_rival_serial_bridge_by_profile(void)
 /* THE CABLE WITH A RADIO IN IT. */
 static void test_rival_implant(void)
 {
-    banner("rival: an O.MG cable's access point is recognised");
+    banner("rival: an O.MG cable is named by its network, not by an address");
 
-    /* DE:4F:22 - the locally-administered form of Espressif's DC:4F:22, and
-     * the documented O.MG indicator. */
-    const uint8_t omg[6]  = { 0xDE, 0x4F, 0x22, 0xAA, 0xBB, 0xCC };
-    /* DC:4F:22 - the ordinary Espressif assignment for the same part. */
-    const uint8_t esp[6]  = { 0xDC, 0x4F, 0x22, 0xAA, 0xBB, 0xCC };
+    /* DE:4F:22 was "the documented O.MG indicator". It is the address ANY
+     * ESP8266 numbered DC:4F:22 gives its access point. */
+    const uint8_t softap[6] = { 0xDE, 0x4F, 0x22, 0xAA, 0xBB, 0xCC };
+    const uint8_t esp[6]    = { 0xDC, 0x4F, 0x22, 0xAA, 0xBB, 0xCC };
+    const uint8_t phone[6]  = { 0xDE, 0x4F, 0x23, 0xAA, 0xBB, 0xCC };
+    const uint8_t group[6]  = { 0xDF, 0x4F, 0x22, 0xAA, 0xBB, 0xCC };
 
-    CHECK(prv_is_implant_oui(omg), "DE:4F:22 is recognised");
-    CHECK(!prv_is_implant_oui(esp), "DC:4F:22 is not - that is any ESP8266");
-    CHECK(!prv_is_implant_oui(NULL), "NULL is survivable");
-
-    /* AND THE REASON IT NEEDS ITS OWN TEST: the dev-board table refuses
-     * locally-administered addresses, so this one would otherwise be missed
-     * entirely - the general rule is right, and this is its exception. */
-    CHECK(!prv_is_devboard_oui(omg),
+    CHECK(!prv_is_devboard_oui(softap),
           "the dev-board test still refuses a made-up address");
     CHECK(prv_is_devboard_oui(esp), "and still accepts the real assignment");
+    CHECK(prv_is_devboard_softap(softap),
+          "the access-point form of an Espressif prefix is recognised");
+    CHECK(!prv_is_devboard_softap(esp),
+          "the universal form is the other test's business");
+    CHECK(!prv_is_devboard_softap(phone),
+          "a random address one prefix along is not");
+    CHECK(!prv_is_devboard_softap(group), "nor a group address");
+    CHECK(!prv_is_devboard_softap(NULL), "NULL is survivable");
+
+    CHECK(prv_is_omg_ssid("O.MG", 4), "the maker's own network name");
+    CHECK(!prv_is_omg_ssid("O.MG-guest", 10), "the whole name, not a prefix");
+    CHECK(!prv_is_omg_ssid("o.mg", 4), "as written");
+    CHECK(!prv_is_omg_ssid("O.M", 3), "not a shorter one");
+    CHECK(!prv_is_omg_ssid(NULL, 4), "NULL is survivable");
 
     prv_state_t s; prv_verdict_t v;
+
+    /* THE ACCUSATION THAT WAS. A smart switch waiting to be set up, on that
+     * address, with a password: a dev board. Never an implant. */
     prv_reset(&s);
     for (int i = 0; i < 20; i++) {
-        prv_observe_beacon_ex(&s, omg, "iPhone", 6, false, false, -40,
+        prv_observe_beacon_ex(&s, softap, "iPhone", 6, false, false, -40,
+                              T0 + (uint64_t)i * 100000ull);
+    }
+    prv_evaluate(&s, T0 + 2000000ull, &v);
+    CHECK_EQ(v.n_devices, 1);
+    CHECK(v.worst_kind == PRV_KIND_DEV_BOARD,
+          "an ESP8266 access point is a dev board (got %s)",
+          prv_kind_name(v.worst_kind));
+
+    /* Open, it is what an evil portal looks like - which the ESP8266 could
+     * never be called before, because its address was refused. */
+    prv_reset(&s);
+    for (int i = 0; i < 20; i++) {
+        prv_observe_beacon_ex(&s, softap, "Free WiFi", 9, false, true, -40,
+                              T0 + (uint64_t)i * 100000ull);
+    }
+    prv_evaluate(&s, T0 + 2000000ull, &v);
+    CHECK(v.worst_kind == PRV_KIND_ROGUE_AP,
+          "open on an ESP8266 is a rogue AP (got %s)",
+          prv_kind_name(v.worst_kind));
+
+    /* The cable, on any address at all. */
+    prv_reset(&s);
+    for (int i = 0; i < 20; i++) {
+        prv_observe_beacon_ex(&s, phone, "O.MG", 4, false, false, -40,
                               T0 + (uint64_t)i * 100000ull);
     }
     prv_evaluate(&s, T0 + 2000000ull, &v);
     CHECK_EQ(v.n_devices, 1);
     CHECK(v.worst_kind == PRV_KIND_IMPLANT,
-          "an implant, not a dev board (got %s)", prv_kind_name(v.worst_kind));
-
-    /* Encrypted or open, it is the same finding - unlike a dev board, where
-     * open is what distinguishes a portal from a smart plug. A cable has no
-     * innocent reason to be broadcasting at all. */
-    prv_state_t o;
-    prv_reset(&o);
-    for (int i = 0; i < 20; i++) {
-        prv_observe_beacon_ex(&o, omg, NULL, 0, false, true, -40,
-                              T0 + (uint64_t)i * 100000ull);
-    }
-    prv_evaluate(&o, T0 + 2000000ull, &v);
-    CHECK(v.worst_kind == PRV_KIND_IMPLANT, "open too");
-
-    /* Still capped at presence. The address is one anything could have set, so
+          "an implant by its network name (got %s)",
+          prv_kind_name(v.worst_kind));
+    /* Still capped at presence. A name is one anybody could have typed, so
      * this is a strong hint and not an identification. */
     CHECK(v.score <= PRV_CAP_PRESENCE_ONLY, "presence stays capped (%u)",
           (unsigned)v.score);
+
+    /* And on the board it is built on, the name still wins over the board. */
+    prv_reset(&s);
+    for (int i = 0; i < 20; i++) {
+        prv_observe_beacon_ex(&s, softap, "O.MG", 4, false, true, -40,
+                              T0 + (uint64_t)i * 100000ull);
+    }
+    prv_evaluate(&s, T0 + 2000000ull, &v);
+    CHECK(v.worst_kind == PRV_KIND_IMPLANT, "the more specific claim wins");
+
+    /* A phone's hotspot on a random address is nothing. */
+    prv_reset(&s);
+    for (int i = 0; i < 20; i++) {
+        prv_observe_beacon_ex(&s, phone, "iPhone", 6, false, false, -40,
+                              T0 + (uint64_t)i * 100000ull);
+    }
+    prv_evaluate(&s, T0 + 2000000ull, &v);
+    CHECK_EQ(v.n_devices, 0);
+}
+
+/* THE CODE IS READ WHERE IT IS. The diversity test counts distinct pairing
+ * codes; until 2026-12-03 the Apple branch read the byte after the length,
+ * which is a constant, so thirty different spammed actions counted as one. */
+static unsigned pair_models_of(const uint8_t *adv, uint8_t len, uint8_t vary_at,
+                               unsigned n)
+{
+    prv_state_t s; prv_verdict_t v;
+    prv_reset(&s);
+    uint8_t buf[31];
+    uint8_t a[6] = { 0x4A, 0x10, 0x20, 0x30, 0x40, 0x00 };
+    for (unsigned i = 0; i < n; i++) {
+        memcpy(buf, adv, len);
+        if (vary_at < len) buf[vary_at] = (uint8_t)(0x21u + i);
+        a[5] = (uint8_t)i;
+        prv_observe_ble_adv(&s, a, NULL, buf, len, -45,
+                            T0 + (uint64_t)i * 50000ull);
+    }
+    prv_evaluate(&s, T0 + (uint64_t)n * 50000ull, &v);
+    return v.pair_models;
+}
+
+static void test_rival_pairing_code_is_read_where_it_is(void)
+{
+    banner("rival: the pairing code is the byte that varies, in each family");
+
+    /* Nearby Action: type, length, flags, ACTION. */
+    static const uint8_t na[8] = { 0x07, 0xFF, 0x4C, 0x00, 0x0F, 0x05, 0xC0, 0x00 };
+    CHECK(pair_models_of(na, 8, 7, 12) >= 10u,
+          "twelve actions are twelve codes (%u)", pair_models_of(na, 8, 7, 12));
+    CHECK_EQ(pair_models_of(na, 8, 6, 12), 1u); /* twelve flag bytes: one action */
+
+    /* Proximity Pairing: type, length, prefix, MODEL (two bytes). */
+    static const uint8_t pp[10] = { 0x09, 0xFF, 0x4C, 0x00, 0x07, 0x19, 0x01,
+                                    0x0E, 0x20, 0x2B };
+    CHECK(pair_models_of(pp, 10, 7, 12) >= 10u, "the model's low byte counts");
+    CHECK(pair_models_of(pp, 10, 8, 12) >= 10u, "and its high byte");
+    CHECK_EQ(pair_models_of(pp, 10, 6, 12), 1u); /* the prefix is not the model */
+
+    /* Apple chains messages: a Nearby Info first, the action after it. */
+    static const uint8_t chain[13] = { 0x0C, 0xFF, 0x4C, 0x00,
+                                       0x10, 0x03, 0x01, 0x18, 0x04,
+                                       0x0F, 0x05, 0xC0, 0x00 };
+    CHECK(pair_models_of(chain, 13, 12, 12) >= 10u,
+          "found behind another message");
+
+    /* A Nearby Info on its own - every iPhone in the room - is no code. */
+    static const uint8_t info[9] = { 0x08, 0xFF, 0x4C, 0x00,
+                                     0x10, 0x05, 0x01, 0x18, 0x04 };
+    CHECK_EQ(pair_models_of(info, 9, 8, 12), 0u);
+
+    /* Cut short, in every place it can be: nothing is read past the end. */
+    for (uint8_t cut_at = 1; cut_at <= 13; cut_at++) {
+        (void)pair_models_of(chain, cut_at, 99, 2);
+        (void)pair_models_of(pp, (uint8_t)(cut_at > 10 ? 10 : cut_at), 99, 2);
+    }
+    static const uint8_t liar[8] = { 0x07, 0xFF, 0x4C, 0x00, 0x10, 0xFF, 0x0F, 0x05 };
+    CHECK_EQ(pair_models_of(liar, 8, 99, 4), 0u); /* a length that runs off the end */
+
+    /* Fast Pair: exactly the three-byte model, under 0xFE2C. */
+    static const uint8_t fp[7] = { 0x06, 0x16, 0x2C, 0xFE, 0x00, 0x11, 0x22 };
+    CHECK(pair_models_of(fp, 7, 4, 12) >= 10u, "first model byte");
+    CHECK(pair_models_of(fp, 7, 5, 12) >= 10u, "second");
+    CHECK(pair_models_of(fp, 7, 6, 12) >= 10u, "third");
+
+    /* Earbuds already paired send account data under the same UUID, four
+     * times a second, for as long as they are worn. Not a request to pair. */
+    static const uint8_t acct[13] = { 0x0C, 0x16, 0x2C, 0xFE, 0x00, 0x40,
+                                      0x11, 0x22, 0x33, 0x44, 0x11, 0x55, 0x66 };
+    CHECK_EQ(pair_models_of(acct, 13, 6, 12), 0u);
+}
+
+/* A FLIPPER WHOSE COLOUR WAS NEVER WRITTEN. The service UUID is 0x3080 OR the
+ * shell colour; only 0x3081-0x3083 were matched. */
+static void test_rival_flipper_of_no_colour(void)
+{
+    banner("rival: a Flipper with no shell colour on record is still a Flipper");
+    static const uint8_t adv[] = {
+        0x02, 0x01, 0x06,
+        0x03, 0x02, 0x80, 0x30,                          /* UUID 0x3080 */
+    };
+    const uint8_t a[6] = { 0x80, 0xE1, 0x26, 0x01, 0x02, 0x03 };
+    prv_state_t s; prv_verdict_t v;
+    prv_reset(&s);
+    for (int i = 0; i < 20; i++) {
+        prv_observe_ble_adv(&s, a, NULL, adv, (uint8_t)sizeof(adv), -50,
+                            T0 + (uint64_t)i * 100000ull);
+    }
+    prv_evaluate(&s, T0 + 2000000ull, &v);
+    CHECK_EQ(v.n_devices, 1);
+    CHECK(v.worst_kind == PRV_KIND_FLIPPER, "by its service (got %s)",
+          prv_kind_name(v.worst_kind));
+
+    /* 0x3084 and up are not colours anybody has shipped; not guessed at. */
+    static const uint8_t other[] = {
+        0x02, 0x01, 0x06,
+        0x03, 0x02, 0x84, 0x30,
+    };
+    prv_reset(&s);
+    for (int i = 0; i < 20; i++) {
+        prv_observe_ble_adv(&s, a, NULL, other, (uint8_t)sizeof(other), -50,
+                            T0 + (uint64_t)i * 100000ull);
+    }
+    prv_evaluate(&s, T0 + 2000000ull, &v);
+    CHECK_EQ(v.n_devices, 0);
 }
 
 static void test_rival_payload_independent_spam(void)
@@ -1381,8 +1535,8 @@ static void test_rival_ios_flood_varies_nothing(void)
     uint64_t t = 1000000ull;
     for (unsigned i = 0; i < 90u; i++) {
         /* company 0x004C, type 0x0F (Nearby Action), three action codes */
-        uint8_t adv[8] = { 0x07, 0xFF, 0x4C, 0x00, 0x0F,
-                           (uint8_t)(0x05 + (i % 3u)), 0x00, 0x00 };
+        uint8_t adv[8] = { 0x07, 0xFF, 0x4C, 0x00, 0x0F, 0x05, 0xC0,
+                           (uint8_t)(0x05 + (i % 3u)) };
         prv_observe_ble_adv(&s, one, "", adv, 8, -45, t);
         t += 45000ull; /* ~22 a second */
     }
@@ -1412,8 +1566,10 @@ static void test_rival_an_accessory_burst_is_not_a_flood(void)
     const uint8_t pods[6] = { 0x4c, 0x00, 0x11, 0x22, 0x33, 0x44 };
     uint64_t t = 1000000ull;
     for (unsigned i = 0; i < 12u; i++) {
-        uint8_t adv[8] = { 0x07, 0xFF, 0x4C, 0x00, 0x07, 0x0E, 0x20, 0x00 };
-        prv_observe_ble_adv(&s, pods, "", adv, 8, -55, t);
+        /* type 0x07, length 0x19, prefix 0x01, model 0x200E little-endian */
+        uint8_t adv[10] = { 0x09, 0xFF, 0x4C, 0x00, 0x07, 0x19, 0x01, 0x0E,
+                            0x20, 0x2B };
+        prv_observe_ble_adv(&s, pods, "", adv, 10, -55, t);
         t += 50000ull;
     }
     t += 4000000ull; /* then silence, as a real case does */
@@ -2554,6 +2710,8 @@ void test_rival(void)
     test_rival_a_crowd_is_not_an_attack();
     test_rival_devboard_access_points();
     test_rival_implant();
+    test_rival_pairing_code_is_read_where_it_is();
+    test_rival_flipper_of_no_colour();
     test_rival_serial_bridge_by_profile();
     test_rival_names();
     test_rival_pwnagotchi();

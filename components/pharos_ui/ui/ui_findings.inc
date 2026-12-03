@@ -100,16 +100,7 @@ static void open_entry(int e, view_t back)
 static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
                        const uint8_t addr[6], uint64_t now, const char *src)
 {
-    const bool fresh = psg_note(&s_sight, cat, conf, name, addr, now);
-    /* A thing newly named - a camera, a drone, somebody's hacking gear -
-     * gets a small ta-da. Attacks and trackers have alarms of their own,
-     * and a finding graded below the front page's own floor (a dev board,
-     * a serial bridge: filed LOW on purpose, see pharos_survey_tool) gets
-     * no fanfare for a thing the glass will not show. */
-    if (fresh && ph_alert_passes(conf, PH_FILTER_DEFAULT) &&
-        (cat == PCAT_CAMERA || cat == PCAT_DRONE || cat == PCAT_TOOL)) {
-        voice(PHAROS_VOICE_FOUND);
-    }
+    psg_note(&s_sight, cat, conf, name, addr, now);
     static uint16_t s_item_gen[PSG_MAX];
     for (unsigned i = 0; i < s_sight.n; i++) {
         const psg_item_t *it = &s_sight.it[i];
@@ -180,8 +171,7 @@ static void close_card(void)
 }
 
 /* THE ITEM THE NEXT ALERT WILL ANNOUNCE, or -1. The rules of the
- * interruption live here, in one place, so the keeper's voice can ask "is
- * the alarm about to speak for this?" before it says anything itself. */
+ * interruption live here, in one place. */
 static int alert_candidate(void)
 {
     int best = -1;
@@ -295,7 +285,6 @@ static void findings_acknowledge(const char *toast)
 {
     ptw_acknowledge(&s_tower);
     psg_acknowledge(&s_sight); /* the book too, or the headline stays */
-    s_voice_resync = true;     /* the clear is not a change to sing   */
     ESP_LOGI(TAG, "watchtower: findings acknowledged");
     if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
         pharos_hud_toast(toast);
@@ -321,9 +310,6 @@ static void alert_check(uint64_t now)
         s_view = VIEW_ALERT;
         chime(s_sight.it[best].cat == PCAT_ATTACK
                   ? PHAROS_ALERT_ALARM : PHAROS_ALERT_SUSPECT);
-        /* The chime is the keeper's word on this one: whatever the home
-         * face shows when the card leaves is already spoken for. */
-        s_voice_resync = true;
         screen_wake(false);
         ESP_LOGW(TAG, "alert: %s", s_sight.it[best].name);
         return;

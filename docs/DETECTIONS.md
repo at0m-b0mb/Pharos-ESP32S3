@@ -1,0 +1,442 @@
+# What Pharos can warn you about
+
+This is the full list of what the device can tell its owner, written from the firmware source as it stands. It says what each detector listens for, the exact words it puts on the glass, how much evidence it needs, and where it is known to be wrong or blind.
+
+Three things hold everywhere and are not repeated in every section:
+
+- Pharos only listens. It has one 2.4 GHz Wi-Fi receiver, a passive Bluetooth Low Energy observer and a microphone. It never transmits, joins a network or asks a device a question.
+- No detector reaches 100. Each one carries a confidence ceiling that depends on how much of the air it actually heard, and one kind of evidence alone is never enough for an alarm.
+- Nothing here ever means "safe". A quiet reading is the absence of a finding on the part of the air that was heard. The best band a detector has is a word like QUIET, CLEAR or CONSISTENT, never a clean bill of health.
+
+## 1. What a warning is
+
+A finding can reach you at three levels.
+
+| Level | What happens | What gets there |
+|---|---|---|
+| **Interrupt** | The finding's card comes to the front on its own (kicker prefixed `NEW`), the screen wakes and the speaker sounds | An attack the detector is sure of, or a tracker judged to be following you |
+| **Front page** | The keeper's word changes and the finding is listed under **What I found** with its own card. No sound | Possible attacks, cameras, hacking tools, leaky phones |
+| **Detector page only** | Visible when you open that detector | Low-grade sightings, survey results, anything below the alert filter |
+
+### The ring
+
+Each armed detector reports one of five states to the home ring: `not yet`, `quiet`, `noted`, `elevated`, `ALARM`. Most detectors state their own severity. Two (Watch and Ward) are read straight off their score: 70 or more is ALARM, 45 or more elevated, 20 or more noted.
+
+A reading goes stale: it is marked ageing after one missed lap and expired after three. A peak is latched until you acknowledge it, so a burst that happened while you were not looking is still on the glass when you come back.
+
+### The interrupt rule
+
+The rule lives in one place in the firmware and is short:
+
+1. Only two kinds of finding can interrupt: an **attack** and a **tracker**.
+2. An attack interrupts only at HIGH confidence, which means its detector latched at ALARM. A detector that peaked at elevated files a **POSSIBLE ATTACK**, which waits on the front page.
+3. Only nine detectors can file an attack at all (table below). The rest can never produce one, whatever they read.
+4. A tracker interrupts only as "*kind* following you", which Vigil files at HIGH. "*kind* nearby" is filed at LOW and is hidden by the default filter (MEDIUM).
+5. Each finding is announced once. It is announced again if its confidence rises, or if a closed episode starts again.
+6. Nothing interrupts during the first-run guide. An unanswered alert steps aside after 45 seconds and stays on the front page and in **What I found**.
+
+Attack interrupts play the alarm chime; tracker interrupts play the softer "suspect" chime. Quiet mode mutes chimes for one hour; findings are still recorded and shown.
+
+| Detector | Attack entry it files | Can reach ALARM (interrupt)? |
+|---|---|---|
+| Watch | `someone is deauthing`, or `Deauth: <network> ch<N>` when the victim is known | Yes |
+| Twin | `an evil twin`, or `Twin: <network>` | Yes |
+| Mirage | `fake networks flooding` | Yes |
+| Karma | `a radio answering all` | Yes |
+| Harvest | `handshakes being taken` | Yes |
+| Squall | `the band is jammed` | Yes (off by default) |
+| Whisper | `an inaudible tracker` | Yes (off by default) |
+| Sentinel | `this site has changed` | No: tops out at elevated, so a possible attack only |
+| Rival | `somebody else's radio` | No: tops out at elevated, so a possible attack only |
+
+Detectors that **never interrupt**: Census, Roster, Probe, Ward, Spectrum, Footprint, Sentinel and Rival, plus the pages that are not watches (Locate, Aegis, Survey, System, Ring). Ward is the one to note: it runs the deauthentication engine against a single network and can read ALARM on the ring, but it is not in the attack table, so it shows as a row in **What I found** and does not bring up a card.
+
+### The words on the front page
+
+| Word | Meaning |
+|---|---|
+| `LISTENING` | Not every armed check has had its first turn yet ("first look: N of M done") |
+| `ALL QUIET` | Nothing unacknowledged above the filter |
+| `WORTH A LOOK` | A camera, tool, leak or similar finding |
+| `TAKE CARE` | A possible attack, or a tracker |
+| `ACT ON THIS` | An attack at HIGH confidence |
+| `ATTACK OVER` | The attack has been quiet for 15 seconds; press the middle to clear |
+| `NOT WATCHING` | The ring is paused; tap to start |
+
+If the transmit fence cannot be verified the page says `FENCE UNVERIFIED` / `receive-only not proven`.
+
+Card kickers are `ATTACK`, `POSSIBLE ATTACK`, `TRACKER`, `CAMERA`, `DRONE`, `HACKING TOOL`, `LEAKY PHONE`. A live attack card reads `ATTACK - LIVE`, then `STOPPED` with how long it lasted. The possible-attack card says: "This may be an attack, but the evidence is not conclusive. Avoid typing passwords here."
+
+On a detector's own page a rising score also chimes: one soft note at 40, two rising notes at 60, the urgent tone at 75, and one falling note when it drops back under 20.
+
+### How detectors share one radio
+
+There is one Wi-Fi receiver. Armed detectors take five-second turns on it, some every lap and some every second, third or fourth lap. Between turns an armed detector still **overhears**: every frame the radio receives is handed to each armed detector that asked for that kind of frame. What is overheard on a channel the radio was only passing through is thin, so several detectors treat it as a lead and ask for the radio before judging. Those requests are limited to one every 15 seconds and three a minute. A detector at ALARM may keep the radio for up to four turns.
+
+Bluetooth is heard in the background for 10 ms in every 100 while a Wi-Fi detector holds the radio, and at full rate when a Bluetooth detector has its turn.
+
+## 2. The detectors
+
+Sixteen detectors sit on the ring. Nine are armed on first boot; the choice is yours on the **Ring** page (under **More**) and is remembered.
+
+| On the device | Lens | Listens on | Armed at first boot | Warns about | Loudest it gets |
+|---|---|---|---|---|---|
+| Kicked off Wi-Fi | Watch | Wi-Fi | Yes | Forged disconnects forcing devices off a network | Interrupt |
+| Copycat network | Twin | Wi-Fi | Yes | A second radio wearing a known network's name | Interrupt |
+| Fake network flood | Mirage | Wi-Fi | Yes | One radio inventing many network names | Interrupt |
+| Hacking tools nearby | Rival | Bluetooth + Wi-Fi | Yes | Attack hardware announcing itself; pairing-popup spam | Possible attack; tool card |
+| Devices around you | Roster | Wi-Fi + Bluetooth | Yes | What is here and what each device exposes | Noted |
+| Bait network | Karma | Wi-Fi | Yes | A radio answering to names it never announced | Interrupt |
+| Password grab | Harvest | Wi-Fi | Yes | Sign-in handshakes or PMKIDs being collected | Interrupt |
+| Weak networks | Census | Wi-Fi | Yes | How breakable each nearby network is, A+ to F | Noted; camera cards |
+| Trackers following you | Vigil | Bluetooth (+ Wi-Fi, motion) | Yes | A tracker tag that stays with you between places | Interrupt (tracker) |
+| Guard one network | Ward | Wi-Fi, one channel | No | Deauthentication or an impostor aimed at one chosen network | Row in What I found |
+| What phones give away | Probe | Wi-Fi | No | Devices naming the networks they remember | Noted; leak cards |
+| Jamming and noise | Squall | Wi-Fi | No | A band that is loud and will not decode | Interrupt |
+| Hidden sound beacons | Whisper | Microphone | No | Inaudible 18-21 kHz tracking tones | Interrupt |
+| What changed here | Sentinel | Wi-Fi | No | Differences from a baseline you adopted | Possible attack |
+| How busy the air is | Spectrum | Wi-Fi | No | Channel occupancy; orientation only | Noted |
+| Footprint | Footprint | Wi-Fi | No | How visible your own test tooling is to a defender | Noted |
+
+Pages that are not watches and are never on the ring:
+
+| Page | What it is |
+|---|---|
+| Find a transmitter (Locate) | Walk toward a chosen transmitter: `WARMER`, `COLDER`, `STEADY`, `HERE`, `GONE QUIET`. Reports closeness, never metres; walls and bodies move the signal by 20 dB |
+| Aegis | Latches the peak of each attack stage (recon, impersonate, disrupt, harvest, drift) with its age. Bands `CLEAR`, `NOTED`, `ELEVATED`, `INCIDENT`. One stage alone never scores higher here than it did on its own |
+| Survey | Running counts for the session: networks, open ones, ones without 802.11w, devices naming networks, tools seen |
+| System | Battery, region, and the transmit fence's own status |
+| Ring | Which detectors are armed, and the lap time that results |
+
+## 3. Detector by detector
+
+Scores are 0-100. Band names are quoted as they appear on the glass.
+
+### Watch - "Kicked off Wi-Fi"
+
+Listens to every management frame, whoever holds the radio. Judges disconnect frames on four families of evidence: **RATE**, **SHAPE** (who is targeted), **FORGE** (signs the frame did not come from the router) and **AFTER** (whether the clients came back).
+
+| Score | Band | Hint on the glass |
+|---|---|---|
+| 0-19 | `QUIET` | "Nothing in view yet." |
+| 20-39 | `BACKGROUND` | "Normal roaming and timeouts." |
+| 40-59 | `ELEVATED` | "More than housekeeping." |
+| 60-74 | `SUSPICIOUS` | "Shape is wrong. Camp to confirm." |
+| 75-100 | `FLOOD LIKELY` | "Forged disconnects. Keep the log." |
+
+- One family alone caps at 45, two at 66, and a flood with nothing corroborating it at 74.
+- The ceiling follows how much of the channel was heard: about 60 while hopping thirteen channels, 96 while camped. Proof that does not depend on dwell (an unprotected disconnect on a network that requires protected management frames, or a sequence counter that runs backwards) is allowed 88 even while hopping.
+- Four disconnect frames inside two seconds hand Watch the radio out of turn, and it camps on the channel under pressure.
+- Forgery reasons shown: "unprotected on MFP net", "counter went backwards", "counter never moves", "signal level is wrong", "unprotected, MFP offered", "source never beaconed".
+- Who and whom: "A sender posing as *net*" or "Not proven: the router or a forger"; "Everyone on *net*", "One device on *net*", "N devices on *net*".
+
+Limits. Volume alone never alarms. The ring treats a Watch score of 70 as ALARM, so an interrupt can arrive while Watch's own page still reads `SUSPICIOUS`. A hopping receiver cannot reach 70 on rate evidence at all; it needs the camp or the dwell-independent proof.
+
+### Twin - "Copycat network"
+
+Compares the radios announcing one network name. Families: **POSTURE** (one member asks for less security; an open member of a protected name is the strongest single signal), **NAME** (different maker, a made-up address, not in the baseline), **ACTS** (alone on its channel, 18 dB or more louder, different beacon interval, beacon built differently) and **CLOCK** (the crystal behind a name changed rate).
+
+Bands: `CONSISTENT` 0-19, `MIXED ESTATE` 20-44, `ANOMALOUS` 45-69, `TWIN LIKELY` 70-100. Interrupts at 70.
+
+- Several radios on one name score **zero** on their own. That is what a mesh or an office is.
+- No family caps the score at 19, fewer than two at 44, and without the posture gap it cannot pass 59.
+- Ceiling 55-90 by time spent on the suspect's channel, up to 95 with a site baseline. Only radios heard in the last 20 seconds are judged.
+- At 45-69 with a posture gap: "One radio with this name asks for less security than the others. Do not join it while I listen longer."
+- Named as "The copy at *address*[, N dB louder]", target "Anyone joining *name*".
+
+Limits. A twin that copies the security settings exactly and sits quietly on the same channel leaves only the clock evidence, and a careful attacker can synchronise to the real clock. A stable clock is never reported as innocence.
+
+### Mirage - "Fake network flood"
+
+Counts network names and asks whether they behave like real places. Families: **VOLUME**, **NEW** (names heard once or twice and gone), **SYNTH** (made-up addresses, eight or more names under one prefix), **BARE** (beacons with fewer than six elements, measured over at least eight).
+
+Bands: `QUIET` 0-19, `BUSY AIRSPACE` 20-44, `SUSPICIOUS` 45-69, `FLOOD LIKELY` 70-100.
+
+| Band | Headline |
+|---|---|
+| Flood likely | "Fabricated network names appearing faster than any real place" |
+| Suspicious | "Network names are churning - stay on this screen to confirm" |
+| Busy | "Many networks, but they persist - a busy place, not a flood" / "More names than usual, nothing yet that says attack" |
+| Quiet | "Network names appear at an ordinary pace" |
+
+Volume alone is a city street and never passes `BUSY AIRSPACE`. Fewer than two families caps at 44, as do the first 30 seconds of listening. Tracks up to 128 names.
+
+### Karma - "Bait network"
+
+Looks for a radio that answers probe requests for names it never beacons. Families: **BREADTH** (three or more unannounced names), **ABSENT** (it was listened to and never announced them), **ECHO** (answers within half a second of being asked), **STOLEN** (answers for a name another radio here announces).
+
+Bands: `NORMAL` 0-19, `MIXED` 20-44, `SUSPICIOUS` 45-69, `KARMA LIKELY` 70-100.
+
+- Headlines: "One radio answers to names it never announces"; "A radio is answering for networks it does not advertise"; "Several networks here, all properly announced"; "Nothing yet that looks like impersonation"; "No probe requests heard yet - nothing to answer".
+- An alarm needs ABSENT or STOLEN, and two families.
+- A responder whose beacons were never decoded is capped at 44: a mesh satellite looks exactly like this. An access point that announces every name it answers for scores zero.
+- Named as "The radio at *address*", target "Phones asking for saved networks: N names answered".
+
+### Harvest - "Password grab"
+
+Watches joins, disconnects and the sign-in handshake for the shapes of someone collecting material to crack offline. It stores no handshake contents.
+
+| Family | Evidence |
+|---|---|
+| FORCED | A disconnect followed by a handshake within 3 s, at least twice |
+| PMKID | Two or more key requests that were never completed |
+| TOUCH AND GO | Two or more joins that were never used |
+| REACH | One radio approaching three or more networks |
+| REPEAT | The same victim four or more times |
+| BREADTH | Three or more victims |
+
+Bands: `QUIET` 0-19, `HANDSHAKES` 20-44, `SUSPECTED` 45-69, `HARVEST LIKELY` 70-100. The four chips on the page are `FORCED`, `PMKID`, `SPREAD` and `JOINED`.
+
+- Likely: "Clients are being knocked off and their handshakes taken"; "Somebody is soliciting PMKIDs and never finishing"; "Something keeps joining this network and never using it".
+- Suspected: "A handshake was captured in a way that looks deliberate"; "A PMKID was requested and never completed"; "One radio is trying several networks and using none".
+- Ordinary: "One drop and rejoin - what a router reboot looks like"; "A device keeps failing to join - usually an old password"; "One PMKID request - routine when a phone roams"; "Handshakes seen - normal traffic, nothing forcing them".
+- Quiet: "No handshake collection in what this sweep heard".
+
+Limits. One family caps at 62. Evidence made of things that did *not* happen (a join never used, a request never answered) only counts when the receiver stayed on that channel to hear the silence; overheard, it is a lead that asks for the radio. A repeated failed join is treated as a wrong password. A purely passive collector that never forces anything and never transmits is invisible.
+
+### Rival - "Hacking tools nearby"
+
+Recognises attack hardware by what it announces, and separately detects Bluetooth advertisement flooding. The devices it can name are listed in section 4.
+
+Bands: `CLEAR` 0-19, `NOTED` 20-39, `CAPABLE` 40-59, `IN USE` 60-100.
+
+| Band | Words |
+|---|---|
+| Clear | "Nothing announced itself to this receiver." |
+| Noted | "Ordinary hardware in view. Owning a tool is not an offence." |
+| Capable | "Capable hardware is present. Nothing says it is being used." |
+| In use | "Advertisement flooding in progress. Something is being run." |
+
+- **Presence alone is capped at 55.** Seeing a Flipper is "worth knowing"; only a tool being used reaches `IN USE`.
+- Flooding is recognised five ways. Three need at least twenty pairing prompts in four seconds plus one of: six or more different accessory models ("N fake accessories broadcasting"); eight or more fresh throw-away addresses ("one popup, N faked senders"); or one address sending sixty or more. The fourth is sixty never-heard addresses in one second ("advertisement flood N/s"). The fifth needs no pairing payload at all: fourteen or more addresses arriving at one signal level and making up most of the room, which is one radio wearing many addresses.
+- During a flood every name in view is the attacker's to choose, so devices "identified" from flood debris are discarded and the page marks names as `ATTACKER'S`.
+- A kind is counted once however many addresses it used ("Flipper Zero, 24 addresses"). Two Flippers read as one.
+
+Limits. Every verdict states that Rival is deaf to Bluetooth Classic and to sub-GHz, NFC and infrared. A tool that is switched off, renamed, or not advertising is not seen. `IN USE` files a possible attack; it does not interrupt.
+
+### Roster - "Devices around you"
+
+An inventory of up to 64 devices, built from beacons, probe requests, data-frame envelopes and Bluetooth adverts. The class of each device is a guess from its maker prefix and behaviour (section 4). Each device shows its single worst exposure:
+
+| Tag | Meaning |
+|---|---|
+| `UPLOADING` | "uploading continuously": at least 8 seconds of upload with no pause over 3 s, 60% of the seconds heard, 200 kB. The shape of a camera, also of a video call or a backup |
+| `OPEN` | "unencrypted open network" |
+| `WEP` | "WEP - broken since 2004" |
+| `WPA1/TKIP` | "WPA1/TKIP - deprecated" |
+| `WPS PIN` | "WPS PIN - brute-forceable" |
+| `WPS on` | "WPS on - PIN forceable" |
+| `auto-join` | "will auto-join open Wi-Fi" |
+| `no 11w` | "no 802.11w - deauth works" |
+| `name leak` | "broadcasts a real name" |
+| `fixed MAC` | "fixed MAC - trackable" |
+
+Roster reads `noted` on the ring only when something actionable is present (an open network, WEP, or an exposed WPS PIN) and never more. It never claims a specific vulnerability against a specific device; the per-class weakness list it shows is a checklist of things to verify. Payload is never read.
+
+### Census - "Weak networks"
+
+Grades each network heard at least three times: A+ (95 or more), A, B, C, D, E, F. Fewer than three beacons is "Heard too briefly to grade - stay in range".
+
+| Finding | Highest grade possible |
+|---|---|
+| "Open network - no key, no protection, anyone within range" | F |
+| "WEP - broken since 2001 and crackable in minutes" | F |
+| "Original WPA only - superseded twice over" | F |
+| TKIP offered | E |
+| WPS PIN exposed | D |
+| No 802.11w (protected management frames) | C |
+| "WPA3 transition mode - a client can still be pushed to WPA2" | B |
+| "WPA2-Personal - the handshake can be captured and attacked offline" | by the caps above |
+| "WPA3 with protected management frames - the attacks this device can see would not land" | A+ |
+
+Census is a survey of other people's configuration, so the ring is told "worth knowing, never more". Even the best case reads: "Nothing this device can see would improve the posture further. That is not the same as no exposure." Census is also what feeds the camera catalogue (section 4).
+
+### Vigil - "Trackers following you"
+
+A tag nearby means nothing; a cafe has a dozen. Vigil asks whether one has **stayed with you across places**. A "place" is inferred from the Wi-Fi landscape turning over (about two thirds different, confirmed twice), and the accelerometer can veto a move.
+
+Bands: `CLEAR` 0-19, `SEEN` 20-44, `PERSISTENT` 45-69, `FOLLOWING` 70-100.
+
+| Situation | Score |
+|---|---|
+| Seen in one place | 24, capped at 44 |
+| With you in two places | 66, capped at 69 |
+| Three places | 80 |
+| Four or more | 88 |
+| Still present after 10 / 30 minutes | +4 / +8 |
+| Tag reports itself separated from its owner | +6 |
+
+- Headlines: "A tag followed you across several places"; "A tracker stayed with you - keep watching"; "Trackers nearby - ordinary in a public place"; "Nothing following yet - but you have not moved"; "No tracker has followed you between places so far".
+- The interrupt is the entry "*kind* following you", filed only at `FOLLOWING`. The card says "check bags and coat".
+- Guided check: `CHECK ME` starts a three-minute walk (`WALK WITH ME`). Results: `NOT FOLLOWED` ("Nothing moved with you over N steps. A longer walk is a stronger test."), `FOLLOWED?` ("N trackers moved with you. Check bags, pockets, coat and car."), `TOO STILL` (under 100 steps).
+- Your own tags: the console command `vigil mine` marks the tag currently ranked worst as yours, up to 16, not saved across power-off.
+
+Limits. Tags rotate their addresses, so Vigil undercounts and says so on every verdict. It never states intent and never says you are not being tracked. The ceiling is 20 points lower in the first five minutes. Bluetooth Classic trackers are invisible.
+
+### Ward - "Guard one network"
+
+Tap `GUARD NEAREST` to adopt the strongest network. Ward then camps on its channel and runs Watch's engine on that network's frames only, so the bands and hints are Watch's. It also asks Twin about any other radio announcing the guarded name: "wearing your name" reads `no one`, `N, one net`, `MIXED`, `ODD ONE OUT` or `TWIN LIKELY`.
+
+With nothing chosen it says "no network chosen" and grades nothing. If the guarded network cannot be heard it says "not heard yet - are you in range?" rather than reporting quiet. Ward takes the whole radio while it has its turn and does not interrupt.
+
+### Probe - "What phones give away"
+
+Grades each device A+ to F on what its probe requests reveal, after at least four probes. It follows a device through address changes when the fingerprint and sequence numbers line up within 30 seconds; ambiguous matches are left unlinked.
+
+Headlines: "Asks for nothing by name - this is what good looks like"; "Names nothing, but always uses the same address"; "Names a few networks, none of them revealing"; "Names a place that identifies its owner, not just a network"; "Changed address, and was followed through it anyway"; "Announces a history of places to anyone listening".
+
+Probe files the `LEAKY PHONE` entries: "leaks N network names", HIGH if the device randomises its address and still leaks, MEDIUM if it uses a stable one. The entry never shows the address. With Probe off (the default) no leak entries are filed.
+
+### Squall - "Jamming and noise"
+
+Separates broken, busy and jammed. States: `QUIET`, `HEALTHY`, `CONGESTED`, `DEGRADED`, `DENIAL`. Families: **ENERGY**, **RETRY**, **SPREAD**, **BROKEN** (failed checksums).
+
+- Denial: "The band is loud and nothing is decoding - this is what a jam looks like".
+- Degraded: "Energy here that will not decode - could be a device, not an attack" / "Frames are suffering; the cause is not established".
+- Congested: "Busy, and working: a loud building rather than a problem".
+
+`DENIAL` needs both energy and retries. Energy alone caps at 62, a single channel at 74, a hopping receiver at 66. A microwave oven, a video sender, a neighbour's outdoor bridge and a failing radio all produce the degraded picture.
+
+### Whisper - "Hidden sound beacons"
+
+Measures energy in four narrow bands at 18, 19, 20 and 21 kHz, plus 1 kHz to check the microphone is alive. It keeps no audio: samples become band levels and are discarded.
+
+Bands: `QUIET` 0-19, `TRACE` 20-39, `TONE PRESENT` 40-59, `PERSISTENT` 60-74, `BEACON LIKELY` 75-100 ("Inaudible beacon. Move and retest."). Families: **LEVEL**, **TONE** (one band, not broadband noise), **AGAIN** (it recurs).
+
+Limits. The ceiling is 92, 66 in a loud room (harmonics), 62 when the strongest band is 21 kHz ("at the edge of mic range"), 45 with too little history. Without recurrence it cannot pass 66. Nothing above about 22 kHz exists to this microphone. If the audible band is silent too it shows `MIC SILENT` and reports nothing as a reading. Power supplies, monitors and rodent deterrents live at 19 kHz, which is why a tone merely being present is only `noted`.
+
+### Sentinel - "What changed here"
+
+Tap `REMEMBER HERE` to adopt the networks in view as a baseline (60 seconds of learning). Later sweeps are compared against it: new, missing, downgraded, upgraded, moved, renamed. The baseline is lost at power-off.
+
+Bands: `UNCHANGED` 0-14, `DRIFT` 15-39, `NOTABLE` 40-69, `INVESTIGATE` 70-100. Headlines: "A network is weaker than when you adopted the baseline"; "A new radio here looks wrong"; "Something changed that is worth a look"; "Ordinary churn since the baseline"; "The estate looks as you left it". Without a baseline it shows `NO BASELINE` and compares nothing.
+
+A network that was protected and is now open scores 90; one that lost 802.11w scores 75. A missing network scores lowest, because not hearing something is weak evidence.
+
+### Spectrum and Footprint
+
+**Spectrum** shows which 2.4 GHz channels are busy ("Heard in passing while hopping - a rough figure."). It is a map, not a detector.
+
+**Footprint** grades whatever deauthentication activity it hears twice from the same frames: as a defender camped on the channel would see it, and as a hopping one would ("A hopping defender would miss it." / "A defender sees this either way."). It is aimed at someone testing their own tooling. Its score describes that tooling, not a threat to you, so the ring never reads more than `noted`.
+
+## 4. Devices and tools it can name
+
+Every name below is a match on something a device broadcasts. None is proof of what the device is doing.
+
+### Attack hardware (Rival)
+
+| Name on the glass | Recognised by | Note |
+|---|---|---|
+| `Flipper Zero` | Bluetooth service 0x3081, 0x3082 or 0x3083 (black, white, transparent; survives a rename), 0x3080, or a name starting "Flipper" | "Sub-GHz, NFC, IR unheard" |
+| `rogue-AP box` | Wi-Fi address prefix 00:13:37, or a name containing "pineapple", "hak5", "mk7_", "mk7-", "wifipineapple" | The prefix is not registered to Hak5; the match rests on field reports |
+| `cable implant` | A network named exactly "O.MG" | A renamed cable is not seen. Not proof. A quiet result says nothing about a cable |
+| `Pwnagotchi` | Its beacon's own elements, the address de:ad:be:ef:de:ad, or the name | "collects handshakes" |
+| `deauther` | A name containing "pwned", "deauth", "marauder", "evilportal" | "named for its attack" |
+| `open dev AP` | An Espressif development board offering an open network | Low grade; not shown on the front page |
+| `serial bridge` | Bluetooth service 0xFFE0, or module names such as HC-05, HC-08, JDY-, AT-09, HM-10, BT05 | Low grade. Never called a skimmer |
+| `dev board` | An Espressif address prefix beaconing, or names starting "esp32", "esp-", "nodemcu", "m5stack", "wemos" | "a dev board, often fine". Low grade |
+
+Flipper, rogue-AP box, cable implant, Pwnagotchi and deauther are filed as `HACKING TOOL` at MEDIUM and appear on the front page. The other three are parts found in hobby projects and door locks; they are filed LOW and stay inside Rival.
+
+**Pairing-popup spam families** recognised in a flood: Apple Nearby Action, Apple Proximity Pairing, Google Fast Pair, Microsoft Swift Pair, Samsung EasySetup.
+
+**Deauthentication tool signatures** (shown on Watch's case file as "tool"): `Marauder` (a fixed sequence and duration pair used by the Marauder family), `templated`, `no seq set`, `TKIP`, or `unknown`. "same radio as" names a transmitter only when exactly one radio matches the forger's signal level within 4 dB; otherwise it reads "N alike" or "not heard". Attribution confidence stops at 85.
+
+### Trackers (Vigil)
+
+| Name | Recognised by |
+|---|---|
+| `Find My` | Apple Find My advert, owner's device recently near |
+| `Find My (lost)` | The same advert in its separated form |
+| `Tile` | Tile service identifiers |
+| `SmartTag` | Samsung SmartTag service (never from Samsung's company ID alone) |
+| `Chipolo` | Chipolo service identifiers |
+| `Find My Device` | Google's finder network frame |
+| `Google tag, lost` | The same, in unwanted-tracking mode |
+| `Pebblebee` | Advertised name |
+| `tracker tag` / `tracker (lost)` | The standard unwanted-tracking advert, network not known |
+| `proximity beacon` | Eddystone; named and dismissed, never counted as a tag |
+
+"Lost" or "separated" is the tag's own statement that it is away from its owner's phone. It adds six points; it is not by itself evidence of following.
+
+### Cameras and surveillance equipment (the catalogue)
+
+These are **manufacturer address-prefix matches**: the first three bytes of a Wi-Fi address, checked against the IEEE registry. A match says who registered the address block. It does not say the unit is recording, and the source is explicit that it is never evidence of wrongdoing.
+
+| Name | Grade | Prefixes |
+|---|---|---|
+| Axon body camera | HIGH | 1 |
+| Digital Ally body cam | HIGH | 1 |
+| WatchGuard body cam | HIGH | 1 |
+| Flock plate reader | HIGH | 1 |
+| Verkada camera | HIGH | 1 |
+| Arlo camera | HIGH | 3 |
+| Wyze camera | HIGH | 5 |
+| Reolink camera | HIGH | 1 |
+| Axis camera | HIGH | 4 |
+| ShotSpotter sensor | HIGH | 1 (an acoustic sensor, counted under CAMERAS) |
+| GoPro camera | HIGH | 3 |
+| Genetec security kit | MEDIUM | 2 |
+| Meta device - glasses? | MEDIUM | 7 |
+
+HIGH means the block belongs to a company that makes essentially one kind of thing. MEDIUM means the block is right and the product is an inference. Three limits matter:
+
+- Only two detectors offer addresses to the catalogue: Census (access points it has graded) and Probe (devices sending probe requests; off by default). Bluetooth advertisers are not offered to it.
+- A randomised address never matches, so a device using one is missed.
+- A camera from a maker not in the table is not named here. Roster's `UPLOADING` test is the only thing that speaks to it.
+
+### Makers and classes (Roster)
+
+Roster's maker table is a short curated list: Apple, Samsung, Google, Amazon, Ring, Espressif, Raspberry Pi, Intel, TP-Link, Ubiquiti, D-Link, Netgear, Belkin, Meraki, Wyze, ACTi, Axis, Dahua, Hikvision, Sonos, Withings, Roku, Canon, Epson, Brother, HP, Fitbit, Garmin. A device not in it is "unknown". When an access point states its own maker and model in its beacon, that wins over the table.
+
+Classes: phone, computer, access pt, router, IoT device, camera, TV / media, printer, wearable, unknown. The list is coarse on purpose. A Bluetooth-only device with no stated appearance is assumed to be a wearable. Roster's "camera" class is a statement about the maker's usual product and does not create a camera card.
+
+## 5. What it cannot see
+
+Each of these is stated in the source.
+
+- **5 GHz and 6 GHz Wi-Fi.** The radio is 2.4 GHz only. Most modern traffic has moved up. A quiet screen is not a quiet building.
+- **Most of the air, most of the time.** One receiver, one channel at a time. A single frame on a channel it is not on is missed. Ceilings are lower while hopping for exactly this reason.
+- **Bluetooth Classic.** Only Low Energy adverts are heard. The serial modules found in real card skimmers are Classic, which is why there is no skimmer category and a serial bridge is never called one.
+- **Sub-GHz, NFC, infrared, iButton, cellular, LoRa.** No receiver for any of them. A Flipper using those radios is silent here.
+- **Anything not transmitting.** A device that is switched off, in a shielded bag, or purely listening (a passive handshake sniffer, a camera recording to a card) gives nothing to hear.
+- **Drones.** There is a `DRONE` card and a DRONES tally, and a Remote ID decoder exists in the source tree, but the decoder is **not yet** compiled into the firmware or connected to either radio. Nothing can raise a drone finding today. The decoder's own header says it has never seen a real aircraft. Even once wired it would only see aircraft that broadcast Remote ID.
+- **Renamed or re-addressed hardware.** Name matches fail on a rename; prefix matches fail on a randomised address.
+- **A careful evil twin.** Same settings, same channel, synchronised clock: Twin has nothing left to measure.
+- **Sound above about 22 kHz**, and anything near 21 kHz is at the edge of the microphone.
+- **Encrypted content.** Pharos reads frame envelopes. It never reads payload and cannot test a device for a vulnerability.
+- **The past.** Findings, baselines and "mine" tags are held in memory and are gone at power-off.
+
+## 6. How to rehearse a warning
+
+The device can play a scripted attack to its own detectors. The frames are generated in memory and fed down the same path as frames off the air; **nothing is transmitted** and there is no code path from a drill to an antenna.
+
+On the serial console:
+
+- `drill` lists the scenarios.
+- `drill N` plays one.
+- `drill stop` ends it and clears what it raised.
+
+| N | Scenario | Aimed at | What it shows |
+|---|---|---|---|
+| 0 | Calm network | - | What normal looks like |
+| 1 | Roaming estate | Twin | Many radios on one name is not an attack |
+| 2 | Deauth flood | Watch | A flood earning several families |
+| 3 | Proven forgery | Watch | A contradiction that may alarm even while hopping |
+| 4 | Evil twin | Twin | An alarm needs the posture gap, not just an odd radio |
+| 5 | Probe leak | Probe | A device broadcasting its history |
+| 6 | Fake network flood | Mirage | Volume alone is a busy street; three families is a flood |
+| 7 | Bait network | Karma | A radio that says yes to every name |
+| 8 | Pairing spam | Rival | Overheard prompts are a lead; Rival's own turn is the judge |
+| 9 | Handshake grab | Harvest | A disconnect then a handshake, repeated, is a capture |
+| 10 | PMKID harvest | Harvest | Silence only counts when the receiver stayed to hear it |
+
+What to expect:
+
+- Everything a drill raises is marked. Card titles are prefixed `DRILL - `, the card says "this is only a drill" and the front page says "this is a drill - all is well". In scenarios 0-5 the networks are named `DRILL-NET`.
+- A drill is heard by the detector on screen and by every armed detector. A scenario aimed at a detector that is switched off (Probe, by default) raises nothing until you arm it or open it.
+- The interrupt rule in section 1 applies unchanged, so the pairing-spam drill ends as a possible attack on the front page, not an interrupt.
+- The Bluetooth drill is thinned by the scan that is really running, so it is overheard at a tenth of the air until Rival takes its turn, as it would be in a room.
+- After `drill stop`, or when the script ends, the findings stay marked while the detectors' windows drain and are then cleared with the toast "drill over": about 25 seconds for most Wi-Fi drills, 65 for the Bluetooth one, 135 for the two handshake ones.
+
+The **Footprint** page has its own drill button (`NEXT DRILL` / `GO LIVE`) that steps through scenarios 0-5 and labels the result "drill, not this room".

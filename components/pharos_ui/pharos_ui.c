@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_app_desc.h"
 #include "nvs.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -265,6 +266,33 @@ static void build_dial(pd_dial_t *dial, const pharos_lens_t **order, unsigned *c
     }
 }
 
+/* What the splash calls this firmware: the build's own answer, shortened. */
+static void splash_version(char *out, size_t cap)
+{
+    const esp_app_desc_t *app = esp_app_get_description();
+    ph_version_short(app ? app->version : "", out, cap);
+}
+
+/* THE SPLASH, AGAIN, ON REQUEST.
+ *
+ * It is on the glass for two seconds at boot, before the console is up, so
+ * there was no way to look at it properly or to photograph it. `screen
+ * splash` asks here; the UI task shows it on its next pass and holds the
+ * ordinary paint off for as long as was asked. Nothing else stops: the radio,
+ * the watches and the alerts run underneath exactly as they do behind the
+ * real one, and whatever they found is on the home page when it returns. */
+static volatile uint32_t s_splash_req_ms;
+static uint64_t s_splash_until_us;
+static bool s_splash_leaving;
+
+void pharos_ui_splash_replay(uint32_t hold_ms)
+{
+    if (hold_ms > 30000u) {
+        hold_ms = 30000u;
+    }
+    s_splash_req_ms = hold_ms ? hold_ms : PH_SPLASH_HOLD_MS;
+}
+
 void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
 {
     (void)bsp;
@@ -320,11 +348,29 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
 
     /* Put the identity on the panel immediately, so the operator sees the
      * device is alive long before a lens has anything to say. */
-    if (pharos_bsp_display_lock(200)) {
-        pharos_hud_splash("v3.6.1", s_fence_ok);
+    /* THE FACE IS BUILT HERE, NOT ON THE FIRST PAINT.
+     *
+     * pharos_hud_splash() does nothing until the widgets exist, and they
+     * used to be built by the first call to paint() - after this. So the
+     * splash was asked for, returned at once, and the second and a half set
+     * aside for reading it was spent looking at an empty screen. It also
+     * said "v3.6.1", which no one noticed for the same reason. */
+    char ver[24];
+    splash_version(ver, sizeof(ver));
+    if (pharos_bsp_display_lock(1000)) {
+        pharos_hud_create();
+        pharos_hud_splash(ver, s_fence_ok);
         pharos_bsp_display_unlock();
     }
-    vTaskDelay(pdMS_TO_TICKS(1500)); /* let the identity be read */
+    vTaskDelay(pdMS_TO_TICKS(PH_SPLASH_HOLD_MS)); /* let the identity be read */
+    /* And let it leave. The first page is drawn with the light out (see
+     * pharos_bsp_dip); cut to that from a lit splash and what is seen is a
+     * flash of black. Dimmed away first, it is a dissolve. */
+    if (pharos_bsp_display_lock(200)) {
+        pharos_bsp_fade_out(PH_SPLASH_FADE_MS);
+        pharos_bsp_display_unlock();
+        vTaskDelay(pdMS_TO_TICKS(PH_SPLASH_FADE_MS + 20u));
+    }
 
     /* FIRST BOOT: teach the device before handing it over.
      *
@@ -483,10 +529,31 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
          * hands it at its own 60-odd Hz refresh. The reading updates ten times
          * a second and the needle glides, which is both nicer to look at and
          * cheaper than asking this loop to do it. */
+        if (s_splash_req_ms && pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+            char ver[24];
+            splash_version(ver, sizeof(ver));
+            pharos_hud_create();
+            pharos_hud_splash(ver, s_fence_ok);
+            pharos_bsp_display_unlock();
+            s_splash_until_us = now + (uint64_t)s_splash_req_ms * 1000ull;
+            s_splash_req_ms = 0;
+            s_splash_leaving = true;
+        }
+        /* A replayed splash leaves the way the first one did: dimmed away,
+         * so the page under it is not cut to through black. */
+        if (s_splash_leaving &&
+            now + (uint64_t)PH_SPLASH_FADE_MS * 1000ull >= s_splash_until_us &&
+            pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+            pharos_bsp_fade_out(PH_SPLASH_FADE_MS);
+            pharos_bsp_display_unlock();
+            s_splash_leaving = false;
+        }
         since_paint += dt_ms;
         if (since_paint >= 100) {
             since_paint = 0;
-            paint(active);
+            if (now >= s_splash_until_us) {
+                paint(active);
+            }
         }
 
         /* Charge, once every twelve seconds or so - a battery does not move
@@ -504,9 +571,13 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
         }
 
         if ((++heartbeat % 100) == 0 && active) {
-            ESP_LOGI(TAG, "active: %s (dt=%ums) painted=%u missed=%u hud=%d",
+            uint32_t fr_max = 0, fr_slow = 0, fr_n = 0;
+            pharos_bsp_refresh_stats(&fr_max, &fr_slow, &fr_n);
+            ESP_LOGI(TAG, "active: %s (dt=%ums) painted=%u missed=%u hud=%d "
+                          "frames=%u slow=%u longest=%ums",
                      active->id, dt_ms, (unsigned)s_paints,
-                     (unsigned)s_paint_misses, (int)pharos_hud_present());
+                     (unsigned)s_paint_misses, (int)pharos_hud_present(),
+                     (unsigned)fr_n, (unsigned)fr_slow, (unsigned)fr_max);
         }
         vTaskDelay(pdMS_TO_TICKS(50)); /* ~20 Hz */
     }

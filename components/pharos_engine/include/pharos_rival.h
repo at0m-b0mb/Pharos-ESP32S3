@@ -764,9 +764,10 @@ void prv_observe_ssid(prv_state_t *s, const uint8_t bssid[6], const char *ssid,
 /* Is this the Pwnagotchi advertisement source address? */
 bool prv_is_pwnagotchi_addr(const uint8_t addr[6]);
 
-/* True for Hak5's registered OUI (00:13:37). A rogue-AP appliance's network
- * name can be changed in a minute; the OUI is what the vendor shipped, so this
- * sees a renamed Pineapple that a name match never could. */
+/* True for 00:13:37, the prefix WiFi Pineapples are reported to ship with.
+ * NOT Hak5's by registry - see the definition. A rogue-AP appliance's network
+ * name can be changed in a minute and this cannot, so it sees a renamed
+ * Pineapple that a name match never could. */
 bool prv_is_hak5_oui(const uint8_t addr[6]);
 
 /* True when this address belongs to one of Espressif's IEEE-assigned prefixes
@@ -779,25 +780,24 @@ bool prv_is_hak5_oui(const uint8_t addr[6]);
  * locally-administered addresses, where an OUI means nothing. */
 bool prv_is_devboard_oui(const uint8_t addr[6]);
 
+/* True for the address an ESP8266 gives its access point: one of Espressif's
+ * prefixes with the locally-administered bit set. prv_is_devboard_oui()
+ * refuses such addresses, correctly in general, and so never saw an ESP8266
+ * access point at all. The same claim and the same caveats as that test. */
+bool prv_is_devboard_softap(const uint8_t addr[6]);
+
 /* THE CABLE WITH A RADIO IN IT.
  *
  * O.MG cables and plugs look exactly like the charging cable they replace and
  * carry an ESP8266 that stands up an access point for command and control.
- * Espressif's assignment for that part is DC:4F:22 - already covered by the
- * dev-board table - but the documented indicator for these implants is
- * DE:4F:22, the SAME prefix with the locally-administered bit set.
+ * What names one is the network its maker's setup page says it creates,
+ * "O.MG", matched whole. It used to be named by the address DE:4F:22, which
+ * is the access point of any ESP8266 from one Espressif block.
  *
- * That bit is why this needs its own test: prv_is_devboard_oui() refuses
- * locally-administered addresses outright, because in general an OUI table
- * says nothing about an address a device made up. This is the narrow, known
- * exception - a specific made-up prefix that is documented as belonging to a
- * specific implant.
- *
- * NOT proof. Any device can set any locally-administered address, so this is a
- * strong hint rather than an identification, and a carefully configured
- * implant will not be in access-point mode at all. A quiet result here means
- * nothing was heard, never that a cable is safe. */
-bool prv_is_implant_oui(const uint8_t addr[6]);
+ * NOT proof, and easily missed: the owner can rename it, and a carefully
+ * configured implant will not be in access-point mode at all. A quiet result
+ * here means nothing was heard, never that a cable is safe. */
+bool prv_is_omg_ssid(const char *ssid, uint8_t len);
 
 /* How long THIS device may be silent before it is treated as gone, from the
  * cadence it was actually heard at. Between PRV_STALE_MIN_US and

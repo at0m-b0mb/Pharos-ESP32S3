@@ -78,6 +78,8 @@ static uint8_t kind_rank(pv_kind_t k)
 {
     switch (k) {
     case PV_KIND_FINDMY_LOST:   return 90; /* separated from its owner */
+    case PV_KIND_FINDMY_GOOGLE_LOST: return 90;
+    case PV_KIND_GENERIC_LOST:  return 88;
     case PV_KIND_FINDMY:        return 80;
     case PV_KIND_FINDMY_GOOGLE: return 80;
     case PV_KIND_TILE:          return 80;
@@ -87,7 +89,9 @@ static uint8_t kind_rank(pv_kind_t k)
     case PV_KIND_FLIPPER:       return 40; /* worth knowing, not a tracker */
     case PV_KIND_SERIAL:        return 30;
     case PV_KIND_EDDYSTONE:     return 20; /* explicitly not a tracker */
-    case PV_KIND_GENERIC:       return 10;
+    /* Below the named networks, so a tag that gives both its DULT element
+     * and its maker's own is called by the maker's name. */
+    case PV_KIND_GENERIC:       return 78;
     default:                    return 0;  /* UNKNOWN */
     }
 }
@@ -96,6 +100,33 @@ static void note_kind(pv_kind_t *best, pv_kind_t found)
 {
     if (kind_rank(found) > kind_rank(*best)) {
         *best = found;
+    }
+}
+
+bool pv_kind_is_separated(pv_kind_t k)
+{
+    return k == PV_KIND_FINDMY_LOST || k == PV_KIND_FINDMY_GOOGLE_LOST ||
+           k == PV_KIND_GENERIC_LOST;
+}
+
+/* One 16-bit UUID a tag lists as a service it offers, with no data behind
+ * it. Only the UUIDs that belong to a tracker maker and to nothing else:
+ * 0xFEAA is left out on purpose, because a listed 0xFEAA is every shop
+ * beacon and the frame type that tells them apart is in the service data. */
+static void note_listed_uuid(pv_kind_t *best, uint16_t uuid)
+{
+    switch (uuid) {
+    case 0xFEED: case 0xFEEC: case 0xFD84:
+        note_kind(best, PV_KIND_TILE);
+        break;
+    case 0xFD5A:
+        note_kind(best, PV_KIND_SMARTTAG);
+        break;
+    case 0xFE33: case 0xFE65:
+        note_kind(best, PV_KIND_CHIPOLO);
+        break;
+    default:
+        break;
     }
 }
 
@@ -120,29 +151,35 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
             /* Manufacturer specific data; company ID is little-endian. */
             const uint16_t company = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
             if (company == 0x004C) { /* Apple */
-                /* Find My advertises type 0x12. The byte after the length
-                 * carries a status field whose high bit distinguishes a tag
-                 * whose owner is nearby from one that is SEPARATED - and the
-                 * separated case is the one that matters, because a tracker
-                 * planted on somebody is by definition away from its owner. */
-                if (plen >= 4 && p[2] == 0x12) {
-                    /* THE STATUS BYTE IS AT p[4], OR IT IS NOWHERE.
-                     *
-                     * company (2), type 0x12 (1), payload length (1), then
-                     * status. Reading p[plen - 1] when the element was too
-                     * short took the verdict from the LENGTH byte instead, so
-                     * the six bytes 05 FF 4C 00 12 04 - which anyone can
-                     * transmit - classified as SEPARATED. That is not a
-                     * transient mislabel: a tag that ever advertises as
-                     * separated is remembered that way, and it adds to the
-                     * stalking score.
-                     *
-                     * An element too short to contain the status does not
-                     * contain it, and the honest reading of a Find My element
-                     * with no status is Find My. */
-                    const bool separated = plen >= 5 && (p[4] & 0x04) != 0;
-                    note_kind(&best, separated ? PV_KIND_FINDMY_LOST
-                                               : PV_KIND_FINDMY);
+                /* APPLE PACKS SEVERAL MESSAGES INTO ONE ELEMENT, each a type,
+                 * a length and that many bytes. Find My is type 0x12 and it
+                 * is not always first - earbuds put their pairing message in
+                 * front of it - so the chain is walked, and a message that
+                 * runs off the end of the element ends the walk.
+                 *
+                 * See PV_FINDMY_SEPARATED_LEN for what makes one SEPARATED:
+                 * the length, with all 25 bytes present. A Find My message
+                 * of any other shape, or cut short, is Find My. */
+                uint8_t q = 2;
+                while ((uint8_t)(q + 1u) < plen) {
+                    const uint8_t mtype = p[q];
+                    const uint8_t mlen = p[q + 1u];
+                    const bool whole = (uint16_t)q + 2u + mlen <= (uint16_t)plen;
+                    if (mtype == 0x12) {
+                        const bool separated =
+                            whole && mlen == PV_FINDMY_SEPARATED_LEN;
+                        note_kind(&best, separated ? PV_KIND_FINDMY_LOST
+                                                   : PV_KIND_FINDMY);
+                    }
+                    if (!whole) {
+                        break;
+                    }
+                    q = (uint8_t)(q + 2u + mlen);
+                }
+                /* A lone type byte with no length after it: company, 0x12,
+                 * end of element. Still Find My, by the same honest reading. */
+                if ((uint8_t)(q + 1u) == plen && p[q] == 0x12) {
+                    note_kind(&best, PV_KIND_FINDMY);
                 }
                 /* Other Apple traffic - phones, buds. KEEP WALKING.
                  *
@@ -222,20 +259,42 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
                     break;
                 }
             }
-        } else if ((type == 0x16 || type == 0x14) && plen >= 2) {
-            /* Service data / 16-bit service UUID, little-endian. */
-            const uint16_t uuid = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
-            if (uuid == 0xFEED || uuid == 0xFEEC) {
-                note_kind(&best, PV_KIND_TILE);
+        } else if ((type == 0x02 || type == 0x03) && plen >= 2) {
+            /* The list of 16-bit services a device offers: incomplete (0x02)
+             * or complete (0x03), two bytes each, little-endian. This branch
+             * used to test for type 0x14 and call it "16-bit service UUID";
+             * 0x14 is the list of services a device is LOOKING for, which no
+             * tracker sends, and the real lists were never read - so a tag
+             * that names its service without attaching data to it was
+             * invisible. */
+            for (uint8_t k = 0; (uint8_t)(k + 1u) < plen; k = (uint8_t)(k + 2u)) {
+                note_listed_uuid(&best,
+                                 (uint16_t)(p[k] | ((uint16_t)p[k + 1u] << 8)));
             }
-            if (uuid == 0xFD5A) {
-                note_kind(&best, PV_KIND_SMARTTAG);
+        } else if (type == 0x16 && plen >= 2) {
+            /* Service data: a 16-bit UUID, little-endian, then its bytes. */
+            const uint16_t uuid = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+            note_listed_uuid(&best, uuid);
+            /* THE CROSS-VENDOR TRACKER ADVERTISEMENT. See PV_KIND_GENERIC
+             * and the note on what "separated" is read from. The network
+             * number names it when it is there; the owner bit counts only
+             * when its byte is there too, and a tag that leaves it out is
+             * not called separated. */
+            if (uuid == PV_DULT_UUID) {
+                const uint8_t net = plen >= 3 ? p[2] : 0u;
+                const bool away = plen >= 4 && (p[3] & 0x01u) == 0u;
+                if (net == PV_DULT_NET_APPLE) {
+                    note_kind(&best, away ? PV_KIND_FINDMY_LOST : PV_KIND_FINDMY);
+                } else if (net == PV_DULT_NET_GOOGLE) {
+                    note_kind(&best, away ? PV_KIND_FINDMY_GOOGLE_LOST
+                                          : PV_KIND_FINDMY_GOOGLE);
+                } else {
+                    note_kind(&best, away ? PV_KIND_GENERIC_LOST
+                                          : PV_KIND_GENERIC);
+                }
             }
             if (uuid == 0xFD44 || uuid == 0xFD43) {
                 note_kind(&best, PV_KIND_FINDMY); /* Apple service data */
-            }
-            if (uuid == 0xFE33) {
-                note_kind(&best, PV_KIND_CHIPOLO);
             }
             /* GOOGLE FIND MY DEVICE, AND THE BEACON IT IS EASILY MISTAKEN FOR.
              *
@@ -258,6 +317,10 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
                     if (frame == 0x00u || frame == 0x10u ||
                         frame == 0x20u || frame == 0x30u) {
                         note_kind(&best, PV_KIND_EDDYSTONE);
+                    } else if (frame == PV_FMDN_FRAME_UTP) {
+                        /* Google's own flag for a tag in unwanted-tracking
+                         * protection: away from its owner and saying so. */
+                        note_kind(&best, PV_KIND_FINDMY_GOOGLE_LOST);
                     } else {
                         note_kind(&best, PV_KIND_FINDMY_GOOGLE);
                     }
@@ -528,7 +591,7 @@ void pv_observe_adv(pv_state_t *s, const uint8_t addr[6], uint8_t addr_type,
     }
     /* A tag that ever advertises as separated is remembered that way: that is
      * the state we care about, and it should not be masked by a later frame. */
-    if (tag->kind != PV_KIND_FINDMY_LOST) {
+    if (!pv_kind_is_separated(tag->kind)) {
         tag->kind = kind;
     }
     tag->sightings++;
@@ -645,7 +708,7 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
         if (mins >= 30)      sc += 8;
         else if (mins >= 10) sc += 4;
 
-        if (t->kind == PV_KIND_FINDMY_LOST) {
+        if (pv_kind_is_separated(t->kind)) {
             sc += 6; /* away from its owner: the state that matters */
         }
         sc = clamp_u32(sc, 0, 100);
@@ -766,7 +829,9 @@ const char *pv_kind_name(pv_kind_t k)
     case PV_KIND_EDDYSTONE:   return "proximity beacon";
     case PV_KIND_FLIPPER:     return "Flipper Zero";
     case PV_KIND_SERIAL:      return "BLE serial link";
-    case PV_KIND_GENERIC:     return "unnamed tracker";
+    case PV_KIND_GENERIC:     return "tracker tag";
+    case PV_KIND_FINDMY_GOOGLE_LOST: return "Google tag, lost";
+    case PV_KIND_GENERIC_LOST: return "tracker (lost)";
     case PV_KIND_UNKNOWN:
     default:                  return "unknown";
     }

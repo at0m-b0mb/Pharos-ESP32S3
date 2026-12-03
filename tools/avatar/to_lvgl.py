@@ -48,7 +48,8 @@ MOODS = ["calm", "blink", "happy", "curious", "wary", "alarm", "sleepy",
          "look_l", "look_r", "alarm_flash",
          "listen_a", "listen_b", "beam_l", "beam_r", "sparkle",
          "tea_a", "tea_b", "read_a", "read_b", "radar_a", "radar_b",
-         "cheer_a", "cheer_b", "sleepy_z1", "sleepy_z2", "wary_b", "curious_b"]
+         "cheer_a", "cheer_b", "sleepy_z1", "sleepy_z2", "wary_b", "curious_b",
+         "look_up"]
 # The drawer's card pictures, one per detector family, in ph_domain_t order.
 # Bluetooth is the headphones the keeper already listens on.
 FAMILY = [("WIFI", "dom_wifi"), ("BLE", "listen_b"), ("RF", "dom_rf"),

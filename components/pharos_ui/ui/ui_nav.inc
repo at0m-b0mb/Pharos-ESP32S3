@@ -134,17 +134,6 @@ static void row_apply(void)
         family_open(s_fam_page * PHAROS_HUD_ROWS + (unsigned)want);
         return;
     }
-    if (want >= 0 && s_view == VIEW_QUICK && s_quick_page == 1u) {
-        /* No speaker, or the alarm muted: the row says so, and a tap must
-         * not flip a setting the glass cannot show. */
-        if (want == 0 && pharos_audio_present() && pharos_audio_enabled()) {
-            pharos_theme_voice_toggle();
-            if (pharos_theme_voice()) {
-                voice(PHAROS_VOICE_HELLO); /* so the tap is heard */
-            }
-        }
-        return;
-    }
     if (want >= 0 && s_view == VIEW_QUICK) {
         switch (want) {
         case 0: {   /* brightness: 25, 50, 75, 100 */
@@ -412,25 +401,15 @@ static void nav_apply(void)
     if (nav == PHAROS_NAV_PULL_DOWN) {
         if (s_view != VIEW_QUICK) {
             s_quick_back = s_view;
-            s_quick_page = 0;
             s_view = VIEW_QUICK;
         }
         return;
     }
     if (s_view == VIEW_QUICK) {
-        /* THE STRIP TURNS THE PAGE - BUT WHICH STRIP. The sheet is drawn as
-         * a story page, and a story page's top and bottom strips are its
-         * page zones, PREV and NEXT; the ordinary bottom strip, DETAIL, is
-         * hidden there. So page 2 answered the console and not a finger
-         * (found in review). All three turn it now. */
-        if (nav == PHAROS_NAV_DETAIL) {
-            s_quick_page ^= 1u;
-            return;
-        }
-        if (!swipe && (nav == PHAROS_NAV_NEXT || nav == PHAROS_NAV_PREV)) {
-            /* Both strips wrap: two pages, and a strip under a hint that
-             * says "more" must never be a tap that does nothing. */
-            s_quick_page ^= 1u;
+        /* One page: the strips have nothing to turn. A tap on one does
+         * nothing, and the hint under the rows no longer says "more". */
+        if (nav == PHAROS_NAV_DETAIL ||
+            (!swipe && (nav == PHAROS_NAV_NEXT || nav == PHAROS_NAV_PREV))) {
             return;
         }
         if (nav == PHAROS_NAV_PUSH_UP || nav == PHAROS_NAV_HOME || swipe) {

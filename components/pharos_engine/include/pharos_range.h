@@ -50,7 +50,9 @@ typedef enum {
     /* The first BLUETOOTH drill: three real earbuds, then a gadget throwing
      * pairing prompts from a new address each time. Rival's fixture, and the
      * one that proves an attack OVERHEARD at a tenth of full hearing still
-     * ends in an alarm - see PR_PAIR_SPAM_* below. */
+     * ends in Rival's IN USE band - see PR_PAIR_SPAM_* below. (Not in an
+     * interrupt: Rival's severity stops at elevated, so the front page
+     * files it as a possible attack.) */
     PR_SCENARIO_PAIR_SPAM,
     /* Harvest's two fixtures, one for each thing it has to get right as a
      * listener. The grab is made of frames that ARE heard (a disconnect,

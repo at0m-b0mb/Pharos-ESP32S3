@@ -968,6 +968,30 @@ void test_roster(void)
               "an appearance should be found");
         CHECK(app == 0x0080, "appearance should be 0x0080, got 0x%04x", app);
 
+        /* THE CATEGORY TABLE, HELD TO THE SIG'S. Each value is the generic
+         * appearance of its category: the category number shifted up six. */
+        CHECK(rd_class_from_appearance(0x0040) == RD_PHONE, "0x0040 phone");
+        CHECK(rd_class_from_appearance(0x0080) == RD_COMPUTER, "0x0080 computer");
+        CHECK(rd_class_from_appearance(0x00C0) == RD_WEARABLE, "0x00C0 watch");
+        CHECK(rd_class_from_appearance(0x00C2) == RD_WEARABLE,
+              "0x00C2 smartwatch - the sub-category does not change the class");
+        CHECK(rd_class_from_appearance(0x01C0) == RD_WEARABLE, "0x01C0 glasses");
+        CHECK(rd_class_from_appearance(0x0280) == RD_TV_MEDIA,
+              "0x0280 is a media player, and was called a watch");
+        CHECK(rd_class_from_appearance(0x0340) == RD_WEARABLE, "0x0340 heart rate");
+        CHECK(rd_class_from_appearance(0x0941) == RD_WEARABLE, "0x0941 earbud");
+        CHECK(rd_class_from_appearance(0x1000) == RD_UNKNOWN,
+              "0x1000 is assigned to nothing, and was called a wearable");
+        CHECK(rd_class_from_appearance(0x1040) == RD_UNKNOWN,
+              "0x1040 is assigned to nothing, and was called earbuds");
+        CHECK(rd_class_from_appearance(0x0000) == RD_UNKNOWN, "unknown is unknown");
+
+        /* The Amazon block that was called a Ring camera, and a real one. */
+        CHECK(strcmp(rd_vendor((const uint8_t[]){ 0x68, 0x37, 0xE9, 1, 2, 3 }),
+                     "Amazon") == 0, "68:37:E9 is Amazon's");
+        CHECK(strcmp(rd_vendor((const uint8_t[]){ 0x54, 0xE0, 0x19, 1, 2, 3 }),
+                     "Ring") == 0, "54:E0:19 is Ring LLC's");
+
         /* The complete name wins over a shortened one, in either order. */
         const uint8_t both[] = {
             0x04, 0x08, 'A','B','C',

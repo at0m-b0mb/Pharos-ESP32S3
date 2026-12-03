@@ -1008,6 +1008,21 @@ static int cli_screen(int argc, char **argv)
          * pharos_bsp_screen_dump(). */
         return pharos_bsp_screen_dump() ? 0 : 1;
     }
+    if (argc >= 2 && strcmp(argv[1], "fx") == 0) {
+        /* `screen fx [mask]`: effects off, by bit. See pharos_hud_fx_off(). */
+        const uint32_t m = (argc >= 3) ? (uint32_t)strtoul(argv[2], NULL, 0) : 0u;
+        pharos_hud_fx_off(m);
+        printf("fx: off-mask 0x%02x (1 ping, 2 sweep, 4 pop, 8 glance, 16 float, 32 dip; 0 = all on)\n",
+               (unsigned)m);
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "splash") == 0) {
+        /* `screen splash [seconds]`: the boot screen again, to look at. */
+        const unsigned s = (argc >= 3) ? (unsigned)strtoul(argv[2], NULL, 10) : 0u;
+        pharos_ui_splash_replay(s * 1000u);
+        printf("splash: showing it again%s\n", s ? "" : " for as long as at boot");
+        return 0;
+    }
     if (argc >= 2 && strcmp(argv[1], "colour") == 0) {
         if (!pharos_bsp_display_lock(500)) {
             printf("could not take the LVGL lock - the display task is not running\n");
@@ -1240,8 +1255,8 @@ void pharos_console_start(void)
 
     const esp_console_cmd_t screen = {
         .command = "screen",
-        .help = "screen test | colour | dump | on | off - dump sends the real screen",
-        .hint = "[test|on|off]",
+        .help = "screen test | colour | dump | splash [s] | on | off - dump sends the real screen",
+        .hint = "[test|splash|on|off]",
         .func = &cli_screen,
     };
     esp_console_cmd_register(&screen);

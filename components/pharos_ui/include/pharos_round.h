@@ -58,6 +58,17 @@ typedef struct {
 pr_point_t pr_polar(int16_t r, float deg);
 pr_point_t pr_polar_at(int16_t cx, int16_t cy, int16_t r, float deg);
 
+/* THE SMALLEST BOX ROUND A PIECE OF THE RIM.
+ *
+ * The band between radius r0 and r1, from bearing `deg` clockwise through
+ * `sweep` degrees, grown by `pad` pixels and held on the panel. It exists
+ * because of what an arc costs to draw: LVGL masks every row of the whole
+ * circle an arc belongs to, however little of it is lit, so a 26-degree beam
+ * was paid for as a 386 px ring. An arc inside a parent this size is clipped
+ * to it and paid for as what it is. */
+pr_rect_t pr_sector_box(int16_t r0, int16_t r1, float deg, float sweep,
+                        int16_t pad);
+
 /* Radius and bearing of a screen point, relative to screen centre. */
 float pr_radius_of(int16_t x, int16_t y);
 float pr_bearing_of(int16_t x, int16_t y);

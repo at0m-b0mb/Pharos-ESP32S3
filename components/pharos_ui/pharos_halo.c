@@ -939,6 +939,87 @@ uint8_t ph_beam_opa(unsigned from, unsigned to, uint32_t t_ms)
     return (uint8_t)(lo + (255 - lo) * (half - d) / half);
 }
 
+uint8_t ph_beam_width(uint8_t full_deg, unsigned from, unsigned to,
+                      uint32_t t_ms)
+{
+    const uint32_t w = (uint32_t)full_deg * ph_beam_opa(from, to, t_ms) / 255u;
+    const uint32_t floor_deg = full_deg < 3u ? full_deg : 3u;
+    return (uint8_t)(w < floor_deg ? floor_deg : w);
+}
+
+uint8_t ph_ping_pad(uint32_t t_ms)
+{
+    if (t_ms >= PH_PING_MS) {
+        return 0;
+    }
+    /* Ease out: quick off the dot, slowing as it fades. 1 - (1 - t)^2. */
+    const uint32_t r = PH_PING_MS - t_ms;
+    const uint32_t e = 1000u - (r * 1000u / PH_PING_MS) * (r * 1000u / PH_PING_MS) / 1000u;
+    return (uint8_t)((uint32_t)PH_PING_REACH * e / 1000u);
+}
+
+uint8_t ph_ping_opa(uint32_t t_ms)
+{
+    if (t_ms >= PH_PING_MS) {
+        return 0;
+    }
+    const uint32_t o = (uint32_t)PH_PING_OPA * (PH_PING_MS - t_ms) / PH_PING_MS;
+    return (uint8_t)(o & ~7u);
+}
+
+ph_mood_t ph_mood_glance(ph_mood_t frame, int bearing_deg, uint32_t since_ms)
+{
+    if (frame != PH_MOOD_CALM || since_ms >= PH_GLANCE_MS) {
+        return frame;
+    }
+    int b = bearing_deg % 360;
+    if (b < 0) {
+        b += 360;
+    }
+    if (b <= PH_GLANCE_DEAD_DEG || b >= 360 - PH_GLANCE_DEAD_DEG) {
+        return PH_MOOD_LOOK_UP;
+    }
+    return b < 180 ? PH_MOOD_LOOK_R : PH_MOOD_LOOK_L;
+}
+
+void ph_version_short(const char *full, char *out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!full) {
+        return;
+    }
+    size_t n = 0;
+    while (full[n] && full[n] != '-' && n + 1 < cap) {
+        out[n] = full[n];
+        n++;
+    }
+    out[n] = '\0';
+    if (full[n] != '-') {
+        return; /* exactly a tag, or cut by the buffer: nothing to add */
+    }
+    /* "-<count>-g<hash>" is git describe's own shape; anything else after
+     * the tag ("-dirty", "-rc1") is a change that carries no count. */
+    const char *p = full + n + 1;
+    size_t digits = 0;
+    while (p[digits] >= '0' && p[digits] <= '9') {
+        digits++;
+    }
+    const bool counted = digits > 0 && p[digits] == '-' && p[digits + 1] == 'g';
+    if (n + 2 > cap) {
+        return;
+    }
+    out[n++] = '+';
+    if (counted) {
+        for (size_t i = 0; i < digits && n + 1 < cap; i++) {
+            out[n++] = p[i];
+        }
+    }
+    out[n] = '\0';
+}
+
 /* ---- the pulse --------------------------------------------------------- */
 
 bool ph_pulse_bar(unsigned i, unsigned n, uint8_t value, int16_t cx,
@@ -1036,7 +1117,8 @@ uint8_t ph_mood_level(ph_mood_t m)
     case PH_MOOD_ALARM:   return 3u;
     case PH_MOOD_SLEEPY:  return 2u;
     case PH_MOOD_LOOK_L:
-    case PH_MOOD_LOOK_R:  return 0u;
+    case PH_MOOD_LOOK_R:
+    case PH_MOOD_LOOK_UP: return 0u;
     case PH_MOOD_ALARM_FLASH: return 3u;
     case PH_MOOD_LISTEN_A:
     case PH_MOOD_LISTEN_B:
@@ -1386,6 +1468,7 @@ const char *ph_mood_name(ph_mood_t m)
         [PH_MOOD_CHEER_A] = "cheer_a", [PH_MOOD_CHEER_B] = "cheer_b",
         [PH_MOOD_SLEEPY_Z1] = "sleepy_z1", [PH_MOOD_SLEEPY_Z2] = "sleepy_z2",
         [PH_MOOD_WARY_B] = "wary_b",   [PH_MOOD_CURIOUS_B] = "curious_b",
+        [PH_MOOD_LOOK_UP] = "look_up",
     };
     return ((unsigned)m < PH_MOOD_N) ? k_name[m] : "?";
 }

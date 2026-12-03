@@ -153,6 +153,10 @@ prv_kind_t prv_classify_name(const char *name, uint8_t len, bool ble)
 static bool flipper_uuid(uint16_t uuid, const char **colour)
 {
     switch (uuid) {
+    /* 0x3080 is the same service on a unit whose shell colour was never
+     * written at the factory: the firmware builds the UUID as 0x3080 OR the
+     * colour, and "unknown" is nought. A Flipper all the same. */
+    case 0x3080: if (colour) *colour = "";            return true;
     case 0x3081: if (colour) *colour = "black";       return true;
     case 0x3082: if (colour) *colour = "white";       return true;
     case 0x3083: if (colour) *colour = "transparent"; return true;
@@ -163,28 +167,28 @@ static bool flipper_uuid(uint16_t uuid, const char **colour)
 /* Pull the pairing "model" or "action" code out of an advertisement, if it is
  * one of the popup-triggering kinds. Returns false when it is not.
  *
- * Apple: company 0x004C, then a type byte. 0x0F is Nearby Action and 0x07 is
- * Proximity Pairing - the two a phone will raise a dialog for. The byte after
- * the length is the action or model, and that is the one that varies wildly
- * under spam and not at all under normal use.
- *
- * Apple's other Continuity types are deliberately NOT here. Nearby Info (0x10)
- * and offline-finding (0x12) are broadcast continuously by every iPhone and
- * every AirTag in the building; counting them would make a busy foyer look
- * like an attack, and a detector that cries wolf in a foyer is one nobody
- * reads in a corridor.
- *
- * Google: service data for 0xFE2C carries a 3-byte model ID; the low byte is
- * enough to measure diversity.
- *
- * Microsoft Swift Pair: company 0x0006 with beacon ID 0x03. The beacon ID is
- * checked because 0x0006 alone is every Microsoft-adjacent device in range
- * announcing something unrelated, and folding those in would inflate the
- * diversity count with ordinary traffic.
- *
- * Samsung: company 0x0075. The EasySetup advertisement behind the Buds and
  * Watch dialogs, and the family the popular spam tools reach for on Android
- * hardware - the one this engine could not see at all. */
+ * hardware - the one this engine could not see at all.
+ *
+ * WHERE THE CODE IS, PER FAMILY. The diversity test counts distinct codes,
+ * so reading the wrong byte does not raise a false alarm - it reads the same
+ * constant from every advertisement and the test never fires. That is what
+ * the Apple branch did until 2026-12-03: it took the byte after the length
+ * for both messages, which is the flags byte of a Nearby Action and the
+ * fixed prefix of a Proximity Pairing. Every spammed action looked like one
+ * action. The layouts, from the published reverse-engineering of Apple's
+ * continuity messages:
+ *
+ *   Nearby Action      0x0F, length, flags, ACTION TYPE, three-byte tag ...
+ *   Proximity Pairing  0x07, length, prefix, DEVICE MODEL (two bytes) ...
+ *
+ * Apple chains several messages in one element, so they are walked; the one
+ * wanted need not be first. Google's is its own published format: a Fast
+ * Pair accessory that wants a pairing dialog advertises exactly its
+ * three-byte model number as service data under 0xFE2C, and nothing else -
+ * anything longer is the account data a pair of earbuds already in use sends
+ * four times a second, which is not a request to pair and used to be counted
+ * as one. */
 static bool pairing_code(const uint8_t *data, uint8_t len, uint8_t *code)
 {
     if (!data || len < 4) {
@@ -202,9 +206,27 @@ static bool pairing_code(const uint8_t *data, uint8_t len, uint8_t *code)
 
         if (type == 0xFF && plen >= 5) {
             const uint16_t company = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
-            if (company == 0x004C && (p[2] == 0x0F || p[2] == 0x07)) {
-                *code = p[4];
-                return true;
+            if (company == 0x004C) {
+                uint8_t q = 2;
+                while ((uint8_t)(q + 1u) < plen) {
+                    const uint8_t mtype = p[q];
+                    const uint8_t mlen = p[q + 1u];
+                    /* The bytes wanted must be in the element; the message
+                     * need not be whole, because a tool that cuts it short
+                     * is still a tool sending it. */
+                    if (mtype == 0x0F && (uint16_t)q + 3u < (uint16_t)plen) {
+                        *code = p[q + 3u];
+                        return true;
+                    }
+                    if (mtype == 0x07 && (uint16_t)q + 4u < (uint16_t)plen) {
+                        *code = (uint8_t)(p[q + 3u] ^ (uint8_t)(p[q + 4u] * 31u));
+                        return true;
+                    }
+                    if ((uint16_t)q + 2u + mlen > (uint16_t)plen) {
+                        break;
+                    }
+                    q = (uint8_t)(q + 2u + mlen);
+                }
             }
             /* Microsoft Swift Pair: beacon ID 0x03, not merely company
              * 0x0006 - see above. */
@@ -218,10 +240,10 @@ static bool pairing_code(const uint8_t *data, uint8_t len, uint8_t *code)
                 return true;
             }
         }
-        if (type == 0x16 && plen >= 5) {
+        if (type == 0x16 && plen == 5) {
             const uint16_t uuid = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
-            if (uuid == 0xFE2C) { /* Google Fast Pair */
-                *code = p[4];
+            if (uuid == 0xFE2C) { /* Google Fast Pair, discoverable */
+                *code = (uint8_t)(p[2] ^ (uint8_t)(p[3] * 31u) ^ (uint8_t)(p[4] * 131u));
                 return true;
             }
         }
@@ -258,15 +280,19 @@ prv_kind_t prv_classify_adv(const uint8_t *data, uint8_t len,
                  *
                  * FFE0 (with its FFE1 characteristic) is the transparent-UART
                  * service that HM-10, CC41-A, AT-09, JDY and MLT-BT05 clones
-                 * all expose; FFF0 is the same idea on the other common clone
-                 * family. Matching it catches a module whose advertising name
+                 * all expose. Matching it catches a module whose advertising name
                  * has been changed - which is a one-line AT command, and the
                  * first thing anybody deploying one quietly would do.
                  *
                  * Still only SERIAL_BRIDGE. The identical part is inside
                  * hobby electronics, scoreboards and door locks, and calling
                  * it a skimmer on this evidence would be inventing intent. */
-                if (uuid == 0xFFE0u || uuid == 0xFFF0u) {
+                /* NOT 0xFFF0. It was matched here as "the other clone
+                 * family", and the Bluetooth SIG has since allocated 0xFFF0
+                 * to a door-credential standard (PKOC); it is also what a
+                 * great many light strips and toys use. A badge reader or a
+                 * lamp is not a serial bridge. */
+                if (uuid == 0xFFE0u) {
                     return PRV_KIND_SERIAL_BRIDGE;
                 }
                 if (flipper_uuid(uuid, colour)) {
@@ -1043,17 +1069,23 @@ void prv_observe_ble(prv_state_t *s, const uint8_t addr[6], const char *name,
  * project and unchanged across the common forks - but checked as ONE of two
  * signals, never as the only one, because a constant in somebody else's source
  * is exactly the kind of thing that changes without warning. */
-/* Hak5's registered OUI. An appliance can be renamed in a minute; the first
- * three bytes of its radio's address are assigned by the IEEE and are what the
- * vendor actually shipped. Sufficient on its own, unlike the name - which is
- * why a renamed Pineapple stopped being invisible.
+/* THE PINEAPPLE'S PREFIX, WHICH IS NOT HAK5'S.
  *
- * Not proof of an attack. A Pineapple on a shelf is a Pineapple on a shelf,
- * and the presence cap in this engine applies to it exactly as it does to a
- * Flipper. */
+ * This said 00:13:37 was "assigned to Hak5 LLC". It is not: the IEEE
+ * register gives it to Orient Power Home Network Ltd., and Hak5 appears in
+ * none of the IEEE's four registries (checked 2026-12-03). It is the prefix
+ * WiFi Pineapples are widely reported to ship with - "1337" - which makes it
+ * a habit of the product and not an assignment to its maker. No Hak5
+ * document states it, so this rests on field reports, and it is kept because
+ * the other holder of the prefix makes powerline adapters that have not been
+ * sold in years: a match is far more likely a Pineapple than one of those.
+ *
+ * It still sees a renamed unit that a name match never could, and it is
+ * still not proof of an attack. A Pineapple on a shelf is a Pineapple on a
+ * shelf, and the presence cap in this engine applies to it exactly as it
+ * does to a Flipper. */
 bool prv_is_hak5_oui(const uint8_t addr[6])
 {
-    /* 00:13:37 - assigned to Hak5 LLC, and no, that is not a coincidence. */
     return addr && addr[0] == 0x00 && addr[1] == 0x13 && addr[2] == 0x37;
 }
 
@@ -1122,12 +1154,45 @@ bool prv_is_devboard_oui(const uint8_t addr[6])
     return false;
 }
 
-bool prv_is_implant_oui(const uint8_t addr[6])
+/* AN ESP8266 RUNNING AN ACCESS POINT.
+ *
+ * The ESP8266 does not give its access point an address of its own: the SDK
+ * takes the station address Espressif was assigned and sets the
+ * locally-administered bit. A chip numbered DC:4F:22 beacons as DE:4F:22, one
+ * numbered 5C:CF:7F as 5E:CF:7F. So the test above, which rightly refuses
+ * made-up addresses, has never seen a single ESP8266 access point - and the
+ * ESP8266 is what the whole Deauther family and most cheap evil portals are
+ * built on.
+ *
+ * One of those derived prefixes, DE:4F:22, was matched here on its own as
+ * "the documented signature of the O.MG cable". It is the access-point
+ * address of every ESP8266 from that block: a Sonoff switch waiting to be
+ * set up read as a cable implant, which is an accusation. See
+ * prv_is_omg_ssid() for what names an O.MG now.
+ *
+ * A phone's hotspot draws a random locally-administered address, and one in
+ * about eighty thousand of those would land on one of these prefixes. That
+ * is the whole false-positive budget, and what it buys is "a dev board",
+ * which is the mildest thing this engine says. */
+bool prv_is_devboard_softap(const uint8_t addr[6])
 {
-    /* DE:4F:22 - the locally-administered form of Espressif's DC:4F:22, and
-     * the documented signature of the O.MG cable family. See the header for
-     * why this is checked separately from the dev-board table. */
-    return addr && addr[0] == 0xDE && addr[1] == 0x4F && addr[2] == 0x22;
+    if (!addr || !(addr[0] & 0x02u) || (addr[0] & 0x01u)) {
+        return false;
+    }
+    const uint8_t base[6] = { (uint8_t)(addr[0] & ~0x02u), addr[1], addr[2],
+                              addr[3], addr[4], addr[5] };
+    return prv_is_devboard_oui(base);
+}
+
+/* THE O.MG CABLE, BY THE ONE THING ITS MAKER PUBLISHES.
+ *
+ * The setup page gives the network a new cable stands up: "O.MG". The whole
+ * name, as written - four bytes that are not a substring of anything likely.
+ * An owner who renames it is not seen here, and is seen as an ESP8266 access
+ * point by the test above, which is what can honestly be said about one. */
+bool prv_is_omg_ssid(const char *ssid, uint8_t len)
+{
+    return ssid && len == 4u && memcmp(ssid, "O.MG", 4) == 0;
 }
 
 uint64_t prv_expiry_us(const prv_device_t *d)
@@ -1265,13 +1330,14 @@ void prv_observe_beacon_on(prv_state_t *s, const uint8_t bssid[6],
      * A dev board offering an open network is the shape of a captive portal,
      * and that earns the classification the name-matching path gives a board
      * that admits what it is. */
-    if (kind == PRV_KIND_NONE && prv_is_implant_oui(bssid)) {
-        /* Checked before the dev-board table: it is the more specific claim,
-         * and the address it matches is one the dev-board test refuses. */
+    if (kind == PRV_KIND_NONE && prv_is_omg_ssid(ssid, ssid_len)) {
+        /* Checked before the dev-board tests: it is the more specific
+         * claim. */
         kind = PRV_KIND_IMPLANT;
     }
 
-    if (kind == PRV_KIND_NONE && prv_is_devboard_oui(bssid)) {
+    if (kind == PRV_KIND_NONE &&
+        (prv_is_devboard_oui(bssid) || prv_is_devboard_softap(bssid))) {
         kind = open_network ? PRV_KIND_ROGUE_AP : PRV_KIND_DEV_BOARD;
     }
 

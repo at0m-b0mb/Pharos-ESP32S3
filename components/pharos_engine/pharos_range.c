@@ -469,12 +469,13 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
             out->t_us = r->t_us;
             b->addr_type = 1; /* random */
             b->adv_type = 0;  /* ADV_IND */
-            /* Flags, then Apple's manufacturer data: a Nearby Action with a
-             * one-byte model - the shape a pairing prompt has on the air. */
+            /* Flags, then Apple's manufacturer data: a Nearby Action - type,
+             * length, action flags, and the action type that the tools vary.
+             * The shape a pairing prompt has on the air. */
             static const uint8_t k_adv[12] = { 0x02, 0x01, 0x06, 0x07, 0xFF, 0x4C,
-                                               0x00, 0x0F, 0x05, 0x00, 0x00, 0x00 };
+                                               0x00, 0x0F, 0x05, 0xC0, 0x00, 0x00 };
             memcpy(b->data, k_adv, sizeof(k_adv));
-            b->data[9] = model;
+            b->data[10] = model;
             b->data_len = (uint8_t)sizeof(k_adv);
         }
         r->emitted++;

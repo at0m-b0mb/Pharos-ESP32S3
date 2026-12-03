@@ -629,6 +629,38 @@ float ph_beam_deg(unsigned from, unsigned to, unsigned n, uint32_t t_ms);
  * exact claim the fading-dot scheme existed to avoid making. */
 uint8_t ph_beam_opa(unsigned from, unsigned to, uint32_t t_ms);
 
+/* HOW WIDE ONE SPAN OF THE BEAM IS, PART-WAY THROUGH A SWEEP.
+ *
+ * The dimming above was written for an opacity, and on this panel an opacity
+ * is the expensive way to say it: changing a style on an arc 392 px across
+ * repaints all 392 px of it, forty times in a sweep, and the radio shares
+ * that processor. Moving an arc's two ends repaints only the slivers they
+ * moved through. So the beam narrows instead - to a third of its width at
+ * the middle of the crossing, back to full as it arrives - which the eye
+ * reads the same way: a thin streak in transit is not lighting the watches
+ * it passes, and a beam opening on arrival is one settling on its target.
+ * Never under three degrees, or the brightest span vanishes mid-sweep. */
+uint8_t ph_beam_width(uint8_t full_deg, unsigned from, unsigned to,
+                      uint32_t t_ms);
+
+/* THE PING: a ring that leaves the listening watch's dot and fades.
+ *
+ * Between hand-overs nothing on the rim moved, and five seconds of a still
+ * picture reads as a device that has stopped. The ping is the smallest thing
+ * that says "this one is listening, now": an outline that grows PH_PING_REACH
+ * pixels out of the dot over PH_PING_MS and is gone by the time it gets
+ * there, then rests. It repaints a patch about fifty pixels square, a few
+ * dozen times every two seconds. */
+#define PH_PING_MS      1100u
+#define PH_PING_REST_MS  900u
+#define PH_PING_REACH     11
+#define PH_PING_OPA      150
+/* How far out the ring is, in pixels, and how strong, at t_ms into a ping.
+ * Opacity comes in steps of eight so the patch is not repainted for a
+ * difference nobody can see. Both are zero from PH_PING_MS on. */
+uint8_t ph_ping_pad(uint32_t t_ms);
+uint8_t ph_ping_opa(uint32_t t_ms);
+
 /* ---- the pulse -------------------------------------------------------
  *
  * PHAROS_DISP_HISTORY seconds of activity as straight vertical bars.
@@ -720,6 +752,7 @@ typedef enum {
     PH_MOOD_SLEEPY_Z2, /* ...and a Z                                          */
     PH_MOOD_WARY_B,    /* wary, eyes darting                                  */
     PH_MOOD_CURIOUS_B, /* curious, with a question mark                       */
+    PH_MOOD_LOOK_UP,   /* calm, glancing up: the beam is overhead             */
     PH_MOOD_N,
 } ph_mood_t;
 
@@ -751,6 +784,40 @@ ph_mood_t ph_mood_of(bool watching, bool fence_ok, uint8_t verdict,
  * from, so animation can never change what the face is saying. */
 ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms);
 
+/* THE GLANCE AT A HAND-OVER.
+ *
+ * When the radio passes to another watch the beam swings to it, and for
+ * PH_GLANCE_MS the keeper looks the way the beam went. Only a keeper that is
+ * simply calm does this: `frame` comes back unchanged unless it is
+ * PH_MOOD_CALM, so a blink, a scene, a hello and every mood that carries a
+ * verdict are left exactly as they were, and the glance - being one of the
+ * calm frames - can never change what the face is saying. A watch nearly
+ * straight overhead (inside PH_GLANCE_DEAD_DEG of 12 o'clock) is looked UP
+ * at: the beam passes over the keeper's own head there, and left or right
+ * would be the wrong answer.
+ *
+ * bearing_deg is the watch's bearing, clockwise from 12, any multiple of a
+ * turn; since_ms is how long ago the hand-over began. */
+#define PH_GLANCE_MS       900u
+#define PH_GLANCE_DEAD_DEG 20
+ph_mood_t ph_mood_glance(ph_mood_t frame, int bearing_deg, uint32_t since_ms);
+
+/* HOW LONG THE SPLASH IS HELD, and what it calls the firmware.
+ *
+ * The intro (ring, keeper waking, name, version, fence) runs for about a
+ * second and a half; the rest is time to read it.
+ *
+ * ph_version_short() turns what the build system knows - "v4.4.0", or
+ * "v4.4.0-20-g7274cdf-dirty" for a build twenty commits past its tag - into
+ * what fits under the name: "v4.4.0", "v4.4.0+20". A build that is past its
+ * tag says so; a bare "+" means changed but not counted (a dirty tree on the
+ * tag itself). The splash used to carry a version typed into the source, and
+ * it was eleven releases stale. */
+#define PH_SPLASH_HOLD_MS 1900u
+/* ...and how long it takes to dim away before the first page is drawn. */
+#define PH_SPLASH_FADE_MS 240u
+void ph_version_short(const char *full, char *out, size_t cap);
+
 /* "calm", "alarm"... for the console and the screen sweep. */
 const char *ph_mood_name(ph_mood_t m);
 
@@ -767,15 +834,35 @@ const char *ph_mood_name(ph_mood_t m);
 #define PH_KEEPER_Y    (-62)
 
 /* How far the keeper floats, up and down, over one breath. Whole pixels on
- * purpose: LVGL only repaints when the position actually changes, so a 3 px
- * float over 2.8 s costs about four small repaints a second, not twenty. */
-#define PH_KEEPER_FLOAT   3
-#define PH_KEEPER_BREATH_MS 2800u
+ * purpose: LVGL only repaints when the position actually changes.
+ *
+ * "Small repaints" is what this said, at 3 px over 2.8 s, and measured on
+ * the board (2026-12-03, one effect at a time) it was the dearest thing on
+ * the home page by a long way: the keeper is the largest object there, each
+ * repaint of it ran past fifty milliseconds, and with the float alone on,
+ * 12% of all frames were that slow against 3% with it off. Eased motion
+ * bunches the steps in the middle of the swing, so they came faster than
+ * they could be drawn. 2 px over 3.6 s is under half the repaints and
+ * spreads them out; on the glass it still breathes. */
+#define PH_KEEPER_FLOAT   2
+#define PH_KEEPER_BREATH_MS 3600u
 
 /* The boot splash: the hello, big. */
 #define PH_KEEPER_BIG_W 168
 #define PH_KEEPER_BIG_H 220
 #define PH_SPLASH_KEEPER_Y (-66)
+/* Under the keeper: the name, whether the device could show it is
+ * receive-only, and what build this is. The long line has the wider row and
+ * the short one the narrow row near the bottom of the ring; they were the
+ * other way round, and the fence line ran into the ring at both ends. The
+ * host suite holds each line inside the ring with room to spare, for both
+ * things the fence line can say. */
+#define PH_SPLASH_NAME_Y   78
+#define PH_SPLASH_FENCE_Y  118
+#define PH_SPLASH_VER_Y    148
+#define PH_SPLASH_RING_GAP 12
+#define PH_SPLASH_FENCE_OK  "RECEIVE-ONLY FENCE CLEAN"
+#define PH_SPLASH_FENCE_BAD "FENCE NOT PROVEN"
 
 /* THE ROOM, laid out round the keeper: the verdict word under it, then two
  * lines the keeper "says" - what is happening, and what to do about it - then

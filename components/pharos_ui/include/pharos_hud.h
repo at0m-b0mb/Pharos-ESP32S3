@@ -386,6 +386,17 @@ void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx,
 
 /* The boot splash and the `screen test` command. */
 void pharos_hud_splash(const char *version, bool fence_clean);
+
+/* Switch home-page effects off, one bit each (0 = all on, which is normal).
+ * A bench control: `screen fx <mask>` on the console, so the cost of each
+ * effect to the frame time and to the radio can be measured one at a time. */
+#define PHAROS_HUD_FX_PING   0x01u /* the ring leaving the listening dot  */
+#define PHAROS_HUD_FX_SWEEP  0x02u /* the beam travelling between watches */
+#define PHAROS_HUD_FX_POP    0x04u /* the dot growing as the beam lands   */
+#define PHAROS_HUD_FX_GLANCE 0x08u /* the keeper looking where it went    */
+#define PHAROS_HUD_FX_FLOAT  0x10u /* the keeper's slow float             */
+#define PHAROS_HUD_FX_DIP    0x20u /* pages changing in the dark          */
+void pharos_hud_fx_off(uint32_t mask);
 void pharos_hud_toast(const char *msg);
 /* Housekeeping for a page nobody is repainting (the drawer): times out the
  * toast. Call with the display lock held. */

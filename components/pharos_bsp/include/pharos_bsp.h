@@ -98,6 +98,26 @@ bool pharos_bsp_orientation(int16_t *pitch_cdeg, int16_t *roll_cdeg);
  * timeout_ms < 0 waits forever. Returns false if the lock was not taken (or
  * there is no display on this build), in which case do NOT touch LVGL. */
 bool pharos_bsp_display_lock(int timeout_ms);
+
+/* Change a page in the dark. Call with the display lock held, having just
+ * made a change that redraws the whole screen: the panel goes black as LVGL
+ * starts that frame and fades back to the set brightness once the frame is
+ * on the glass, so the page is never watched arriving strip by strip. Does
+ * nothing on a build with no panel, and nothing if no frame follows. */
+void pharos_bsp_dip(void);
+
+/* Dim the panel to black over `ms`, for a page change that is in no hurry
+ * (the splash leaving). Call with the display lock held; it returns at once.
+ * Follow it with the change and pharos_bsp_dip(); if none comes the panel
+ * lights again by itself inside a second. */
+void pharos_bsp_fade_out(uint32_t ms);
+
+/* How long LVGL has been taking to draw and send a frame since this was last
+ * asked: the longest in milliseconds, how many ran past fifty, and how many
+ * frames that drew anything there were. Reading it clears it. A frame is
+ * drawn with the display lock held, so the longest frame is the longest a
+ * paint can have been kept waiting. All zero on a build with no panel. */
+void pharos_bsp_refresh_stats(uint32_t *max_ms, uint32_t *slow, uint32_t *frames);
 void pharos_bsp_display_unlock(void);
 
 #ifdef __cplusplus
