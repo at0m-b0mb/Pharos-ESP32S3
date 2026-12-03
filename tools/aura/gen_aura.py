@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the glow behind the keeper: one small alpha map.
+"""Make the glow behind the keeper: one alpha map, in flash.
 
     python3 tools/aura/gen_aura.py
 
@@ -23,13 +23,15 @@ wide, and here the level is reached at the middle of its band and ramps to
 the next. Seven was chosen because the eye stopped finding the steps; now
 there are none to find.
 
-WHY IT IS A THIRD OF THE SIZE IT IS DRAWN. Nothing in this build is "only in
-flash": the app runs from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM), so every
-const byte is a byte off the PSRAM heap, and that heap is what is left of 8 MB
-after a 6.5 MB app - about 560 KB. At full size this map was 90 KB of it and
-the screenshot tool, which needs 434 KB in one piece, stopped working. A glow
-has no detail to lose, so it is stored at one pixel in SCALE and LVGL draws
-it enlarged: 10 KB.
+SCALE, AND WHY IT IS 1. The map can be stored at one pixel in SCALE and drawn
+enlarged, and for a while it was: read-only data used to be copied into PSRAM
+at boot (CONFIG_SPIRAM_RODATA), so a const byte was a byte off a heap of
+560 KB, and at full size this map broke the screenshot tool. Stored at a
+third it was 10 KB - and cost 40 ms a redraw, because an enlarged image goes
+through LVGL's transform and a plain one is a masked fill (13 ms). Read-only
+data now stays in flash (see sdkconfig.defaults), 90 KB of flash is nothing,
+and the map is stored at the size it is drawn. SCALE is kept for the day
+that changes back.
 
 The radius is PS_AURA_R, read from pharos_style.h so the two cannot drift, and
 the generated file refuses to compile if it does.
@@ -43,7 +45,7 @@ ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 STYLE_H = os.path.join(ROOT, "components", "pharos_ui", "include", "pharos_style.h")
 OUT_C = os.path.join(ROOT, "components", "pharos_ui", "img", "pharos_aura_img.c")
 
-SCALE = 3   # one stored pixel is SCALE x SCALE on the glass
+SCALE = 1   # one stored pixel is SCALE x SCALE on the glass
 
 # (radius, opacity of 255, tint percent) - outermost first, as they were drawn.
 DISCS = [(None, 28, 16), (134, 32, 20), (118, 36, 24), (102, 40, 28),
@@ -99,7 +101,7 @@ def main():
                 " * script and regenerate.\n"
                 " *\n"
                 " * The glow behind the keeper, as how much of the verdict colour\n"
-                " * belongs at each pixel - at one pixel in %d, to be drawn enlarged.\n"
+                " * belongs at each pixel, at one stored pixel in %d on the glass.\n"
                 " * pharos_hud.c draws it with a recolour. */\n"
                 "#include \"lvgl.h\"\n"
                 "#include \"pharos_style.h\"\n\n"

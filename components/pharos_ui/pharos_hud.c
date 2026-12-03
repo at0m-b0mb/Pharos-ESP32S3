@@ -131,7 +131,7 @@ static int s_batt_last = -2;
 static pharos_batt_mode_t s_batt_mode = PHAROS_BATT_AUTO;   /* the permanent receive-only pip */
 static lv_obj_t *s_toast;
 
-/* The aura: one small picture of a glow, whose COLOUR is the verdict.
+/* The aura: one picture of a glow, in flash, whose COLOUR is the verdict.
  * See aura_build() for the seven discs it used to be and what they cost. */
 extern const lv_image_dsc_t pharos_aura_img; /* img/pharos_aura_img.c */
 static lv_obj_t *s_aura;
@@ -834,11 +834,13 @@ static void aura_build(lv_obj_t *parent)
      * there are no bands left to resolve), drawn in a single pass in
      * whatever colour the verdict is.
      *
-     * AND IT IS STORED SMALL AND DRAWN LARGE. "Const, so it costs no RAM" is
-     * not true of this build - the app runs from PSRAM, so a const byte is a
-     * byte off that heap - and at full size the map was 90 KB of the 560
-     * there are. A glow has no detail to lose: it is kept at a third of its
-     * size and enlarged here, whatever the script chose. */
+     * AT THE SIZE IT IS DRAWN, because a plain alpha map is a masked fill
+     * and an enlarged one goes through LVGL's transform: 13 ms against 40,
+     * measured. It is 90 KB, and that is only affordable because read-only
+     * data stays in flash now (see sdkconfig.defaults) - while the app was
+     * copied into PSRAM at boot the same 90 KB broke the screenshot tool.
+     * The scale is still worked out from the picture, so the script can
+     * store it smaller again without this line changing. */
     s_aura = lv_image_create(parent);
     lv_obj_remove_flag(s_aura, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(s_aura, LV_OBJ_FLAG_CLICKABLE);
