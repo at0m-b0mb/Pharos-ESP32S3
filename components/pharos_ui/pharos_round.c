@@ -19,6 +19,57 @@ pr_point_t pr_polar(int16_t r, float deg)
     return pr_polar_at(PR_CX, PR_CY, r, deg);
 }
 
+pr_rect_t pr_sector_box(int16_t r0, int16_t r1, float deg, float sweep,
+                        int16_t pad)
+{
+    if (sweep < 0.0f) {
+        deg += sweep;
+        sweep = -sweep;
+    }
+    if (sweep > 360.0f) {
+        sweep = 360.0f;
+    }
+    if (r0 > r1) {
+        const int16_t t = r0;
+        r0 = r1;
+        r1 = t;
+    }
+    int x0 = 32767, y0 = 32767, x1 = -32768, y1 = -32768;
+    /* The four corners of the band... */
+    const float ends[2] = { deg, deg + sweep };
+    const int16_t radii[2] = { r0, r1 };
+    for (unsigned e = 0; e < 2; e++) {
+        for (unsigned k = 0; k < 2; k++) {
+            const pr_point_t p = pr_polar(radii[k], ends[e]);
+            if (p.x < x0) x0 = p.x;
+            if (p.x > x1) x1 = p.x;
+            if (p.y < y0) y0 = p.y;
+            if (p.y > y1) y1 = p.y;
+        }
+    }
+    /* ...and wherever its outer edge passes 12, 3, 6 or 9 o'clock, which is
+     * where a circle reaches furthest and no corner is. */
+    const float first = ceilf(deg / 90.0f) * 90.0f;
+    for (float c = first; c <= deg + sweep; c += 90.0f) {
+        const pr_point_t p = pr_polar(r1, c);
+        if (p.x < x0) x0 = p.x;
+        if (p.x > x1) x1 = p.x;
+        if (p.y < y0) y0 = p.y;
+        if (p.y > y1) y1 = p.y;
+    }
+    x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > PR_W - 1) x1 = PR_W - 1;
+    if (y1 > PR_H - 1) y1 = PR_H - 1;
+    pr_rect_t r;
+    r.x = (int16_t)x0;
+    r.y = (int16_t)y0;
+    r.w = (int16_t)(x1 >= x0 ? x1 - x0 + 1 : 0);
+    r.h = (int16_t)(y1 >= y0 ? y1 - y0 + 1 : 0);
+    return r;
+}
+
 float pr_radius_of(int16_t x, int16_t y)
 {
     const float dx = (float)x - (float)PR_CX;

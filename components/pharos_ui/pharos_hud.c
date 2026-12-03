@@ -131,12 +131,10 @@ static int s_batt_last = -2;
 static pharos_batt_mode_t s_batt_mode = PHAROS_BATT_AUTO;   /* the permanent receive-only pip */
 static lv_obj_t *s_toast;
 
-/* The aura: three nested discs whose COLOUR is the verdict. Opacity is fixed
- * at build time and never touched, so changing the verdict invalidates three
- * fills and nothing else. A radial gradient would be one object and would
- * recompute every frame; this is the cheap way to get a soft falloff. */
-#define AURA_N 7
-static lv_obj_t *s_aura[AURA_N];
+/* The aura: one small picture of a glow, whose COLOUR is the verdict.
+ * See aura_build() for the seven discs it used to be and what they cost. */
+extern const lv_image_dsc_t pharos_aura_img; /* img/pharos_aura_img.c */
+static lv_obj_t *s_aura;
 static uint32_t s_aura_rgb = 0xFFFFFFFFu;
 
 /* The card's one button: its touch target (the pill itself is s_c_act). */
@@ -255,6 +253,19 @@ static const uint8_t k_beam_opa[HOME_BEAM_BANDS] = { 7, 18, 45, 115 };
 #define HOME_BEAM_R0 (PD_RING_DOT_R - HOME_BEAM_HALF)
 #define HOME_BEAM_R1 (PD_RING_DOT_R + HOME_BEAM_HALF)
 static lv_obj_t *s_h_beam[HOME_BEAM_BANDS];
+/* THE BEAM LIVES IN A BOX THAT FOLLOWS IT.
+ *
+ * An arc is drawn by masking every row of the circle it is part of: the
+ * four spans of the beam light a few degrees of the rim and were each paid
+ * for as a ring 386 px across - 111 ms of the home page's 327, measured on
+ * the board with the beam hidden and shown. A child is clipped to its
+ * parent, so the spans are children of a box kept just big enough to hold
+ * them (pr_sector_box), and each stays where it always was by being placed
+ * at minus the box's own position. The rounded ends reach half the band's
+ * width past the span, which is what the pad is for. */
+#define HOME_BEAM_PAD (HOME_BEAM_HALF + 2)
+static lv_obj_t *s_h_beam_box;
+static pr_rect_t s_h_beam_rect;
 static int s_h_beam_at = -1;
 static unsigned s_h_beam_n; /* the ring size the beam was aimed for */
 /* THE HAND-OVER, AS A MOVEMENT.
@@ -800,30 +811,46 @@ static void set_line_scroll(lv_obj_t *o, int16_t dy, ps_type_t max,
 
 static void aura_build(lv_obj_t *parent)
 {
-    /* FIVE LAYERS, NOT THREE. Three showed as three visible rings on the
-     * first render - a 66 px step between discs is a hard edge, not a
-     * falloff. Five at ~33 px with gentler opacity reads as a glow. */
-    /* SEVEN LAYERS. Three showed as three rings; five still stepped
-     * visibly on a 300 px disc. Seven at ~20 px with a shallow opacity ramp
-     * is below the point the eye resolves a band. */
-    const int r[AURA_N] = { PS_AURA_R, 134, 118, 102, 86, 70, 54 };
-    const uint8_t opa[AURA_N] = { 28, 32, 36, 40, 44, 48, 52 };
-    for (unsigned i = 0; i < AURA_N; i++) {
-        s_aura[i] = mk_surface(parent, r[i] * 2, r[i] * 2, 0, 0,
-                               ps_tint(PS_GOOD, 42), opa[i], LV_RADIUS_CIRCLE);
-    }
+    /* IT WAS SEVEN DISCS, AND THEY WERE A THIRD OF THE HOME PAGE.
+     *
+     * Three translucent discs showed as three rings, five still stepped, and
+     * seven at 20 px apart was below what the eye resolves - so seven it was,
+     * each one a rounded fill LVGL masks row by row, stacked so that the
+     * middle of the glass was painted seven times over. Measured on the
+     * board, with each part of the home page hidden in turn: 109 ms of a
+     * 327 ms redraw was this glow. That redraw is the dark moment at every
+     * arrival on the home page, and the owner saw it.
+     *
+     * The seven composited over black come to one number per radius - the
+     * same hue at 24% in the middle falling to 2% at the edge - and a number
+     * per pixel is a picture. So it is one: an alpha map made by
+     * tools/aura/gen_aura.py from those same seven levels (joined up, so
+     * there are no bands left to resolve), drawn in a single pass in
+     * whatever colour the verdict is.
+     *
+     * AND IT IS STORED SMALL AND DRAWN LARGE. "Const, so it costs no RAM" is
+     * not true of this build - the app runs from PSRAM, so a const byte is a
+     * byte off that heap - and at full size the map was 90 KB of the 560
+     * there are. A glow has no detail to lose: it is kept at a third of its
+     * size and enlarged here, whatever the script chose. */
+    s_aura = lv_image_create(parent);
+    lv_obj_remove_flag(s_aura, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_aura, LV_OBJ_FLAG_CLICKABLE);
+    lv_image_set_src(s_aura, &pharos_aura_img);
+    lv_image_set_scale(s_aura, (uint32_t)(256 * 2 * PS_AURA_R) / pharos_aura_img.header.w);
+    lv_obj_set_style_image_recolor(s_aura, lv_color_hex(PS_GOOD), 0);
+    lv_obj_center(s_aura);
 }
 
 static void aura_set(uint32_t rgb)
 {
     if (rgb == s_aura_rgb) return; /* the whole point: verdicts change rarely */
     s_aura_rgb = rgb;
-    /* Mixed towards black so the hero text stays the brightest thing inside
-     * it. An aura at full strength turns the word into a silhouette. */
-    const uint8_t mix[AURA_N] = { 16, 20, 24, 28, 33, 38, 44 };
-    for (unsigned i = 0; i < AURA_N; i++) {
-        set_bg(s_aura[i], ps_tint(rgb, mix[i]));
-    }
+    /* The picture holds how strong; this is only which colour. It never
+     * comes near full strength, so the hero text stays the brightest thing
+     * inside it - an aura at full strength turns the word into a
+     * silhouette. */
+    lv_obj_set_style_image_recolor(s_aura, lv_color_hex(rgb), 0);
 }
 
 static void split_two(const char *s, unsigned cap_a, unsigned cap_b,
@@ -1000,6 +1027,31 @@ static void arc_move(lv_obj_t *arc, int a0, int w)
 static void beam_place(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
 {
     const int deg = (int)(ph_beam_deg(from, to, n, t_ms) + 0.5f);
+    /* The box first, round the widest span, so that everything the spans
+     * then invalidate is measured from where they now are. */
+    if (s_h_beam_box) {
+        int lo = deg, hi = deg;
+        for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
+            const int w = (int)ph_beam_width(k_beam_deg[i], from, to, t_ms);
+            if (deg - w / 2 < lo) lo = deg - w / 2;
+            if (deg - w / 2 + w > hi) hi = deg - w / 2 + w;
+        }
+        const pr_rect_t r = pr_sector_box(HOME_BEAM_R0, HOME_BEAM_R1, (float)lo,
+                                          (float)(hi - lo), HOME_BEAM_PAD);
+        if (r.x != s_h_beam_rect.x || r.y != s_h_beam_rect.y ||
+            r.w != s_h_beam_rect.w || r.h != s_h_beam_rect.h) {
+            s_h_beam_rect = r;
+            lv_obj_set_pos(s_h_beam_box, r.x, r.y);
+            lv_obj_set_size(s_h_beam_box, r.w, r.h);
+            for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
+                if (s_h_beam[i]) {
+                    lv_obj_set_pos(s_h_beam[i], PR_CX - HOME_BEAM_R1 - r.x,
+                                   PR_CY - HOME_BEAM_R1 - r.y);
+                }
+            }
+            lv_obj_update_layout(s_h_beam_box);
+        }
+    }
     for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
         if (!s_h_beam[i]) continue;
         /* lv_arc angles run from 3 o'clock; pharos bearings run from 12.
@@ -1138,7 +1190,7 @@ static void page_show(hud_page_t want)
     /* The aura belongs to HOME and LIVE. On BROWSE and DETAIL it would be
      * colour with nothing to say. */
     const bool aura_on = (want == PAGE_HOME || want == PAGE_CARD);
-    for (unsigned i = 0; i < AURA_N; i++) show(s_aura[i], aura_on);
+    show(s_aura, aura_on);
     show(s_tell, want != PAGE_SPLASH && want != PAGE_BARS);
     batt_place(want);
     zones_mode(want == PAGE_DETAIL || want == PAGE_STORY);
@@ -1429,7 +1481,7 @@ bool pharos_hud_create(void)
 
     /* The aura sits under every page, built first so it composites beneath. */
     aura_build(scr);
-    for (unsigned i = 0; i < AURA_N; i++) show(s_aura[i], false);
+    show(s_aura, false);
 
     for (unsigned i = 0; i < PAGE_N; i++) {
         s_page[i] = mk_box(scr);
@@ -1576,6 +1628,9 @@ bool pharos_hud_create(void)
         s_h_ring  = NULL;
 
         /* The beam, UNDER everything, so the dots sit in it. */
+        s_h_beam_box = mk_box(p);
+        s_h_beam_rect = (pr_rect_t){ 0, 0, 0, 0 };
+        lv_obj_set_size(s_h_beam_box, 0, 0);
         for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
             /* All four spans share the rim band; see HOME_BEAM_R0. */
             const int a = HOME_BEAM_R0;
@@ -1586,8 +1641,10 @@ bool pharos_hud_create(void)
              * lv_arc_set_angles() sets the sweep explicitly at paint; the
              * value only has to be non-zero for there to be an indicator
              * at all. */
-            s_h_beam[i] = mk_arc(p, b * 2, b - a, C_ACCENT, 100, 0,
+            s_h_beam[i] = mk_arc(s_h_beam_box, b * 2, b - a, C_ACCENT, 100, 0,
                                  k_beam_deg[i]);
+            /* Placed, not centred: see s_h_beam_box. */
+            lv_obj_set_align(s_h_beam[i], LV_ALIGN_TOP_LEFT);
             /* ROUNDED ENDS, NOW THAT THE BANDS NEST BY ANGLE.
              *
              * Square ends were right while the bands were stacked radially

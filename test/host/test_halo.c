@@ -1292,6 +1292,52 @@ static void test_every_check_has_plain_words_that_fit(void)
           "no verdict yet is LISTENING, never ALL QUIET");
 }
 
+static void test_the_beams_box_holds_the_beam_and_little_else(void)
+{
+    /* The box the beam is clipped to. Too small and the beam is cut off at
+     * some bearing nobody looked at; too big and it is the whole ring again,
+     * which is the cost the box exists to avoid. */
+    const int16_t r0 = 163, r1 = 193;
+    for (int deg = -400; deg <= 760; deg += 7) {
+        for (int sweep = 3; sweep <= 60; sweep += 3) {
+            const pr_rect_t b = pr_sector_box(r0, r1, (float)deg, (float)sweep, 0);
+            int x0 = 9999, y0 = 9999, x1 = -9999, y1 = -9999;
+            for (float a = (float)deg; a <= (float)(deg + sweep) + 0.001f; a += 0.25f) {
+                for (int16_t r = r0; r <= r1; r = (int16_t)(r + (r1 - r0))) {
+                    const pr_point_t p = pr_polar(r, a);
+                    CHECK(p.x >= b.x && p.x < b.x + b.w && p.y >= b.y && p.y < b.y + b.h,
+                          "the beam at %d+%d leaves its box at %.2f", deg, sweep, (double)a);
+                    if (p.x < x0) x0 = p.x;
+                    if (p.x > x1) x1 = p.x;
+                    if (p.y < y0) y0 = p.y;
+                    if (p.y > y1) y1 = p.y;
+                }
+            }
+            CHECK(b.x >= x0 - 1 && b.y >= y0 - 1 && b.x + b.w - 1 <= x1 + 1 &&
+                  b.y + b.h - 1 <= y1 + 1,
+                  "the box at %d+%d is bigger than the beam in it", deg, sweep);
+        }
+    }
+    /* Padded, it grows by the pad and never leaves the glass. */
+    const pr_rect_t tight = pr_sector_box(r0, r1, 10.0f, 26.0f, 0);
+    const pr_rect_t loose = pr_sector_box(r0, r1, 10.0f, 26.0f, 17);
+    CHECK_EQ(loose.x, tight.x - 17);
+    CHECK_EQ(loose.w, tight.w + 34);
+    const pr_rect_t edge = pr_sector_box(200, 233, 80.0f, 20.0f, 40);
+    CHECK(edge.x + edge.w <= PR_W && edge.y >= 0 && edge.y + edge.h <= PR_H,
+          "a padded box ran off the panel");
+    /* Given backwards, or the wrong way round, it is the same band. */
+    const pr_rect_t back = pr_sector_box(r1, r0, 36.0f, -26.0f, 0);
+    CHECK_EQ(back.x, tight.x);
+    CHECK_EQ(back.y, tight.y);
+    CHECK_EQ(back.w, tight.w);
+    CHECK_EQ(back.h, tight.h);
+    /* A whole turn is the whole ring. */
+    const pr_rect_t all = pr_sector_box(r0, r1, 5.0f, 360.0f, 0);
+    CHECK_EQ(all.w, 2 * r1 + 1);
+    CHECK_EQ(all.h, 2 * r1 + 1);
+}
+
 static void test_the_beam_narrows_in_transit_and_never_vanishes(void)
 {
     /* At rest, and once arrived, every span is exactly its own width. */
@@ -1515,6 +1561,7 @@ void test_halo(void)
     test_the_filter_defaults_closed_enough();
     test_glyphs_stay_in_their_box();
     test_the_beam_points_where_it_should();
+    test_the_beams_box_holds_the_beam_and_little_else();
     test_the_beam_narrows_in_transit_and_never_vanishes();
     test_the_ping_leaves_the_dot_and_is_gone();
     test_the_keeper_glances_only_when_simply_calm();
