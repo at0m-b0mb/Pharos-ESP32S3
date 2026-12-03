@@ -450,7 +450,8 @@ What to expect:
 - Everything a drill raises is marked. Card titles are prefixed `DRILL - `, the card says "this is only a drill" and the front page says "this is a drill - all is well". In scenarios 0-5 the networks are named `DRILL-NET`.
 - A drill is heard by the detector on screen and by every armed detector. A scenario aimed at a detector that is switched off (Probe, by default) raises nothing until you arm it or open it.
 - The interrupt rule in section 1 applies unchanged, so the pairing-spam drill ends as a possible attack on the front page, not an interrupt.
+- The two handshake drills play on networks of their own (`DRILL-NET 1` to `4`), which announce no management-frame protection. The other drills' home network announces it, and Harvest discounts a forced rejoin on a network that does, for ten minutes: on one shared address the handshake grab was never called after another drill.
 - The Bluetooth drill is thinned by the scan that is really running, so it is overheard at a tenth of the air until Rival takes its turn, as it would be in a room.
-- After `drill stop`, or when the script ends, the findings stay marked while the detectors' windows drain and are then cleared with the toast "drill over": about 25 seconds for most Wi-Fi drills, 65 for the Bluetooth one, 135 for the two handshake ones.
+- After `drill stop`, or when the script ends, the findings stay marked while the detectors' windows drain and are then cleared with the toast "drill over": about 25 seconds for most Wi-Fi drills, 65 for the Bluetooth one, 125 for the fake-network flood, 135 for the two handshake ones. A drill started while an earlier one is still waiting to be cleared puts that clearing off until it is stopped itself.
 
 The **Footprint** page has its own drill button (`NEXT DRILL` / `GO LIVE`) that steps through scenarios 0-5 and labels the result "drill, not this room".

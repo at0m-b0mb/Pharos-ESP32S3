@@ -65,6 +65,25 @@ void pr_range_init(pr_range_t *r, const pr_config_t *cfg)
         /* The same copy on the address its radio was built with. */
         set_mac(r->twin_bssid, 0x24, 0x0A, 0xC4, 0x10, 0x20, 0x31);
     }
+    if (cfg->scenario == PR_SCENARIO_HS_GRAB || cfg->scenario == PR_SCENARIO_PMKID) {
+        /* THE TWO HANDSHAKE DRILLS HAVE NETWORKS OF THEIR OWN.
+         *
+         * They are played against a network with no management-frame
+         * protection, because that is the network both attacks work on, and
+         * their beacons say so. But they said it from the estate's address
+         * - the one the calm, roaming, twin, flood and bait drills beacon
+         * as a PROTECTED network. Harvest believes a network's protection
+         * for ten minutes, and rightly discounts a forced rejoin on a
+         * network that showed it: so the handshake grab, played inside ten
+         * minutes of any of those five, was held at SUSPECTED and never
+         * called, on a device that calls it in seconds from a cold start.
+         * Somebody trying the drills one after another saw a detector that
+         * did not work.
+         *
+         * One address cannot be both networks. These are the unprotected
+         * ones, and they get their own. */
+        set_mac(r->ap_bssid, 0xAC, 0x22, 0x0B, 0x10, 0x21, 0x30);
+    }
     set_mac(r->victim,     0x3C, 0x71, 0xBF, 0xAA, 0xBB, 0xCC);
     set_mac(r->attacker,   0x02, 0x66, 0x6E, 0x00, 0x00, 0x99);
     set_mac(r->phone,      0x9A, 0x11, 0x22, 0x33, 0x44, 0x55); /* randomised */
@@ -261,9 +280,19 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
             if (++r->emitted >= 16) { r->phase = 1; r->emitted = 0; }
             return true;
         }
+        /* The storm is over: on to the stampede, in this same call. This
+         * used to answer "here is a frame" without writing one. A caller
+         * that had kept the last frame untouched played it twice, which
+         * nobody noticed; the device, which re-stamps each frame with the
+         * real clock as it feeds it, was left holding a frame "due" as many
+         * seconds into the drill as the device had been switched on. The
+         * drill stopped there, and the clients' return, which is half of
+         * what it teaches, was never played on the glass. */
+        if (r->phase == 1 && r->emitted >= 60 + (uint32_t)inten / 2u) {
+            r->phase = 2;
+            r->emitted = 0;
+        }
         if (r->phase == 1) {
-            const uint32_t total = 60 + (uint32_t)inten / 2u;
-            if (r->emitted >= total) { r->phase = 2; r->emitted = 0; return true; }
             r->t_us += 12000;
             r->atk_seq = (uint16_t)((r->atk_seq + 1) & 0x0FFF);
             /* Unprotected, on a network that requires protection. Broadcast

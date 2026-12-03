@@ -151,9 +151,28 @@ reason read four bytes early. A disconnect tool that sets the retry bit
 escapes Watch's frozen-counter test. Sentinel never admits a 65th radio.
 Repeated attack episodes each announce, with no limit on how often.
 
-**Also:** `drill` scores are unchanged for the eleven existing drills;
-the fuzz harness reads the new WPA-element parser; the host suite went
-from 1,469,729 checks to 4,179,858.
+**Four faults in the drills, found by playing all of them on the board
+for this release.** The proven-forgery drill (`drill 3`) stopped at the
+end of its storm and never played the clients coming back: at that point
+the scenario answered "here is a frame" without writing one, and the
+device was left holding the last frame with a time from the wrong clock.
+A drill started within half a minute of stopping another had its card
+wiped mid-run by the first one's delayed clean-up, and what the engines
+still held came back as a second alert. And the fake-network drill's
+leftovers outlived its clean-up: Mirage needs 111 s to let go of seven
+hundred names, the clean-up came at 25, and the remainder was noted again
+without the drill's mark. And the handshake-grab drill (`drill 9`) was
+never called if any of five other drills had been played in the ten
+minutes before it: it disconnected clients of the address those drills
+beacon as a protected network, and Harvest rightly discounts a forced
+rejoin on a network that showed 802.11w. From a cold start it was called
+in seconds, which is the only way it had ever been tested. The two
+handshake drills now play on networks of their own. Each scenario is held
+to writing every frame it announces, and both handshake drills are played
+after every other drill.
+
+**Also:** the fuzz harness reads the new WPA-element parser; the host
+suite went from 1,469,729 checks to 4,180,094.
 
 ## v4.5.0 - the whole ring listens
 

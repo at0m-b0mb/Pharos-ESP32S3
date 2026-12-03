@@ -36,6 +36,13 @@ static uint64_t drill_tail_us(void)
         return 130000000ull;
     case PR_SCENARIO_PAIR_SPAM:
         return 60000000ull;
+    case PR_SCENARIO_BEACON_FLOOD:
+        /* Mirage halves what it has counted every twelve seconds, and the
+         * drill's seven hundred names take until 111 s after the last one
+         * to fall out of SUSPICIOUS (the same on the board and replayed at
+         * the desk). At the default twenty the wipe came first and the
+         * remainder was noted again without the drill's mark. */
+        return 120000000ull;
     default:
         return 20000000ull;
     }
@@ -199,7 +206,8 @@ void pharos_ui_drill_stop(void)
     s_drill_have = false;
     s_drill_end_us = now;               /* still in effect while windows drain */
     /* Five seconds past the tail (see drill_tail_us): 25 s for most Wi-Fi
-     * drills, 65 s for the Bluetooth one, 135 s for the two handshake ones. */
+     * drills, 65 s for the Bluetooth one, 125 s for the fake-network flood,
+     * 135 s for the two handshake ones. */
     s_drill_clear_us = now + drill_tail_us() + 5000000ull;
     if (s_drill_carry_us > s_drill_clear_us) {
         s_drill_clear_us = s_drill_carry_us; /* an earlier drill needs longer */
