@@ -21,11 +21,24 @@
  * ring's own turns, the finding was still standing up to 39 s after the
  * last prompt. Sixty leaves room; anything shorter and a stopped drill's
  * finding is wiped while the verdict is still up, and comes straight back
- * without the drill's mark on it. */
+ * without the drill's mark on it.
+ *
+ * The two handshake drills need the longest. Harvest keeps a forced cycle,
+ * an unanswered PMKID request and a join nothing came of for two minutes
+ * after it last saw one (PH_EVIDENCE_US), so that a slow attack is still
+ * one attack. 130 s is that plus the ten the lens may take to notice;
+ * test_range_hs_grab and test_range_pmkid hold the engine to it. */
 static uint64_t drill_tail_us(void)
 {
-    return (s_drill.cfg.scenario == PR_SCENARIO_PAIR_SPAM) ? 60000000ull
-                                                           : 20000000ull;
+    switch (s_drill.cfg.scenario) {
+    case PR_SCENARIO_HS_GRAB:
+    case PR_SCENARIO_PMKID:
+        return 130000000ull;
+    case PR_SCENARIO_PAIR_SPAM:
+        return 60000000ull;
+    default:
+        return 20000000ull;
+    }
 }
 
 /* A finding belongs to the drill if it was noted while frames were being
@@ -175,8 +188,8 @@ void pharos_ui_drill_stop(void)
     s_drill_on = false;
     s_drill_have = false;
     s_drill_end_us = now;               /* still in effect while windows drain */
-    /* Five seconds past the tail (see drill_tail_us): 25 s for a Wi-Fi
-     * drill, 65 s for the Bluetooth one. */
+    /* Five seconds past the tail (see drill_tail_us): 25 s for most Wi-Fi
+     * drills, 65 s for the Bluetooth one, 135 s for the two handshake ones. */
     s_drill_clear_us = now + drill_tail_us() + 5000000ull;
     ESP_LOGW(TAG, "DRILL: stopped; its findings clear in %u s, once the engines' "
                   "windows have drained",

@@ -289,8 +289,190 @@ static void test_air_earned_ceiling(void)
     CHECK(ctx.dwell_permil >= 600u, "by then the share is %u per mille", ctx.dwell_permil);
 }
 
+/* THINNING DATA FRAMES FOR THE LISTENERS. A listener needs to know that a
+ * client is talking, not every frame it says. What must hold: the first
+ * frame of a conversation always passes, a busy pair is cut to one frame
+ * per PAIR_TALK_MS, and no pair - however crowded the table - is ever kept
+ * waiting longer than that. Thinning may let too much through. It may never
+ * make a talker look silent. */
+static void test_air_pair_talk(void)
+{
+    banner("air: one data frame per pair per half second, and nobody starved");
+    static const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x60 };
+    static const uint8_t c1[6] = { 0x02, 0xaa, 0, 0, 0, 1 };
+    static const uint8_t c2[6] = { 0x02, 0xaa, 0, 0, 0, 2 };
+    pair_talk_t t;
+    memset(&t, 0, sizeof(t));
+
+    CHECK(pair_talk_due(&t, ap, c1, 0), "the first frame passes, at boot too");
+    CHECK(!pair_talk_due(&t, ap, c1, 100), "the next one, a tenth of a second on, does not");
+    CHECK(!pair_talk_due(&t, ap, c1, PAIR_TALK_MS - 1u), "nor does one just inside the window");
+    CHECK(pair_talk_due(&t, ap, c1, PAIR_TALK_MS), "at the window's end it is due again");
+
+    /* A different conversation is not this one: the other direction, another
+     * client of the same access point, the same client on another network. */
+    static const uint8_t ap2[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x61 };
+    memset(&t, 0, sizeof(t));
+    CHECK(pair_talk_due(&t, ap, c1, 1000), "client to access point");
+    CHECK(pair_talk_due(&t, c1, ap, 1001), "access point to client is its own pair");
+    CHECK(pair_talk_due(&t, ap, c2, 1002), "so is another client");
+    CHECK(pair_talk_due(&t, ap2, c1, 1003), "and the same client on another network");
+    CHECK(!pair_talk_due(&t, ap, c1, 1004), "none of which reopened the first");
+
+    /* A download: a frame every ten milliseconds for ten seconds is twenty
+     * frames, not a thousand - and not one, which is what refreshing the
+     * clock on every dropped frame would make it. */
+    memset(&t, 0, sizeof(t));
+    unsigned passed = 0;
+    for (uint32_t ms = 0; ms < 10000u; ms += 10u) {
+        passed += pair_talk_due(&t, ap, c1, 5000u + ms) ? 1u : 0u;
+    }
+    CHECK(passed == 10000u / PAIR_TALK_MS, "a steady stream is cut to %u frames", passed);
+
+    /* The millisecond clock wraps after seven weeks. */
+    memset(&t, 0, sizeof(t));
+    CHECK(pair_talk_due(&t, ap, c1, 0xffffff00u), "before the wrap");
+    CHECK(!pair_talk_due(&t, ap, c1, 0xffffff00u + 300u), "300 ms later, across it: not due");
+    CHECK(pair_talk_due(&t, ap, c1, 0xffffff00u + PAIR_TALK_MS), "500 ms later: due");
+
+    /* A BUSY ROOM, which is where thinning has to work: a hundred
+     * conversations at once, a frame every 20 ms each. A table where two of
+     * them sharing a place evict each other on every frame passes a third of
+     * this; one that throws out the conversation heard a moment ago instead
+     * of the one heard longest ago passes half as much again as it should. */
+    memset(&t, 0, sizeof(t));
+    unsigned busy = 0, busy_frames = 0;
+    for (uint32_t ms = 0; ms < 5000u; ms += 20u) {
+        for (unsigned i = 0; i < 100u; i++) {
+            const uint8_t cl[6] = { 0x02, 0xcc, (uint8_t)(i * 37u), 0, (uint8_t)i, 3 };
+            busy_frames++;
+            busy += pair_talk_due(&t, (i & 1u) ? ap : ap2, cl, 9000u + ms) ? 1u : 0u;
+        }
+    }
+    CHECK(busy >= 100u * 10u, "every conversation passed in every window (%u)", busy);
+    CHECK(busy <= 100u * 10u + 100u, "a hundred busy conversations cost %u of %u frames",
+          busy, busy_frames);
+
+    /* A ROOM TOO CROWDED FOR THE TABLE. Two thousand conversations cannot
+     * all have a place, so they throw each other out. Each sends a frame
+     * every 50 ms for five seconds; each must still be let through at least
+     * once in every window. Too much may pass. Nobody may go unheard. */
+    memset(&t, 0, sizeof(t));
+    enum { PAIRS = 2000 };
+    static uint32_t last_pass[PAIRS];
+    static unsigned passes[PAIRS];
+    memset(passes, 0, sizeof(passes));
+    uint32_t worst_wait = 0;
+    unsigned total = 0, frames = 0;
+    for (uint32_t ms = 0; ms < 5000u; ms += 50u) {
+        for (unsigned i = 0; i < PAIRS; i++) {
+            const uint8_t cl[6] = { 0x02, 0xbb, 0, (uint8_t)(i >> 8), (uint8_t)i, 7 };
+            const uint32_t now = 20000u + ms;
+            frames++;
+            if (pair_talk_due(&t, ap, cl, now)) {
+                if (passes[i] && now - last_pass[i] > worst_wait) {
+                    worst_wait = now - last_pass[i];
+                }
+                last_pass[i] = now;
+                passes[i]++;
+                total++;
+            }
+        }
+    }
+    unsigned fewest = passes[0];
+    for (unsigned i = 1; i < PAIRS; i++) {
+        fewest = passes[i] < fewest ? passes[i] : fewest;
+    }
+    CHECK(fewest >= 5000u / PAIR_TALK_MS, "the quietest pair still passed %u times", fewest);
+    CHECK(worst_wait <= PAIR_TALK_MS, "nobody waited longer than the window (%u ms)",
+          (unsigned)worst_wait);
+    CHECK(total >= frames / 2u, "the table really was overrun (%u of %u passed)", total,
+          frames);
+
+    /* Without a table nothing is thinned: failing open, towards hearing. */
+    CHECK(pair_talk_due(NULL, ap, c1, 1), "no table: every frame passes");
+    CHECK(pair_talk_due(NULL, ap, c1, 2), "every one");
+}
+
+/* WHERE THE RECEIVER HAS BEEN. A detector that ages what it hears has to
+ * know which channels it has been listening to, or it calls a channel it
+ * never visited "silent". The answer may lag a channel that was just left,
+ * by under four seconds; it may never go on naming one after that. */
+static void test_air_visited(void)
+{
+    banner("air: which channels were listened to lately, and no others");
+    static pharos_air_t a;
+    pair_reset(&a);
+    CHECK_EQ(pair_visited(&a, 0, 10ull * SEC), 0);
+    CHECK_EQ(pair_visited(NULL, 0, 10ull * SEC), 0);
+
+    /* An even hop over thirteen channels, 2.6 s a lap, asked about every
+     * quarter second for half a minute. "Lately" is two to four seconds, so
+     * one answer may miss a channel that is due in a moment - which only
+     * makes a detector slower to call something gone. What it must not do
+     * is leave a channel out most of the time, or name one never visited. */
+    uint64_t t = 100ull * SEC;
+    unsigned named[15] = { 0 };
+    for (unsigned q = 0; q < 120u; q++) {
+        /* 200 ms on each channel; the quarter second ends mid-dwell, as it
+         * would on the device. */
+        for (uint64_t u = t; u < t + 250ull * MS; u += 10ull * MS) {
+            pair_visit(&a, (uint8_t)(1u + (u / (200ull * MS)) % 13u), u, u + 10ull * MS,
+                       PAIR_CLS_MGMT);
+        }
+        t += 250ull * MS;
+        const uint16_t m = pair_visited(&a, t - 2ull * SEC, t);
+        for (unsigned ch = 0; ch < 15u; ch++) {
+            named[ch] += (m >> ch) & 1u;
+        }
+    }
+    unsigned least = 120;
+    for (unsigned ch = 1; ch <= 13u; ch++) {
+        least = named[ch] < least ? named[ch] : least;
+    }
+    CHECK(least >= 90u, "every channel on the hop is named three times in four (%u of 120)",
+          least);
+    CHECK(named[0] == 0 && named[14] == 0, "and none that is not on it");
+
+    /* Then camped on channel 6. Sampled every quarter second, as a lens
+     * would: the other twelve must be gone inside four seconds, and
+     * channel 6 must never drop out. */
+    const uint64_t camp0 = t;
+    uint64_t others_until = 0;
+    bool six_always = true, never_bit0 = true;
+    for (unsigned q = 0; q < 240u; q++) {
+        pair_visit(&a, 6, t, t + 250ull * MS, PAIR_CLS_MGMT);
+        t += 250ull * MS;
+        const uint16_t m = pair_visited(&a, t - 2ull * SEC, t);
+        six_always = six_always && (m & (1u << 6));
+        never_bit0 = never_bit0 && !(m & 1u);
+        if (m & ~(1u << 6)) {
+            others_until = t;
+        }
+    }
+    CHECK(six_always, "the channel being camped on is always among them");
+    CHECK(never_bit0, "and there is no channel 0");
+    CHECK(others_until - camp0 < 4ull * SEC,
+          "the channels left behind are gone inside four seconds (%u ms)",
+          (unsigned)((others_until - camp0) / MS));
+    CHECK_EQ(pair_visited(&a, t - 2ull * SEC, t), 1u << 6);
+
+    /* Channel 14 is a channel; 15 is not, and is not recorded as one. */
+    pair_visit(&a, 14, t, t + 200ull * MS, PAIR_CLS_MGMT);
+    pair_visit(&a, 15, t + 200ull * MS, t + 400ull * MS, PAIR_CLS_MGMT);
+    t += 400ull * MS;
+    CHECK_EQ(pair_visited(&a, t - 2ull * SEC, t), (1u << 6) | (1u << 14));
+
+    /* The receiver stops. A minute later the ledger's rows are from another
+     * lap of its ring, and none of them is "lately". */
+    CHECK_EQ(pair_visited(&a, t + 58ull * SEC, t + 60ull * SEC), 0);
+    CHECK_EQ(pair_visited(&a, t + 30ull * SEC, t + 32ull * SEC), 0);
+}
+
 void test_air(void)
 {
+    test_air_pair_talk();
+    test_air_visited();
     test_air_share();
     test_air_yield_and_classes();
     test_air_span_and_hear();

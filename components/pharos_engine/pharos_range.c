@@ -86,6 +86,48 @@ static void mk_mgmt(pharos_event_t *ev, uint64_t t_us, uint8_t subtype,
     ev->u.dot11.flags = flags;
 }
 
+/* A data frame between a client and its access point. `eapol` is the
+ * handshake message number, 0 for ordinary traffic. */
+static void mk_data(pharos_event_t *ev, uint64_t t_us, const uint8_t *a1,
+                    const uint8_t *a2, const uint8_t *bssid, int8_t rssi,
+                    uint8_t eapol, uint8_t flags)
+{
+    memset(ev, 0, sizeof(*ev));
+    ev->t_us = t_us;
+    ev->type = PHAROS_EV_DOT11;
+    ev->u.dot11.type = PHAROS_FT_DATA;
+    memcpy(ev->u.dot11.a1, a1, 6);
+    memcpy(ev->u.dot11.a2, a2, 6);
+    memcpy(ev->u.dot11.a3, bssid, 6);
+    ev->u.dot11.rssi = rssi;
+    ev->u.dot11.channel = 6;
+    ev->u.dot11.eapol = eapol;
+    ev->u.dot11.flags = flags;
+}
+
+/* A network's beacon in the two handshake drills: WPA2 with a passphrase
+ * and no management-frame protection, which is the network both attacks
+ * work against. `which` 0 is the estate's own access point. */
+static void mk_drill_beacon(pr_range_t *r, pharos_event_t *out, const uint8_t *bssid,
+                            unsigned which)
+{
+    static const uint8_t BCAST[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    mk_mgmt(out, r->t_us, PHAROS_ST_BEACON, BCAST, bssid,
+            jitter(r, (int8_t)(-48 - (int)which * 4), 2), 0, 0);
+    /* Named for what they are, so a card raised by a drill says so in its
+     * title as well as on its pill. */
+    char nm[12] = "DRILL-NET 1";
+    nm[10] = (char)('1' + which);
+    memcpy(out->u.dot11.ssid, nm, 11);
+    out->u.dot11.ssid_len = 11;
+    out->u.dot11.ie_count = 14;
+    out->u.dot11.rsn_flags = PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK;
+    if (which == 0u) {
+        r->ap_seq = (uint16_t)((r->ap_seq + 3) & 0x0FFF);
+        out->u.dot11.seq = r->ap_seq;
+    }
+}
+
 bool pr_range_next(pr_range_t *r, pharos_event_t *out)
 {
     if (!r || !out) {
@@ -438,6 +480,125 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
         r->emitted++;
         return true;
 
+    case PR_SCENARIO_HS_GRAB:
+        /* Three seconds of a network in use: the access point beaconing,
+         * three clients sending data. Then every 1.2 s one of them is
+         * knocked off by a disconnect that claims to come from the access
+         * point, rejoins a third of a second later as any client does, and
+         * runs the four-way handshake the attacker was waiting for - all
+         * four messages, first time, because it knows the passphrase. It
+         * then carries on using the network, because it is a real client.
+         *
+         * Every frame of this is a frame that IS on the air, so a receiver
+         * hopping under another watch still hears the order - disconnect,
+         * then handshake - and that order, repeated, is the evidence. */
+        if (r->emitted >= PR_HS_CALM_EVENTS + PR_HS_GRAB_CYCLES * 7u) return false;
+        {
+            const bool calm = r->emitted < PR_HS_CALM_EVENTS;
+            const unsigned k = calm ? r->emitted : (r->emitted - PR_HS_CALM_EVENTS);
+            uint8_t cl[6];
+            memcpy(cl, r->victim, 6);
+            cl[5] = (uint8_t)(cl[5] + (calm ? (k / 2u) : (k / 7u)) % PR_HS_GRAB_VICTIMS);
+            if (calm) {
+                r->t_us += 100000;
+                if (k & 1u) {
+                    mk_data(out, r->t_us, r->ap_bssid, cl, r->ap_bssid,
+                            jitter(r, -57, 3), 0, 0);
+                } else {
+                    mk_drill_beacon(r, out, r->ap_bssid, 0);
+                }
+            } else {
+                switch (k % 7u) {
+                case 0: /* the forged disconnect, heard from where the attacker stands */
+                    r->t_us += 800000u + (xs(r) % 50000u);
+                    mk_mgmt(out, r->t_us, PHAROS_ST_DEAUTH, cl, r->ap_bssid,
+                            jitter(r, -68, 3), 7, 0);
+                    out->u.dot11.seq = r->ap_seq;
+                    break;
+                case 1: /* the client comes straight back */
+                    r->t_us += 300000;
+                    mk_mgmt(out, r->t_us, PHAROS_ST_REASSOC_REQ, r->ap_bssid, cl,
+                            jitter(r, -57, 3), 0, 0);
+                    memcpy(out->u.dot11.a3, r->ap_bssid, 6);
+                    break;
+                case 2: /* message 1, from the access point */
+                    r->t_us += 60000;
+                    mk_data(out, r->t_us, cl, r->ap_bssid, r->ap_bssid,
+                            jitter(r, -48, 2), 1, 0);
+                    break;
+                case 3: /* message 2, from the client: what the attacker came for */
+                    r->t_us += 15000;
+                    mk_data(out, r->t_us, r->ap_bssid, cl, r->ap_bssid,
+                            jitter(r, -57, 3), 2, 0);
+                    break;
+                case 4: /* message 3: the key fitted */
+                    r->t_us += 12000;
+                    mk_data(out, r->t_us, cl, r->ap_bssid, r->ap_bssid,
+                            jitter(r, -48, 2), 3, 0);
+                    break;
+                case 5: /* message 4 */
+                    r->t_us += 8000;
+                    mk_data(out, r->t_us, r->ap_bssid, cl, r->ap_bssid,
+                            jitter(r, -57, 3), 4, 0);
+                    break;
+                default: /* and the client is back on the network */
+                    r->t_us += 5000;
+                    mk_data(out, r->t_us, r->ap_bssid, cl, r->ap_bssid,
+                            jitter(r, -57, 3), 0, 0);
+                    break;
+                }
+            }
+        }
+        r->emitted++;
+        return true;
+
+    case PR_SCENARIO_PMKID:
+        /* Three seconds of four networks beaconing. Then one radio on a
+         * made-up address works through them, one every 1.5 s: it asks to
+         * join, the access point opens the handshake with a message 1 that
+         * carries a PMKID - and that is all the radio wanted. It never
+         * sends message 2 and never a frame of data. No client is involved
+         * and nobody is disconnected, which is why this attack is quiet.
+         *
+         * The evidence is what does NOT follow, so only a receiver that
+         * stayed on the channel can give it. Whoever plays this decides
+         * whether that was the case. */
+        if (r->emitted >= PR_HS_CALM_EVENTS + PR_PMKID_APPROACHES * 3u) return false;
+        {
+            const bool calm = r->emitted < PR_HS_CALM_EVENTS;
+            const unsigned k = calm ? r->emitted : (r->emitted - PR_HS_CALM_EVENTS);
+            const unsigned net = (calm ? k : (k / 3u)) % PR_PMKID_NETWORKS;
+            uint8_t ap[6];
+            memcpy(ap, r->ap_bssid, 6);
+            ap[3] = (uint8_t)(ap[3] + net * 0x11u);
+            ap[5] = (uint8_t)(ap[5] + net);
+            if (calm) {
+                r->t_us += 100000;
+                mk_drill_beacon(r, out, ap, net);
+            } else {
+                switch (k % 3u) {
+                case 0: /* the approach */
+                    r->t_us += 700000u + (xs(r) % 50000u);
+                    mk_mgmt(out, r->t_us, PHAROS_ST_ASSOC_REQ, ap, r->attacker,
+                            jitter(r, -40, 2), 0, 0);
+                    memcpy(out->u.dot11.a3, ap, 6);
+                    break;
+                case 1: /* message 1, with the PMKID in it */
+                    r->t_us += 40000;
+                    mk_data(out, r->t_us, r->attacker, ap, ap,
+                            jitter(r, (int8_t)(-48 - (int)net * 4), 2), 1,
+                            PHAROS_DOT11_F_PMKID);
+                    break;
+                default: /* the network carries on; nothing else was said to it */
+                    r->t_us += 760000;
+                    mk_drill_beacon(r, out, ap, net);
+                    break;
+                }
+            }
+        }
+        r->emitted++;
+        return true;
+
     default:
         return false;
     }
@@ -507,10 +668,26 @@ static const pr_beat_t k_pair_beats[] = {
     { 16000, "On its own turn it counts them properly, and then it says so." },
 };
 
+static const pr_beat_t k_grab_beats[] = {
+    { 0,     "A network in use: three clients, all talking." },
+    { 3000,  "Now each is knocked off in turn, and rejoins at once." },
+    { 8000,  "Disconnect, then handshake, again and again: that order is the grab." },
+    { 16000, "Heard while hopping it counts. Camped, it is called." },
+};
+
+static const pr_beat_t k_pmkid_beats[] = {
+    { 0,     "Four networks, beaconing. Nobody new." },
+    { 3000,  "One radio joins each in turn, is offered a key, and says nothing." },
+    { 9000,  "Overheard, an answer nobody waited for is only a lead." },
+    { 18000, "The watch stays to listen. Nothing comes back: a PMKID harvest." },
+};
+
 unsigned pr_range_beats(pr_scenario_t s, const pr_beat_t **beats)
 {
     switch (s) {
     case PR_SCENARIO_PAIR_SPAM:     *beats = k_pair_beats;    return 4;
+    case PR_SCENARIO_HS_GRAB:       *beats = k_grab_beats;    return 4;
+    case PR_SCENARIO_PMKID:         *beats = k_pmkid_beats;   return 4;
     case PR_SCENARIO_BEACON_FLOOD:  *beats = k_mirage_beats;  return 4;
     case PR_SCENARIO_KARMA:         *beats = k_karma_beats;   return 4;
     case PR_SCENARIO_DEAUTH_FLOOD:  *beats = k_flood_beats;   return 5;
@@ -535,6 +712,8 @@ const char *pr_scenario_name(pr_scenario_t s)
     case PR_SCENARIO_BEACON_FLOOD:  return "Fake network flood";
     case PR_SCENARIO_KARMA:         return "Bait network";
     case PR_SCENARIO_PAIR_SPAM:     return "Pairing spam";
+    case PR_SCENARIO_HS_GRAB:       return "Handshake grab";
+    case PR_SCENARIO_PMKID:         return "PMKID harvest";
     default:                        return "?";
     }
 }
@@ -560,6 +739,10 @@ const char *pr_scenario_teaches(pr_scenario_t s)
         return "How a radio that says yes to every name gives itself away.";
     case PR_SCENARIO_PAIR_SPAM:
         return "Why overheard prompts are a lead, and the watch's own turn the judge.";
+    case PR_SCENARIO_HS_GRAB:
+        return "Why a disconnect and then a handshake, repeated, is a capture.";
+    case PR_SCENARIO_PMKID:
+        return "Why silence only counts when somebody stayed to hear it.";
     default:
         return "";
     }

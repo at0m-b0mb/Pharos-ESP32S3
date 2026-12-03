@@ -70,6 +70,102 @@ static void see(pv_state_t *s, uint8_t last, uint8_t len, uint64_t t)
 }
 
 
+/* A CAMPED RECEIVER HAS NOT GONE ANYWHERE.
+ *
+ * Thirty access points across the band, five of them on channel 6, and a
+ * Tile on the desk. For a minute another watch holds the receiver on channel
+ * 6. Nothing moves. */
+static const uint32_t ROOM_SIG[PV_SIG_WORDS] = { 0x00ff00ffu, 0x0000ff00u, 0x000000ffu,
+                                                 0x0000003fu };
+static const uint32_t CH6_SIG[PV_SIG_WORDS] = { 0x0000001fu, 0, 0, 0 };
+static const uint32_t ELSEWHERE_SIG[PV_SIG_WORDS] = { 0xff000000u, 0x00ff0000u, 0x0000ff00u,
+                                                      0x00003f00u };
+
+static void desk_window(pv_state_t *s, uint64_t *t, const uint32_t *sig, uint16_t swept)
+{
+    static const uint8_t tile_adv[] = { 0x03, 0x16, 0xED, 0xFE };
+    static const uint8_t tile[6] = { 0x22, 0, 0, 0, 0, 0x02 };
+    for (unsigned i = 0; i < 10u; i++) {
+        pv_observe_adv(s, tile, 1, -55, tile_adv, sizeof(tile_adv), *t + i * 2000000ull);
+    }
+    *t += 20000000ull;
+    pv_observe_locale_swept(s, sig, swept, *t);
+}
+
+static void test_vigil_a_camped_receiver_has_not_moved(void)
+{
+    banner("vigil: a receiver camped on one channel has not gone anywhere");
+    pv_state_t s;
+    pv_verdict_t v;
+    uint64_t t = 1000000ull;
+
+    /* The fault, as it was: the camped windows taken for pictures of a place. */
+    pv_reset(&s);
+    for (int w = 0; w < 3; w++) desk_window(&s, &t, ROOM_SIG, 1000);
+    for (int w = 0; w < 3; w++) desk_window(&s, &t, CH6_SIG, 1000);
+    pv_evaluate(&s, t, &v);
+    CHECK(v.n_locales == 2 && v.band >= PV_BAND_PERSISTENT,
+          "believed, one channel's neighbours are a second place (%u, %s)",
+          (unsigned)v.n_locales, pv_band_name(v.band));
+
+    /* Told the receiver was camped, the engine sets those windows aside. */
+    pv_reset(&s);
+    t = 1000000ull;
+    for (int w = 0; w < 3; w++) desk_window(&s, &t, ROOM_SIG, 1000);
+    pv_evaluate(&s, t, &v);
+    const unsigned before = v.score;
+    for (int w = 0; w < 6; w++) {
+        desk_window(&s, &t, CH6_SIG, 0);
+        pv_evaluate(&s, t, &v);
+        CHECK(v.n_locales == 1 && v.n_following == 0 && v.band < PV_BAND_PERSISTENT,
+              "camped window %d: still one place, nothing following (%u, %s)", w,
+              (unsigned)v.n_locales, pv_band_name(v.band));
+    }
+    CHECK(v.score <= before, "and the tag on the desk scores no more for it (%u, was %u)",
+          v.score, before);
+    for (int w = 0; w < 3; w++) desk_window(&s, &t, ROOM_SIG, 1000);
+    pv_evaluate(&s, t, &v);
+    CHECK(v.n_locales == 1 && v.band < PV_BAND_PERSISTENT, "nor when the sweep resumes (%u, %s)",
+          (unsigned)v.n_locales, pv_band_name(v.band));
+
+    /* A camped window does not confirm a move either: one real window of
+     * somewhere new, then a camp, is still one window. The second real
+     * window is what confirms it. */
+    desk_window(&s, &t, ELSEWHERE_SIG, 1000);
+    desk_window(&s, &t, ELSEWHERE_SIG, 0);
+    desk_window(&s, &t, CH6_SIG, 0);
+    pv_evaluate(&s, t, &v);
+    CHECK_EQ(v.n_locales, 1u);
+    desk_window(&s, &t, ELSEWHERE_SIG, 1000);
+    pv_evaluate(&s, t, &v);
+    CHECK_EQ(v.n_locales, 2u);
+    desk_window(&s, &t, ELSEWHERE_SIG, 1000); /* and the tag is heard there */
+    pv_evaluate(&s, t, &v);
+    CHECK(v.n_locales == 2 && v.n_following == 1,
+          "a move that is real is still seen, when the sweep can see it (%u places, %u)",
+          (unsigned)v.n_locales, (unsigned)v.n_following);
+
+    /* Half a window of sweeping is a picture; less is not. */
+    pv_reset(&s);
+    t = 1000000ull;
+    desk_window(&s, &t, ROOM_SIG, 1000);
+    desk_window(&s, &t, ELSEWHERE_SIG, PV_LOCALE_SWEPT_MIN_PERMIL - 1u);
+    desk_window(&s, &t, ELSEWHERE_SIG, PV_LOCALE_SWEPT_MIN_PERMIL - 1u);
+    pv_evaluate(&s, t, &v);
+    CHECK_EQ(v.n_locales, 1u);
+    desk_window(&s, &t, ELSEWHERE_SIG, PV_LOCALE_SWEPT_MIN_PERMIL);
+    desk_window(&s, &t, ELSEWHERE_SIG, PV_LOCALE_SWEPT_MIN_PERMIL);
+    pv_evaluate(&s, t, &v);
+    CHECK_EQ(v.n_locales, 2u);
+
+    /* A receiver that never sweeps at all establishes no place. */
+    pv_reset(&s);
+    t = 1000000ull;
+    for (int w = 0; w < 4; w++) desk_window(&s, &t, CH6_SIG, 0);
+    pv_evaluate(&s, t, &v);
+    CHECK_EQ(v.n_locales, 0u);
+}
+
 /* The device list, and the ordering that makes it useful.
  *
  * A verdict saying "something is following you" that cannot name WHICH device
@@ -765,6 +861,7 @@ void test_vigil(void)
     test_vigil_named_tags();
     test_vigil_movement_gates_following();
     test_vigil_tag_list();
+    test_vigil_a_camped_receiver_has_not_moved();
     test_vigil_classify_extended();
     banner("vigil: classification");
 

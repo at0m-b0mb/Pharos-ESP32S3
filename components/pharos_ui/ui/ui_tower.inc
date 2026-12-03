@@ -208,7 +208,11 @@ static void tower_arm_all(void)
          * costs no radio time. Its own turn (a slow sweep that learns
          * which names each radio announces) comes every third lap. */
         { "wifi.karma",   3, true  }, /* a radio answering to any name     */
-        { "wifi.harvest", 1, false }, /* handshake and PMKID collection    */
+        /* On, now that it listens under every other watch. Its own turn
+         * adds every data frame rather than a thinned few and comes every
+         * fourth lap; it takes the radio out of turn when it has something
+         * to judge. */
+        { "wifi.harvest", 4, true  }, /* handshake and PMKID collection    */
         { "wifi.ward",    1, false }, /* one network, guarded specifically */
 
         /* Standing facts: every other lap is plenty. */

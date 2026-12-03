@@ -68,6 +68,21 @@ EXT_RAM_BSS_ATTR static pharos_radio_meter_t s_meter;
 static uint32_t s_air_ok_seen, s_air_drop_seen;
 /* 0 = not scanning, 1 = a lens's own scan, 2 = the background observer. */
 static volatile uint8_t s_ble_scanning;
+/* Data frames for the listeners - see pharos_radio_overhear_data(). The wish
+ * outlives captures; s_thin_data belongs to the capture now running and is
+ * true when its lens did not ask for data itself. The table is the receive
+ * callback's alone. */
+static volatile bool s_overhear_data = true;
+/* WHERE THE LAST SWEEP STOPPED. Every capture used to begin its sweep at
+ * channel 1, and on the ring a capture lasts five seconds: a lens that
+ * dwells 600 ms reached channel 8 and was stopped, one that dwells 900 ms
+ * reached channel 5, and neither ever heard channel 13 on its own turn. The
+ * meters showed it as channel 1 listened to twice as long as channel 13.
+ * The next sweep now begins on the channel after the last one visited,
+ * whichever lens it belongs to. */
+static uint8_t s_sweep_next;
+static volatile bool s_thin_data;
+EXT_RAM_BSS_ATTR static pair_talk_t s_talk;
 static uint64_t s_stop_stamp_us;     /* when the receiver last went off */
 #endif
 
@@ -82,6 +97,12 @@ static struct {
     bool camped;
     bool running;
     uint64_t channel_since_us;
+    /* When the receiver ARRIVED on this channel. Not the same thing: a
+     * camped capture re-applies its one channel every dwell and each visit
+     * gets a new channel_since_us, but the receiver never left. This moves
+     * only when the channel does (or the capture starts), which is what a
+     * detector waiting out a silence needs to know. */
+    uint64_t arrived_us;
     uint32_t dwell_us[PHAROS_CHAN_MAX + 1];
     uint64_t window_us;
     pharos_radio_stats_t stats;
@@ -371,6 +392,24 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     }
     ev.u.dot11.rssi = (int8_t)pkt->rx_ctrl.rssi;
     ev.u.dot11.channel = s.channel;
+
+    /* DATA FRAMES NOBODY HOLDING THE RADIO ASKED FOR. They are here for the
+     * detectors that overhear, and those need two things from them: every
+     * handshake message, and one frame now and then to say that a radio is
+     * talking at all. The rest are dropped here, before the element walks,
+     * the meters and the ring - under a lens that asked for management
+     * frames only, its dwell figures and its ring must look as they always
+     * did. */
+    if (s_thin_data && ev.u.dot11.type == PHAROS_FT_DATA) {
+        pharos_eapol_t eap;
+        if (!pharos_dot11_eapol(payload, (size_t)len, &eap) &&
+            !pair_talk_due(&s_talk, ev.u.dot11.a1, ev.u.dot11.a2,
+                           (uint32_t)(ev.t_us / 1000ull))) {
+            s_meter.data_thinned++;
+            return;
+        }
+        s_meter.data_kept++;
+    }
 
     uint16_t reason = 0;
     if (pharos_dot11_reason(payload, (size_t)len, &ev.u.dot11, &reason)) {
@@ -771,6 +810,7 @@ static void apply_channel(uint8_t channel)
 {
     const uint64_t now = (uint64_t)esp_timer_get_time();
     close_visit(now);
+    const uint8_t was = s.channel;
     s.channel = pharos_region_clamp_channel(channel);
     esp_wifi_set_channel(s.channel, WIFI_SECOND_CHAN_NONE);
     {
@@ -784,6 +824,9 @@ static void apply_channel(uint8_t channel)
             s_meter.sw_us_max = us;
         }
         s.channel_since_us = done;
+        if (s.channel != was || !s.arrived_us) {
+            s.arrived_us = done;
+        }
     }
     s.stats.channel_changes++;
 }
@@ -837,6 +880,9 @@ static void hop_task(void *arg)
         const pharos_scan_plan_t *p = &s.plan;
         apply_channel(p->channels[s.plan_idx]);
         s.plan_idx = (uint8_t)((s.plan_idx + 1) % (p->n_channels ? p->n_channels : 1));
+        if (p->n_channels > 1) {
+            s_sweep_next = p->channels[s.plan_idx];
+        }
         /* Sleep the dwell, or less if somebody stops the receiver. */
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(p->dwell_ms ? p->dwell_ms : 200));
     }
@@ -881,6 +927,16 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
     s.bus = bus;
     s.plan = *plan;
     s.camped = (plan->n_channels == 1);
+    /* A sweep takes up where the last one stopped (see s_sweep_next); a plan
+     * that does not contain that channel starts at its beginning. */
+    if (plan->n_channels > 1 && s_sweep_next) {
+        for (uint8_t i = 0; i < plan->n_channels; i++) {
+            if (plan->channels[i] == s_sweep_next) {
+                s.plan_idx = i;
+                break;
+            }
+        }
+    }
     /* s.running is raised only once the driver is listening - see below -
      * so the parked hopper cannot wake into a half-started receiver. */
 
@@ -924,6 +980,10 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
     filter.filter_mask = 0;
     if (plan->want_mgmt) filter.filter_mask |= WIFI_PROMIS_FILTER_MASK_MGMT;
     if (plan->want_data) filter.filter_mask |= WIFI_PROMIS_FILTER_MASK_DATA;
+    /* For the listeners, thinned in the callback - see
+     * pharos_radio_overhear_data(). Decided before the callback can run. */
+    s_thin_data = s_overhear_data && !plan->want_data;
+    if (s_thin_data) filter.filter_mask |= WIFI_PROMIS_FILTER_MASK_DATA;
     if (plan->want_ctrl) filter.filter_mask |= WIFI_PROMIS_FILTER_MASK_CTRL;
     if (plan->want_fcsfail) filter.filter_mask |= WIFI_PROMIS_FILTER_MASK_FCSFAIL;
     if (filter.filter_mask == 0) filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
@@ -1075,6 +1135,30 @@ uint16_t pharos_radio_air_permil(uint8_t channel, uint32_t span_ms)
     return p;
 }
 
+uint16_t pharos_radio_air_visited(uint32_t span_ms)
+{
+    if (!s.running) {
+        return 0;
+    }
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    const uint64_t span_us = (uint64_t)span_ms * 1000ull;
+    const uint64_t since = now > span_us ? now - span_us : 0u;
+    uint16_t m = 0;
+    for (unsigned tries = 0; tries < 4u; tries++) {
+        const uint32_t g = s_air_gen;
+        m = pair_visited(&s_air, since, now);
+        if (!(g & 1u) && g == s_air_gen) {
+            break;
+        }
+    }
+    /* The visit still open is not in the ledger yet. */
+    const uint8_t ch = s.channel;
+    if (ch && ch < PAIR_CH) {
+        m |= (uint16_t)(1u << ch);
+    }
+    return m;
+}
+
 uint16_t pharos_radio_air_yield_permil(uint32_t span_ms)
 {
     const uint64_t now = (uint64_t)esp_timer_get_time();
@@ -1111,6 +1195,20 @@ void pharos_radio_meter_reset(void)
     s_air_drop_seen = 0;
 }
 
+void pharos_radio_overhear_data(bool on) { s_overhear_data = on; }
+bool pharos_radio_overhear_data_on(void) { return s_overhear_data; }
+
+void pharos_radio_hearing(uint8_t *channel, uint64_t *since_us, bool *data)
+{
+    /* Read in this order: a hop between the reads then shows as an arrival
+     * newer than the caller's last event, which is the cautious mistake. */
+    const uint8_t ch = s.running ? s.channel : 0u;
+    const uint64_t since = s.arrived_us;
+    if (channel) *channel = (ch == s.channel && since) ? ch : 0u;
+    if (since_us) *since_us = since;
+    if (data) *data = s.running && (s.plan.want_data || s_thin_data);
+}
+
 #else  /* PHAROS_HOST: no radio, just the arithmetic */
 
 bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
@@ -1131,9 +1229,23 @@ uint16_t pharos_radio_air_permil(uint8_t channel, uint32_t span_ms)
     (void)span_ms;
     return pharos_radio_dwell_permil(channel);
 }
+uint16_t pharos_radio_air_visited(uint32_t span_ms)
+{
+    (void)span_ms;
+    return (s.running && s.channel && s.channel < 15u) ? (uint16_t)(1u << s.channel) : 0u;
+}
 uint16_t pharos_radio_air_yield_permil(uint32_t span_ms) { (void)span_ms; return 1000; }
 void pharos_radio_meter(pharos_radio_meter_t *out) { if (out) memset(out, 0, sizeof(*out)); }
 void pharos_radio_meter_reset(void) {}
+static bool s_overhear_data = true;
+void pharos_radio_overhear_data(bool on) { s_overhear_data = on; }
+bool pharos_radio_overhear_data_on(void) { return s_overhear_data; }
+void pharos_radio_hearing(uint8_t *channel, uint64_t *since_us, bool *data)
+{
+    if (channel) *channel = s.running ? s.channel : 0u;
+    if (since_us) *since_us = 0u;
+    if (data) *data = s.running && s.plan.want_data;
+}
 
 #endif /* PHAROS_HOST */
 

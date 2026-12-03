@@ -78,6 +78,95 @@ extern "C" {
  * any real collection attempt leaves a request outstanding. */
 #define PH_PMKID_GRACE_US 2000000ull /* 2 s */
 
+/* A JOIN THAT KEEPS FAILING IS NOT A CAPTURE.
+ *
+ * A smart plug with last year's password does this all day: it joins, the
+ * access point sends message 1, the plug answers with a message 2 the
+ * access point cannot verify, the access point sends message 1 again, and
+ * again, gives up and disconnects it - and the plug comes straight back.
+ * Disconnect, then handshake, every few seconds, for ever. Replayed, that
+ * read HARVEST LIKELY 78 in twenty-one seconds, with "repeat" as the
+ * second family. It did so in every release; it mattered less while this
+ * engine was off by default and judged five seconds a lap.
+ *
+ * What gives it away is something HEARD, not something missing: the access
+ * point repeating message 1 to the same client, with no disconnect and no
+ * message 3 between the repeats. That is the access point's own retry
+ * timer, and it only runs when the handshake is not completing. A victim
+ * of a forced capture knows the passphrase: its handshake goes through
+ * first time. One repeat is a lost frame; PH_FAILING_RUN in a row is a
+ * key that does not fit, and for PH_FORCE_BURST_US after it that pair's
+ * disconnects and handshakes are a failing join, counted as nothing.
+ *
+ * It cannot be used to hide a capture cheaply: the repeats are the access
+ * point's, and a disconnect between two of them starts the count again -
+ * which is what a flood that knocks clients off mid-handshake looks like,
+ * and that still counts. */
+#define PH_M1_RETRY_US 3000000ull /* repeats closer than this are one attempt */
+#define PH_FAILING_RUN 3u
+
+/* ---- LISTENING ALL THE TIME --------------------------------------------
+ *
+ * This engine was wiped every time its lens was given the radio and judged
+ * one five-second turn. It is now primed once and overhears every lens's
+ * frames, all day, which changes two things it could get away with before.
+ *
+ * NOTHING MAY BE KEPT FOR EVER. A count that only ever goes up was harmless
+ * when the whole state lived five seconds. Kept all day, two phones steered
+ * to another band an hour apart are "two forced cycles", every phone that
+ * ever roamed is "one radio, many networks", and the finding outlives the
+ * attack by as long as the device stays switched on. So everything here
+ * ages: a conversation nobody has heard for two minutes leaves the table,
+ * and each piece of evidence is forgotten two minutes after it was last
+ * seen (ph_settle).
+ *
+ * AN ABSENCE IS ONLY EVIDENCE WHILE SOMEBODY WAS LISTENING. Two of the
+ * families are things that did NOT happen: a message 2 that never answered a
+ * PMKID, and a client that joined and never sent a frame. On its own turn
+ * the lens was at least on the air when it claimed them. Overhearing under
+ * another lens it mostly is not: the receiver hops away a fifth of a second
+ * after the association, and the lens that holds it may not be taking data
+ * frames at all. Billed then, every phone that joins a network while this
+ * device is tuned elsewhere is "joined, never used it" - two of those are
+ * SUSPECTED, and a cafe at nine in the morning is an attack.
+ *
+ * So the engine is told what the receiver is really doing (ph_hearing), and:
+ *
+ *   - what it HEARS counts whenever it is heard - a disconnect followed by a
+ *     handshake is that, on any lens's turn;
+ *   - what it did NOT hear counts only if the receiver sat on that channel,
+ *     taking data frames, from the event until the wait was over. Otherwise
+ *     the outcome is UNKNOWN, which is not a finding. Enough unknowns are a
+ *     LEAD (PH_NOTE_LEAD): the engine asks for the radio, the lens camps on
+ *     the channel, and the next approach is judged by a receiver that is
+ *     actually there. */
+#define PH_HEAR_NOTHING    0u    /* hopping away, or no data frames: cannot vouch */
+#define PH_HEAR_EVERYTHING 0xFFu /* a replay, a test: every channel, all the time */
+
+/* How long a client that has just joined may stay silent before "never used
+ * it" is said. A real one answers the handshake (message 2 is a data frame
+ * from the client, sent tens of milliseconds after it associates) or asks
+ * for an address; even one with the wrong password sends its message 2.
+ * Counted only on a receiver that stayed on the channel for all of it. */
+#define PH_USE_LISTEN_US 2000000ull /* 2 s */
+
+/* A conversation unheard for this long leaves the table. */
+#define PH_PAIR_STALE_US 120000000ull /* 2 min */
+/* A piece of evidence is forgotten this long after it was last seen. */
+#define PH_EVIDENCE_US   120000000ull /* 2 min */
+/* "This network hands out no PMKIDs" is a statement about the message 1s
+ * heard lately, in this place - not about everywhere the device has been. */
+#define PH_SAMPLE_US     600000000ull /* 10 min */
+
+/* An outcome nobody was listening for is worth asking about for this long. */
+#define PH_LEAD_US    30000000ull  /* 30 s  */
+/* A turn that confirmed nothing doubles the wait before the next is asked
+ * for; one that did puts it back. Half a minute to ten. */
+#define PH_ASK_MIN_US 30000000ull  /* 30 s  */
+#define PH_ASK_MAX_US 600000000ull /* 10 min */
+/* A finding keeps asking for the radio while its evidence is this fresh. */
+#define PH_LIVE_US    10000000ull  /* 10 s  */
+
 typedef enum {
     PH_BAND_QUIET = 0,      /*  0-19  nothing that looks like collection   */
     PH_BAND_HANDSHAKES,     /* 20-44  handshakes seen, all explainable     */
@@ -140,6 +229,10 @@ typedef enum {
  * frames have gone by carrying no PMKID, the absence is worth reporting. The
  * claim is only as strong as the sample, which is why it needs one. */
 #define PH_NOTE_NO_PMKID    (1u << 5)
+/* SOMETHING WAS OVERHEARD THAT ONLY A RECEIVER ON THAT CHANNEL CAN JUDGE.
+ * Not a finding and it scores nothing: an approach, or a PMKID request,
+ * whose outcome nobody was listening for. See "LISTENING ALL THE TIME". */
+#define PH_NOTE_LEAD        (1u << 6)
 
 /* How many message 1s must pass before their silence means something. */
 #define PH_PMKID_SAMPLE 3u
@@ -148,7 +241,19 @@ typedef struct {
     uint16_t dwell_permil; /* how much of the band this sweep heard     */
     uint16_t yield_permil; /* how much of the offered traffic survived  */
     bool mfp_required;     /* the network under discussion requires 11w */
+    /* The clock ph_observe() is given. It dates the lead and the request for
+     * the radio; 0 (the older callers) means "do not age anything here". */
+    uint64_t now_us;
 } ph_context_t;
+
+/* What became of an approach (an association request). */
+typedef enum {
+    PH_APPROACH_NONE = 0,
+    PH_APPROACH_WAITING, /* just heard; the client has not had time to speak */
+    PH_APPROACH_USED,    /* a data frame from the client followed            */
+    PH_APPROACH_UNUSED,  /* listened for PH_USE_LISTEN_US: not one frame     */
+    PH_APPROACH_UNKNOWN, /* the receiver was not there to hear what followed */
+} ph_approach_t;
 
 /* One access-point/client conversation. */
 typedef struct {
@@ -170,11 +275,33 @@ typedef struct {
      * dropped exactly that case. */
     bool deauth_armed;
     uint64_t last_m1_us;
+    /* Message 1s in a row with no disconnect and no message 3 between them,
+     * and when that last reached PH_FAILING_RUN. See PH_FAILING_RUN. */
+    uint8_t m1_run;
+    uint64_t failing_us;
     bool m1_pending_pmkid; /* an unanswered PMKID is outstanding */
 
     /* The approach, and whether anything came of it. See PH_FAM_TOUCH_GO. */
     uint32_t assoc_req;
-    bool data_since_assoc;
+    uint8_t approach;  /* ph_approach_t */
+    uint64_t assoc_us; /* the newest association request */
+
+    /* Where and when this conversation was last heard: the channel the
+     * receiver was on, which is the one to camp on, and the stamp that ages
+     * the row out of the table. */
+    uint8_t channel;
+    uint64_t last_us;
+
+    uint64_t last_orphan_us; /* the newest unanswered PMKID, for ageing  */
+    /* A PMKID request whose answer nobody was listening for. A lead. */
+    bool m1_unknown;
+    uint64_t m1_unknown_us;
+    /* A disconnect, then the client asking to join again within
+     * PH_FORCE_WINDOW_US: what a forced reconnect looks like to a receiver
+     * that is not being given data frames, so cannot see the handshake that
+     * follows. Scores nothing; two of them are a lead. */
+    uint32_t rejoin;
+    uint64_t last_rejoin_us;
 
     /* HAVE WE EVER HEARD THIS CLIENT SPEAK?
      *
@@ -212,9 +339,31 @@ typedef struct {
 
     uint32_t m1_total, m1_pmkid; /* the PMKID sample, see PH_NOTE_NO_PMKID */
     bool full;
-    uint32_t handshakes;  /* total, across everything          */
+    /* COUNTS OF "LATELY", NOT OF "EVER". Each is kept as this period and
+     * the one before, and the periods roll: a room with one ordinary
+     * handshake a minute kept the old single counters alive for ever, and
+     * the face read "handshakes seen 400" by the evening. Handshakes are
+     * counted over two to four minutes, the PMKID sample over ten to
+     * twenty. */
+    uint32_t handshakes;  /* message 1s, this period            */
+    uint32_t handshakes_prev;
+    uint64_t hs_period_us;
+    uint32_t m1_total_prev, m1_pmkid_prev;
+    uint64_t sample_period_us;
     uint32_t deauths;     /* total                             */
     bool mfp_seen;
+
+    /* What the receiver is doing - see ph_hearing(). */
+    uint8_t listen_ch;
+    uint64_t listen_since_us;
+
+    uint64_t last_hs_us;  /* newest message 1: ages `handshakes`      */
+    uint64_t mfp_us;      /* newest protected disconnect              */
+
+    /* Asking for the radio - see ph_turn_granted(). */
+    uint64_t ask_next_us;
+    uint64_t ask_backoff_us;
+    bool paid; /* something was confirmed since the last turn was granted */
 } ph_state_t;
 
 typedef struct {
@@ -247,6 +396,19 @@ typedef struct {
     uint32_t m1_with_pmkid;  /* ...of which carried a PMKID       */
     uint32_t assoc_reqs;     /* association attempts seen        */
     uint32_t touch_and_go;   /* ...that never carried any data   */
+    /* ...and those whose outcome nobody was listening for. Not evidence. */
+    uint32_t approaches_unknown;
+    uint32_t rejoins;        /* disconnect, then asked to join again */
+    uint32_t failing_joins;  /* conversations whose handshake keeps failing */
+
+    /* The newest thing that scored, and the channel it was heard on. */
+    uint64_t evidence_us;
+    uint8_t evidence_channel;
+    /* THE ENGINE WANTS THE RADIO, on `want_channel`: a lead to judge, or a
+     * finding still in progress that only a camped receiver can confirm.
+     * False while the receiver is already sitting there. */
+    bool ask_turn;
+    uint8_t want_channel;
     uint32_t victims;        /* distinct clients showing forcing */
     uint32_t handshakes;     /* total handshakes observed        */
 
@@ -269,6 +431,22 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us);
  * client has not had time to reply yet. Pass the same clock ph_observe() is
  * given. */
 void ph_settle(ph_state_t *s, uint64_t now_us);
+
+/* WHAT THE RECEIVER IS DOING, so an absence can be told from a gap.
+ *
+ * `channel` is the one channel the receiver is on with data frames being
+ * delivered, and `since_us` when it arrived there; PH_HEAR_NOTHING when no
+ * data frames are coming at all. Call it before every ph_settle(): a hop is
+ * a new arrival even when it returns to the same channel, and that is how
+ * the engine knows a wait was interrupted. Until the first call the engine
+ * assumes it hears nothing, and bills no absence. */
+void ph_hearing(ph_state_t *s, uint8_t channel, uint64_t since_us);
+
+/* The lens was handed the radio because ph_verdict_t.ask_turn asked for it.
+ * Sets the wait before the next request: PH_ASK_MIN_US after a turn that
+ * confirmed something, doubling to PH_ASK_MAX_US while turns confirm
+ * nothing. */
+void ph_turn_granted(ph_state_t *s, uint64_t now_us);
 
 void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out);
 

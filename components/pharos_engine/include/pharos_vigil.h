@@ -80,6 +80,10 @@ extern "C" {
 #define PV_SIG_WORDS 4
 #define PV_LOCALE_MIN_BITS 3
 #define PV_LOCALE_CONFIRM 2
+/* A window of listening is a picture of the place only if the receiver
+ * looked round for at least this much of it (per mille). See
+ * pv_observe_locale_swept. */
+#define PV_LOCALE_SWEPT_MIN_PERMIL 500u
 
 typedef enum {
     PV_KIND_UNKNOWN = 0,
@@ -229,6 +233,24 @@ void pv_observe_locale(pv_state_t *s, uint32_t sig, uint64_t t_us);
 /* The same, with the whole landscape. The one-word form fills word 0. */
 void pv_observe_locale_wide(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
                             uint64_t t_us);
+/* THE SAME, FROM A RECEIVER THAT SAYS HOW MUCH OF THE WINDOW IT SPENT
+ * LOOKING ROUND.
+ *
+ * The landscape is every access point heard in the window, and a place is
+ * recognised by it. That only works while the receiver is sweeping the
+ * band. When another watch camps it on one channel - which is what a watch
+ * does when there is an attack to look at - the window holds that channel's
+ * access points and nobody else's: a different landscape, two windows
+ * running, and the engine concluded the person had gone somewhere. A tag
+ * lying on the same desk was then one that "stayed with you".
+ *
+ * `swept_permil` is the share of the window the receiver was hopping across
+ * the band. Under PV_LOCALE_SWEPT_MIN_PERMIL the window is not a picture of
+ * anywhere and is set aside whole: it starts no place, confirms none and
+ * refutes none. So a move made during a camp is noticed late - when the
+ * sweep resumes - and never invented. */
+void pv_observe_locale_swept(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
+                             uint16_t swept_permil, uint64_t t_us);
 
 /* DID THE PERSON ACTUALLY MOVE?
  *

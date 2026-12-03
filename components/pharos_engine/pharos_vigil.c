@@ -387,6 +387,15 @@ void pv_observe_locale_wide(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
     }
 }
 
+void pv_observe_locale_swept(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
+                             uint16_t swept_permil, uint64_t t_us)
+{
+    if (swept_permil < PV_LOCALE_SWEPT_MIN_PERMIL) {
+        return; /* one channel's neighbours are not a place */
+    }
+    pv_observe_locale_wide(s, sig, t_us);
+}
+
 void pv_observe_locale(pv_state_t *s, uint32_t sig, uint64_t t_us)
 {
     uint32_t wide[PV_SIG_WORDS] = { sig, 0, 0, 0 };

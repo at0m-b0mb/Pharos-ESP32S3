@@ -404,6 +404,8 @@ static int cli_air(int argc, char **argv)
     printf("frames    : %lu decoded, ring took %lu refused %lu, ble reports %lu\n",
            (unsigned long)m.frames, (unsigned long)m.ring_ok,
            (unsigned long)m.ring_drop, (unsigned long)m.ble_reports);
+    printf("data      : %lu handed to listeners, %lu thinned away in the callback\n",
+           (unsigned long)m.data_kept, (unsigned long)m.data_thinned);
     printf("callback  : mean %lu us, max %lu us\n",
            (unsigned long)(m.cb_n ? m.cb_us_sum / m.cb_n : 0), (unsigned long)m.cb_us_max);
     printf("switch    : mean %lu us, max %lu us over %lu hops\n",
@@ -877,13 +879,20 @@ static int cli_listen(int argc, char **argv)
             printf("listen: refused - window 10 ms or more, at most half the interval\n");
             return 1;
         }
+    } else if (argc >= 3 && strcmp(argv[1], "data") == 0) {
+        /* Data frames for the detectors that overhear (the handshake
+         * watch). From the next capture, a few seconds at most. */
+        pharos_radio_overhear_data(strcmp(argv[2], "on") == 0);
     } else if (argc >= 2) {
-        printf("listen | listen on | listen off | listen duty <window_ms> <interval_ms>\n");
+        printf("listen | listen on | listen off | listen duty <window_ms> <interval_ms>"
+               " | listen data on|off\n");
         return 1;
     }
     pharos_radio_ble_background_get(&w, &i);
     printf("bluetooth background: %s, listening %u ms in every %u (passive - answers nothing)\n",
            pharos_radio_ble_background_on() ? "on" : "off", (unsigned)w, (unsigned)i);
+    printf("data frames for listeners: %s (handshakes, and who is talking)\n",
+           pharos_radio_overhear_data_on() ? "on" : "off");
     return 0;
 }
 

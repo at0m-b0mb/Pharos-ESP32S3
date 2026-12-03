@@ -126,6 +126,28 @@ uint16_t pair_permil(const pharos_air_t *a, uint8_t ch, uint64_t since_us,
     return (uint16_t)(p > 1000ull ? 1000ull : p);
 }
 
+uint16_t pair_visited(const pharos_air_t *a, uint64_t since_us, uint64_t now_us)
+{
+    if (!a) {
+        return 0;
+    }
+    uint64_t first, last;
+    (void)span_rows(since_us, now_us, &first, &last);
+    uint16_t mask = 0;
+    for (uint64_t n = first; n <= last; n++) {
+        const unsigned i = (unsigned)(n % PAIR_SLOTS);
+        if (a->stamp[i] != (uint32_t)(n + 1u)) {
+            continue; /* a row from an older lap of the ring, or never written */
+        }
+        for (unsigned ch = 1; ch < PAIR_CH; ch++) {
+            if (a->on_ms[i][ch]) {
+                mask |= (uint16_t)(1u << ch);
+            }
+        }
+    }
+    return mask;
+}
+
 uint16_t pair_yield_permil(const pharos_air_t *a, uint64_t since_us, uint64_t now_us)
 {
     if (!a) {
@@ -167,6 +189,60 @@ bool pair_heard_class(const pharos_air_t *a, uint8_t cls, uint64_t since_us,
         any = true;
     }
     return any;
+}
+
+bool pair_talk_due(pair_talk_t *t, const uint8_t rx[6], const uint8_t tx[6],
+                   uint32_t now_ms)
+{
+    if (!t || !rx || !tx) {
+        return true; /* no table: thin nothing */
+    }
+    uint32_t h = 2166136261u;
+    for (unsigned i = 0; i < 6u; i++) {
+        h = (h ^ tx[i]) * 16777619u;
+    }
+    for (unsigned i = 0; i < 6u; i++) {
+        h = (h ^ rx[i]) * 16777619u;
+    }
+    /* FNV's low sixteen bits are a function of the low bits of what went in
+     * and nothing else, so addresses that follow a pattern - one vendor's
+     * block, a counter in two octets - land on a pattern of slots. Measured
+     * on a hundred such conversations: half as many frames again let through
+     * without this. Stir before slicing. */
+    h ^= h >> 16;
+    h *= 0x85ebca6bu;
+    h ^= h >> 13;
+    h *= 0xc2b2ae35u;
+    h ^= h >> 16;
+    /* Two places chosen independently, so that three pairs fighting over
+     * the same two takes a coincidence rather than a busy afternoon. */
+    const unsigned a = (unsigned)(h % PAIR_TALK_SLOTS);
+    unsigned b = (unsigned)((h >> 8) % PAIR_TALK_SLOTS);
+    if (b == a) {
+        b = (a + 1u) % PAIR_TALK_SLOTS;
+    }
+    /* Never 0, so an empty slot matches nobody. */
+    const uint16_t tag = (uint16_t)((h >> 16) | 1u);
+    unsigned slot;
+    if (t->tag[a] == tag) {
+        slot = a;
+    } else if (t->tag[b] == tag) {
+        slot = b;
+    } else {
+        /* New here: an empty place, or else the one used longest ago. */
+        slot = !t->tag[a]   ? a
+               : !t->tag[b] ? b
+               : ((uint32_t)(now_ms - t->at_ms[a]) >= (uint32_t)(now_ms - t->at_ms[b])) ? a
+                                                                                        : b;
+        t->tag[slot] = tag;
+        t->at_ms[slot] = now_ms;
+        return true;
+    }
+    if ((uint32_t)(now_ms - t->at_ms[slot]) < PAIR_TALK_MS) {
+        return false; /* the clock is NOT moved: a stream still passes twice a second */
+    }
+    t->at_ms[slot] = now_ms;
+    return true;
 }
 
 void pair_span_note(pair_span_t *s, uint64_t t_us, uint64_t gap_us)
