@@ -259,13 +259,19 @@ static lv_obj_t *s_h_beam[HOME_BEAM_BANDS];
  * four spans of the beam light a few degrees of the rim and were each paid
  * for as a ring 386 px across - 111 ms of the home page's 327, measured on
  * the board with the beam hidden and shown. A child is clipped to its
- * parent, so the spans are children of a box kept just big enough to hold
- * them (pr_sector_box), and each stays where it always was by being placed
- * at minus the box's own position. The rounded ends reach half the band's
- * width past the span, which is what the pad is for. */
+ * parent, so each span is the child of a box kept just big enough to hold
+ * it (pr_sector_box), and stays where it always was by being placed at
+ * minus the box's own position. The rounded ends reach half the band's
+ * width past the span, which is what the pad is for.
+ *
+ * A BOX EACH, NOT ONE BETWEEN THEM. One box round the widest span took the
+ * beam to 29 ms, and three of the four spans were still being masked across
+ * a box they fill a quarter of: the brightest is 14 degrees wide and was
+ * paid for as 52. With its own box each, 20 ms - about 5 a span whatever
+ * its size, which is what an arc costs to set up, strip after strip. */
 #define HOME_BEAM_PAD (HOME_BEAM_HALF + 2)
-static lv_obj_t *s_h_beam_box;
-static pr_rect_t s_h_beam_rect;
+static lv_obj_t *s_h_beam_box[HOME_BEAM_BANDS];
+static pr_rect_t s_h_beam_rect[HOME_BEAM_BANDS];
 static int s_h_beam_at = -1;
 static unsigned s_h_beam_n; /* the ring size the beam was aimed for */
 /* THE HAND-OVER, AS A MOVEMENT.
@@ -1027,30 +1033,28 @@ static void arc_move(lv_obj_t *arc, int a0, int w)
 static void beam_place(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
 {
     const int deg = (int)(ph_beam_deg(from, to, n, t_ms) + 0.5f);
-    /* The box first, round the widest span, so that everything the spans
-     * then invalidate is measured from where they now are. */
-    if (s_h_beam_box) {
-        int lo = deg, hi = deg;
-        for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
-            const int w = (int)ph_beam_width(k_beam_deg[i], from, to, t_ms);
-            if (deg - w / 2 < lo) lo = deg - w / 2;
-            if (deg - w / 2 + w > hi) hi = deg - w / 2 + w;
+    /* The boxes first, so that everything the spans then invalidate is
+     * measured from where they now are. */
+    bool moved = false;
+    for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
+        if (!s_h_beam_box[i] || !s_h_beam[i]) continue;
+        const int w = (int)ph_beam_width(k_beam_deg[i], from, to, t_ms);
+        const pr_rect_t r = pr_sector_box(HOME_BEAM_R0, HOME_BEAM_R1,
+                                          (float)(deg - w / 2), (float)w,
+                                          HOME_BEAM_PAD);
+        if (r.x == s_h_beam_rect[i].x && r.y == s_h_beam_rect[i].y &&
+            r.w == s_h_beam_rect[i].w && r.h == s_h_beam_rect[i].h) {
+            continue;
         }
-        const pr_rect_t r = pr_sector_box(HOME_BEAM_R0, HOME_BEAM_R1, (float)lo,
-                                          (float)(hi - lo), HOME_BEAM_PAD);
-        if (r.x != s_h_beam_rect.x || r.y != s_h_beam_rect.y ||
-            r.w != s_h_beam_rect.w || r.h != s_h_beam_rect.h) {
-            s_h_beam_rect = r;
-            lv_obj_set_pos(s_h_beam_box, r.x, r.y);
-            lv_obj_set_size(s_h_beam_box, r.w, r.h);
-            for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
-                if (s_h_beam[i]) {
-                    lv_obj_set_pos(s_h_beam[i], PR_CX - HOME_BEAM_R1 - r.x,
-                                   PR_CY - HOME_BEAM_R1 - r.y);
-                }
-            }
-            lv_obj_update_layout(s_h_beam_box);
-        }
+        s_h_beam_rect[i] = r;
+        lv_obj_set_pos(s_h_beam_box[i], r.x, r.y);
+        lv_obj_set_size(s_h_beam_box[i], r.w, r.h);
+        lv_obj_set_pos(s_h_beam[i], PR_CX - HOME_BEAM_R1 - r.x,
+                       PR_CY - HOME_BEAM_R1 - r.y);
+        moved = true;
+    }
+    if (moved) {
+        lv_obj_update_layout(s_page[PAGE_HOME]);
     }
     for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
         if (!s_h_beam[i]) continue;
@@ -1502,8 +1506,28 @@ bool pharos_hud_create(void)
      * so it cannot collide with any page's content, and it spans only the 60
      * degrees at the top where no page draws. Persistent chrome, like the
      * receive-only pip at the bottom: present on every page, owned by none. */
-    s_batt_track = mk_arc(scr, BATT_R, BATT_W_, C_TRACK, 100, 240, 60);
-    s_batt_fill  = mk_arc(scr, BATT_R, BATT_W_, C_DIM,   100, 240, 60);
+    /* AND INSIDE A BOX NO BIGGER THAN THOSE 60 DEGREES.
+     *
+     * Three pixels of arc across the top of the glass were the dearest thing
+     * on every page: 33 to 37 ms of each full redraw, measured on the board,
+     * against 47 for painting the whole panel black. An arc is drawn by
+     * masking every row of the circle it is part of (see s_h_beam_box), and
+     * these two belong to a circle 446 px across. Clipped to the strip they
+     * occupy they are paid for as that strip. */
+    {
+        const int r1 = BATT_R / 2;
+        const pr_rect_t b = pr_sector_box((int16_t)(r1 - BATT_W_), (int16_t)r1,
+                                          330.0f, 60.0f, BATT_W_ + 2);
+        lv_obj_t *box = mk_box(scr);
+        lv_obj_set_pos(box, b.x, b.y);
+        lv_obj_set_size(box, b.w, b.h);
+        s_batt_track = mk_arc(box, BATT_R, BATT_W_, C_TRACK, 100, 240, 60);
+        s_batt_fill  = mk_arc(box, BATT_R, BATT_W_, C_DIM,   100, 240, 60);
+        lv_obj_set_align(s_batt_track, LV_ALIGN_TOP_LEFT);
+        lv_obj_set_align(s_batt_fill, LV_ALIGN_TOP_LEFT);
+        lv_obj_set_pos(s_batt_track, PR_CX - r1 - b.x, PR_CY - r1 - b.y);
+        lv_obj_set_pos(s_batt_fill, PR_CX - r1 - b.x, PR_CY - r1 - b.y);
+    }
     lv_obj_set_style_arc_rounded(s_batt_track, true, LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(s_batt_fill, true, LV_PART_INDICATOR);
     show(s_batt_track, false);
@@ -1628,10 +1652,10 @@ bool pharos_hud_create(void)
         s_h_ring  = NULL;
 
         /* The beam, UNDER everything, so the dots sit in it. */
-        s_h_beam_box = mk_box(p);
-        s_h_beam_rect = (pr_rect_t){ 0, 0, 0, 0 };
-        lv_obj_set_size(s_h_beam_box, 0, 0);
         for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
+            s_h_beam_box[i] = mk_box(p);
+            s_h_beam_rect[i] = (pr_rect_t){ 0, 0, 0, 0 };
+            lv_obj_set_size(s_h_beam_box[i], 0, 0);
             /* All four spans share the rim band; see HOME_BEAM_R0. */
             const int a = HOME_BEAM_R0;
             const int b = HOME_BEAM_R1;
@@ -1641,7 +1665,7 @@ bool pharos_hud_create(void)
              * lv_arc_set_angles() sets the sweep explicitly at paint; the
              * value only has to be non-zero for there to be an indicator
              * at all. */
-            s_h_beam[i] = mk_arc(s_h_beam_box, b * 2, b - a, C_ACCENT, 100, 0,
+            s_h_beam[i] = mk_arc(s_h_beam_box[i], b * 2, b - a, C_ACCENT, 100, 0,
                                  k_beam_deg[i]);
             /* Placed, not centred: see s_h_beam_box. */
             lv_obj_set_align(s_h_beam[i], LV_ALIGN_TOP_LEFT);
