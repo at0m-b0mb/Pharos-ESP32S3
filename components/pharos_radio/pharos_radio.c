@@ -66,7 +66,8 @@ EXT_RAM_BSS_ATTR static pharos_air_t s_air;
 static volatile uint32_t s_air_gen;
 EXT_RAM_BSS_ATTR static pharos_radio_meter_t s_meter;
 static uint32_t s_air_ok_seen, s_air_drop_seen;
-static volatile bool s_ble_scanning; /* discovery is ACTIVE right now */
+/* 0 = not scanning, 1 = a lens's own scan, 2 = the background observer. */
+static volatile uint8_t s_ble_scanning;
 static uint64_t s_stop_stamp_us;     /* when the receiver last went off */
 #endif
 
@@ -699,7 +700,7 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
             }
         } else if (memcmp(s_meter.pilot[ch], ev.u.dot11.a2, 6) == 0) {
             s_meter.pilot_heard[ch]++;
-            s_meter.pilot_heard_ble[s_ble_scanning ? 1 : 0]++;
+            s_meter.pilot_heard_ble[s_ble_scanning < 3u ? s_ble_scanning : 0u]++;
         }
     }
 
@@ -760,7 +761,7 @@ static void close_visit(uint64_t now)
         s_meter.on_ms[s.channel] += ms;
         if (s_meter.pilot_set[s.channel]) {
             s_meter.pilot_on_ms[s.channel] += ms;
-            s_meter.pilot_on_ms_ble[s_ble_scanning ? 1 : 0] += ms;
+            s_meter.pilot_on_ms_ble[s_ble_scanning < 3u ? s_ble_scanning : 0u] += ms;
         }
     }
     s.channel_since_us = 0;
@@ -806,6 +807,11 @@ static volatile bool s_hop_alive;
  * A start that fails still tears everything down (see `fail:`), so a broken
  * driver is never left half-alive. */
 static bool s_wifi_up;
+
+/* Bring the background Bluetooth observer up if it is wanted and not yet
+ * running. Called at the end of every successful Wi-Fi start - see the
+ * ORDER note in pharos_radio_ble_background. */
+static void ble_background_resume(void);
 
 /* ONE HOPPER, MADE ONCE, PARKED WHEN THE RECEIVER IS OFF.
  *
@@ -976,6 +982,7 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
     xTaskNotifyGive(s_hop_task);
     ESP_LOGI(TAG, "rx started: %u channels, %u ms dwell, %s",
              plan->n_channels, plan->dwell_ms, s.camped ? "camped" : "hopping");
+    ble_background_resume();
     return true;
 
 fail:
@@ -1149,8 +1156,43 @@ void pharos_radio_meter_reset(void) {}
  * is the belt to that's braces. */
 #if !defined(PHAROS_HOST)
 
-static pharos_bus_t *s_ble_bus;
+static pharos_bus_t *s_ble_bus;   /* where the host task pushes right now */
 static bool s_ble_running;  /* the NimBLE host is up            */
+
+/* ---- THE BACKGROUND OBSERVER ---------------------------------------------
+ *
+ * Bluetooth used to be heard only while one of three lenses held the radio:
+ * about five seconds a minute. A separated tag advertises every two seconds
+ * and a pairing-spam burst can be over in less than a turn, so the detectors
+ * that exist for them were mostly not listening.
+ *
+ * The observer can now run all the time, at a low duty, into a ring the
+ * radio owns; the pump drains it and hands each advertisement to every
+ * detector that asked for Bluetooth. There are two modes and exactly one
+ * producer either way (the NimBLE host task):
+ *
+ *   a lens's own scan   30 ms in every 60 - what Vigil, Rival and Roster
+ *                       ask for on their turn - into THAT lens's ring;
+ *   the background      PHAROS_BLE_BG_WINDOW_MS in every
+ *                       PHAROS_BLE_BG_ITVL_MS, into the radio's ring,
+ *                       whenever no lens is scanning for itself.
+ *
+ * The duty is low on purpose. The one 2.4 GHz receiver is shared: measured
+ * on this board, Wi-Fi heard 100% of pilot beacons with Bluetooth idle and
+ * about 45% with a lens's 50% scan running. The background costs a tenth
+ * (`air` on the console splits the hear rate three ways; the table is with
+ * PHAROS_BLE_BG_WINDOW_MS in pharos_radio.h).
+ *
+ * Both modes are PASSIVE (see the fence note above ble_start_disc): the
+ * background observer answers nothing, exactly like the lens scan. */
+#define PHAROS_BLE_BG_RING 256
+EXT_RAM_BSS_ATTR static pharos_event_t s_ble_bg_slots[PHAROS_BLE_BG_RING];
+static pharos_bus_t s_ble_bg_bus;
+static bool s_ble_bg_ready;
+static bool s_ble_bg_want;        /* the background observer is asked for */
+static pharos_bus_t *s_ble_fg_bus;/* a lens is scanning for itself        */
+static uint16_t s_ble_bg_window_ms = PHAROS_BLE_BG_WINDOW_MS;
+static uint16_t s_ble_bg_itvl_ms = PHAROS_BLE_BG_ITVL_MS;
 /* s_ble_scanning (discovery is ACTIVE) is declared with the meters above:
  * the Wi-Fi callback reads it to split its hear rate by BLE state. */
 
@@ -1196,8 +1238,16 @@ static bool ble_start_disc(void)
     memset(&p, 0, sizeof(p));
     p.passive = 1;           /* THE FENCE: never send SCAN_REQ. See above. */
     p.filter_duplicates = 0; /* we want repeats: persistence is the signal */
-    p.itvl = 0x0060;         /* ~60 ms */
-    p.window = 0x0030;       /* ~30 ms - a 50% duty listen              */
+    const bool fg = (s_ble_fg_bus != NULL);
+    if (fg) {
+        p.itvl = 0x0060;     /* ~60 ms */
+        p.window = 0x0030;   /* ~30 ms - a 50% duty listen              */
+    } else {
+        /* Units of 0.625 ms. A tenth of the time unless the bench said
+         * otherwise (PHAROS_BLE_BG_WINDOW_MS). */
+        p.itvl = (uint16_t)(((uint32_t)s_ble_bg_itvl_ms * 8u) / 5u);
+        p.window = (uint16_t)(((uint32_t)s_ble_bg_window_ms * 8u) / 5u);
+    }
     /* Cancel first: a discovery already in progress makes ble_gap_disc()
      * return BLE_HS_EALREADY, and treating that as failure would break the
      * common case of one BLE lens replacing another. */
@@ -1206,11 +1256,16 @@ static bool ble_start_disc(void)
                                 ble_gap_event, NULL);
     if (rc != 0) {
         ESP_LOGE(TAG, "ble_gap_disc failed: %d", rc);
-        s_ble_scanning = false;
+        s_ble_scanning = 0;
         return false;
     }
-    s_ble_scanning = true;
-    ESP_LOGI(TAG, "ble observer up (passive - transmits nothing)");
+    s_ble_scanning = fg ? 1u : 2u;
+    if (fg) {
+        ESP_LOGI(TAG, "ble observer up (passive - transmits nothing)");
+    } else {
+        ESP_LOGI(TAG, "ble background observer up: %u ms in every %u (passive)",
+                 (unsigned)s_ble_bg_window_ms, (unsigned)s_ble_bg_itvl_ms);
+    }
     return true;
 }
 
@@ -1225,6 +1280,25 @@ static void ble_host_task(void *param)
     nimble_port_run();
     nimble_port_freertos_deinit();
 }
+/* (Re)issue discovery for whichever mode is current, bringing the NimBLE
+ * host up the first time. The sync callback starts discovery itself, with
+ * the same mode variables, when the host was not up yet. */
+static bool ble_bring_up(void)
+{
+    if (s_ble_running) {
+        return ble_start_disc();
+    }
+    const esp_err_t err = nimble_port_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    ble_hs_cfg.sync_cb = ble_on_sync;
+    nimble_port_freertos_init(ble_host_task);
+    s_ble_running = true;
+    return true;
+}
+
 #endif /* !PHAROS_HOST */
 
 bool pharos_radio_ble_scan_start(pharos_bus_t *bus)
@@ -1256,6 +1330,7 @@ bool pharos_radio_ble_scan_start(pharos_bus_t *bus)
                       "takes one producer and this would be the second");
         return false;
     }
+    s_ble_fg_bus = bus;
     s_ble_bus = bus;
 
     /* THE HOST BEING UP IS NOT THE SAME AS THE RADIO LISTENING, AND CONFLATING
@@ -1274,18 +1349,7 @@ bool pharos_radio_ble_scan_start(pharos_bus_t *bus)
      *
      * The two states are now separate and starting always (re)issues the
      * discovery. */
-    if (s_ble_running) {
-        return ble_start_disc();
-    }
-    const esp_err_t err = nimble_port_init();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));
-        return false;
-    }
-    ble_hs_cfg.sync_cb = ble_on_sync;
-    nimble_port_freertos_init(ble_host_task);
-    s_ble_running = true;
-    return true;
+    return ble_bring_up();
 #endif
 }
 
@@ -1293,14 +1357,171 @@ void pharos_radio_ble_scan_stop(void)
 {
 #if !defined(PHAROS_HOST)
     if (!s_ble_running) {
+        s_ble_fg_bus = NULL;
         return;
     }
+    /* Stop the events before moving where they go: the lens is about to
+     * re-initialise the ring it lent us. */
     ble_gap_disc_cancel();
-    s_ble_scanning = false;
+    s_ble_scanning = 0;
+    s_ble_fg_bus = NULL;
+    if (s_ble_bg_want && s_ble_bg_ready) {
+        /* The lens has finished its own scan: back to the background. */
+        s_ble_bus = &s_ble_bg_bus;
+        (void)ble_start_disc();
+        return;
+    }
     s_ble_bus = NULL;
     /* The NimBLE host stays up: tearing the controller down and back up costs
      * seconds and this lens is switched in and out constantly. Cancelling the
      * scan is what actually stops the radio listening. */
     ESP_LOGI(TAG, "ble observer stopped");
+#endif
+}
+
+/* ---- the background observer; see the note with its state -------------- */
+
+/* Is there a detector that both holds the Bluetooth capability and asked to
+ * overhear Bluetooth? The background observer runs for them and for nobody
+ * else: the capability gate is the same one a lens's own scan passes. */
+static bool ble_background_has_audience(void)
+{
+    const pharos_lens_t *l[PHAROS_LISTEN_MAX];
+    const unsigned n = pharos_lens_listeners(l, PHAROS_LISTEN_MAX);
+    for (unsigned i = 0; i < n; i++) {
+        if ((l[i]->caps & PHAROS_CAP_BLE_SCAN) && (l[i]->wants & PHAROS_WANT_BLE)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool pharos_radio_ble_background(bool on)
+{
+#if defined(PHAROS_HOST)
+    (void)on;
+    return false;
+#else
+    if (!on) {
+        s_ble_bg_want = false;
+        if (!s_ble_fg_bus && s_ble_running) {
+            ble_gap_disc_cancel();
+            s_ble_scanning = 0;
+            s_ble_bus = NULL;
+            ESP_LOGI(TAG, "ble background observer stopped");
+        }
+        return true;
+    }
+    if (!ble_background_has_audience()) {
+        ESP_LOGW(TAG, "ble background refused: no listening lens holds the capability");
+        return false;
+    }
+    if (!s_ble_bg_ready) {
+        s_ble_bg_ready = pharos_bus_init(&s_ble_bg_bus, s_ble_bg_slots, PHAROS_BLE_BG_RING);
+        if (!s_ble_bg_ready) {
+            return false;
+        }
+    }
+    s_ble_bg_want = true;
+    if (s_ble_fg_bus) {
+        return true; /* a lens is scanning for itself; we take over when it stops */
+    }
+    /* ORDER: WI-FI FIRST, THEN BLUETOOTH. ALWAYS.
+     *
+     * The Wi-Fi driver is initialised by the first receive start and has to
+     * find its ten 1600-byte receive buffers in internal DMA memory while
+     * that memory is still whole (see s_wifi_up). The Bluetooth controller
+     * takes tens of kilobytes of the same memory. Every Bluetooth start this
+     * firmware ever made came from a lens that had started Wi-Fi a moment
+     * before; the first build of this observer asked for Bluetooth from the
+     * ring at boot, BEFORE any lens had run, and the board never came back
+     * on its console after the flash. So asking is only remembered here:
+     * the observer comes up from ble_background_resume(), at the end of a
+     * Wi-Fi start that succeeded. */
+    if (!s_wifi_up) {
+        ESP_LOGI(TAG, "ble background wanted: it starts with the first Wi-Fi start");
+        return true;
+    }
+    s_ble_bus = &s_ble_bg_bus;
+    return ble_bring_up();
+#endif
+}
+
+static void ble_background_resume(void)
+{
+#if !defined(PHAROS_HOST)
+    if (!s_ble_bg_want || !s_ble_bg_ready || s_ble_fg_bus || s_ble_scanning != 0u) {
+        return;
+    }
+    s_ble_bus = &s_ble_bg_bus;
+    (void)ble_bring_up();
+#endif
+}
+
+bool pharos_radio_ble_background_on(void)
+{
+#if defined(PHAROS_HOST)
+    return false;
+#else
+    return s_ble_bg_want;
+#endif
+}
+
+pharos_bus_t *pharos_radio_ble_background_bus(void)
+{
+#if defined(PHAROS_HOST)
+    return NULL;
+#else
+    return s_ble_bg_ready ? &s_ble_bg_bus : NULL;
+#endif
+}
+
+bool pharos_radio_ble_background_duty(uint16_t window_ms, uint16_t interval_ms)
+{
+#if defined(PHAROS_HOST)
+    (void)window_ms; (void)interval_ms;
+    return false;
+#else
+    /* Bounded so a typo on the bench cannot starve Wi-Fi: at most half. */
+    if (window_ms < 10u || interval_ms < 20u || interval_ms > 1000u ||
+        (uint32_t)window_ms * 2u > interval_ms) {
+        return false;
+    }
+    s_ble_bg_window_ms = window_ms;
+    s_ble_bg_itvl_ms = interval_ms;
+    if (s_ble_bg_want && !s_ble_fg_bus && s_ble_running) {
+        return ble_start_disc();
+    }
+    return true;
+#endif
+}
+
+void pharos_radio_ble_scan_now(uint16_t *window_ms, uint16_t *interval_ms)
+{
+    uint16_t w = 0, i = 0;
+#if !defined(PHAROS_HOST)
+    /* One read of the state the meters already split the hear rate by:
+     * 1 is a lens's own scan, 2 the background observer (ble_start_disc). */
+    const uint8_t mode = s_ble_scanning;
+    if (mode == 1u) {
+        w = 30u;
+        i = 60u;
+    } else if (mode == 2u) {
+        w = s_ble_bg_window_ms;
+        i = s_ble_bg_itvl_ms;
+    }
+#endif
+    if (window_ms) *window_ms = w;
+    if (interval_ms) *interval_ms = i;
+}
+
+void pharos_radio_ble_background_get(uint16_t *window_ms, uint16_t *interval_ms)
+{
+#if defined(PHAROS_HOST)
+    if (window_ms) *window_ms = 0;
+    if (interval_ms) *interval_ms = 0;
+#else
+    if (window_ms) *window_ms = s_ble_bg_window_ms;
+    if (interval_ms) *interval_ms = s_ble_bg_itvl_ms;
 #endif
 }

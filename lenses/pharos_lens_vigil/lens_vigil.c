@@ -130,25 +130,33 @@ static uint32_t s_locale_ms;
  * The one-time initialisation still happens once, on the first mount. */
 static bool s_primed;
 
-static bool vigil_mount(void)
+/* Armed once - by the first mount, or by the ring when this lens is set
+ * to overhear - and never again: see the note above. */
+static bool vigil_arm(void)
 {
-    if (!s_primed) {
+    if (!s_lock) {
+        s_lock = xSemaphoreCreateMutex();
+    }
+    if (!s_primed && s_lock) {
         pv_reset(&s_engine);
         s_step_mark = pharos_sense_steps();
         step_sample((uint64_t)esp_timer_get_time());
         memset(s_sig_accum, 0, sizeof(s_sig_accum));
         s_locale_ms = 0;
+        memset(&s_verdict, 0, sizeof(s_verdict));
+        s_last_band = PV_BAND_CLEAR;
+        s_motion_gated = false;
         s_primed = true;
     }
-    /* Display state only - safe to clear, and it is rebuilt on the first
-     * tick anyway. */
-    memset(&s_verdict, 0, sizeof(s_verdict));
-    s_last_band = PV_BAND_CLEAR;
-    s_motion_gated = false;
-    if (!s_lock) {
-        s_lock = xSemaphoreCreateMutex();
-    }
-    return s_lock != NULL && pharos_bus_init(&s_bus, s_slots, VIGIL_RING) &&
+    return s_lock != NULL;
+}
+
+static bool vigil_mount(void)
+{
+    /* The verdict is NOT cleared here any more: this lens is judged in the
+     * background between its turns, and a mount that zeroed the verdict
+     * made the ring read "nothing" for a tick every lap. */
+    return vigil_arm() && pharos_bus_init(&s_bus, s_slots, VIGIL_RING) &&
            pharos_bus_init(&s_ble_bus, s_ble_slots, VIGIL_RING);
 }
 
@@ -184,16 +192,21 @@ static void vigil_event(const pharos_event_t *ev)
     if (!ev) {
         return;
     }
-
     pharos_pulse_note(&s_pulse, ev->t_us);
+    /* The lock, for real: this now runs under every other lens too, while
+     * the UI task may be reading tags or the background judge evaluating. */
+    if (ev->type != PHAROS_EV_BLE_ADV && ev->type != PHAROS_EV_DOT11) {
+        return;
+    }
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
+        return;
+    }
     if (ev->type == PHAROS_EV_BLE_ADV) {
         pv_observe_adv(&s_engine, ev->u.ble.addr, ev->u.ble.addr_type,
                        ev->u.ble.rssi, ev->u.ble.data,
                        pharos_ev_ble_len(&ev->u.ble),
                        ev->t_us);
-        return;
-    }
-    if (ev->type == PHAROS_EV_DOT11) {
+    } else {
         const pharos_ev_dot11_t *f = &ev->u.dot11;
         if (f->type == PHAROS_FT_MGMT && f->subtype == PHAROS_ST_BEACON) {
             /* One bit per access point, folded from the BSSID. Cheap, order
@@ -206,9 +219,32 @@ static void vigil_event(const pharos_event_t *ev)
             s_sig_accum[(h >> 5) & (PV_SIG_WORDS - 1u)] |= (1u << (h & 31u));
         }
     }
+    xSemaphoreGive(s_lock);
 }
 
-static void vigil_tick(uint32_t dt_ms)
+/* ---- LISTENING ALL THE TIME --------------------------------------------
+ *
+ * Vigil used to hear Bluetooth for the five seconds a lap of the watchtower
+ * gave it. It now overhears every advertisement the background observer
+ * hears, and every beacon (for the "have you moved" landscape), whichever
+ * detector holds the radio; and it is judged in the background.
+ *
+ * The old tick did three jobs, and they now run where each is allowed to:
+ *
+ *   vigil_notes     UI task only. Files tags in the sightings book and
+ *                   reads the motion sensor - the book and the survey
+ *                   belong to the UI task. Called from the tick on its
+ *                   turn, and by the ring (on_notes) the rest of the time.
+ *   vigil_evaluate  either task, under the lock. The locale clock, the
+ *                   verdict, the motion gate. Called from the tick, and
+ *                   from on_judge on the analytics task.
+ *
+ * A place still needs VIGIL_LOCALE_MS of listening - but that is now wall
+ * time, not time spent holding the radio, so a place is one place again
+ * rather than a lap and a half of turns. */
+
+/* UI task. Caller holds s_lock. */
+static void vigil_notes_locked(uint64_t now)
 {
     /* Tell the engine whether anybody actually went anywhere.
      *
@@ -224,11 +260,6 @@ static void vigil_tick(uint32_t dt_ms)
             pv_set_moved(&s_engine, pharos_sense_travelled(s_step_mark));
         }
     }
-
-    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
-        return;
-    }
-    const uint64_t now = (uint64_t)esp_timer_get_time();
 
     /* TELL THE FRONT PAGE WHAT IS HERE, BY NAME.
      *
@@ -260,6 +291,11 @@ static void vigil_tick(uint32_t dt_ms)
         }
     }
 
+}
+
+/* Either task. Caller holds s_lock. */
+static void vigil_evaluate(uint64_t now, uint32_t dt_ms)
+{
     s_locale_ms += dt_ms;
     if (s_locale_ms >= VIGIL_LOCALE_MS) {
         s_locale_ms = 0;
@@ -322,6 +358,45 @@ static void vigil_tick(uint32_t dt_ms)
                  s_verdict.headline);
         s_last_band = s_verdict.band;
     }
+}
+
+static void vigil_tick(uint32_t dt_ms)
+{
+    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
+        return;
+    }
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    vigil_notes_locked(now);
+    vigil_evaluate(now, dt_ms);
+    xSemaphoreGive(s_lock);
+}
+
+/* The ring calls this on the UI task for a Vigil that is listening but not
+ * holding the radio: the half of the old tick that files what was found. */
+static void vigil_notes(void)
+{
+    if (!s_lock || xSemaphoreTake(s_lock, 0) != pdTRUE) {
+        return;
+    }
+    vigil_notes_locked((uint64_t)esp_timer_get_time());
+    xSemaphoreGive(s_lock);
+}
+
+/* Judged while NOT holding the radio: on the analytics task, a few times a
+ * second, with the wall time that really passed since the last judgement. */
+static void vigil_judge(uint64_t now_us)
+{
+    static uint64_t s_judged_us;
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
+        return;
+    }
+    uint32_t dt = 250u;
+    if (s_judged_us && now_us > s_judged_us) {
+        const uint64_t d = (now_us - s_judged_us) / 1000ull;
+        dt = (d > 1000ull) ? 1000u : (uint32_t)d;
+    }
+    s_judged_us = now_us;
+    vigil_evaluate(now_us, dt);
     xSemaphoreGive(s_lock);
 }
 
@@ -697,6 +772,12 @@ static const pharos_lens_t k_vigil = {
     .on_stop = vigil_stop,
     .on_tick = vigil_tick,
     .on_event = vigil_event,
+    /* Every Bluetooth advertisement (the tags) and every beacon (whether
+     * you moved), whichever detector holds the radio. */
+    .wants = PHAROS_WANT_BLE | PHAROS_WANT_BEACON,
+    .on_arm = vigil_arm,
+    .on_judge = vigil_judge,
+    .on_notes = vigil_notes,
     .on_select = vigil_select,
     .action = vigil_action,
     .ingest = vigil_ingest,

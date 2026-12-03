@@ -387,12 +387,13 @@ static int cli_air(int argc, char **argv)
             printf("%u%%\n", (unsigned)(hear / 10u));
         }
     }
-    for (unsigned b = 0; b < 2u; b++) {
+    for (unsigned b = 0; b < 3u; b++) {
         /* All pilots together, split by whether Bluetooth was scanning: the
          * cost of listening to both at once, read off the air. Mixed beacon
          * intervals are approximated at the common 100 TU. */
         const uint16_t hear = pair_hear_permil(m.pilot_heard_ble[b], m.pilot_on_ms_ble[b], 100);
-        printf("beacons heard, bluetooth %s: ", b ? "scanning" : "idle    ");
+        static const char *const k_ble[3] = { "idle      ", "lens scan ", "background" };
+        printf("beacons heard, bluetooth %s: ", k_ble[b]);
         if (hear == PAIR_UNKNOWN) {
             printf("-- (%lu ms on pilots)\n", (unsigned long)m.pilot_on_ms_ble[b]);
         } else {
@@ -856,6 +857,36 @@ static int cli_rows(int argc, char **argv)
     return 0;
 }
 
+/* `listen` - the background Bluetooth observer: whether it is on, what share
+ * of the time it listens, and (for the bench) switching it or changing that
+ * share. Passive in every mode; this changes when it listens, never whether
+ * it answers. The hear-rate cost is read with `air`. */
+static int cli_listen(int argc, char **argv)
+{
+    uint16_t w = 0, i = 0;
+    if (argc >= 2 && strcmp(argv[1], "on") == 0) {
+        printf("listen: background observer %s\n",
+               pharos_radio_ble_background(true) ? "on" : "refused (no armed watch wants Bluetooth)");
+    } else if (argc >= 2 && strcmp(argv[1], "off") == 0) {
+        (void)pharos_radio_ble_background(false);
+        printf("listen: background observer off\n");
+    } else if (argc >= 4 && strcmp(argv[1], "duty") == 0) {
+        const long ww = strtol(argv[2], NULL, 10), ii = strtol(argv[3], NULL, 10);
+        if (ww < 0 || ii < 0 || ww > 1000 || ii > 1000 ||
+            !pharos_radio_ble_background_duty((uint16_t)ww, (uint16_t)ii)) {
+            printf("listen: refused - window 10 ms or more, at most half the interval\n");
+            return 1;
+        }
+    } else if (argc >= 2) {
+        printf("listen | listen on | listen off | listen duty <window_ms> <interval_ms>\n");
+        return 1;
+    }
+    pharos_radio_ble_background_get(&w, &i);
+    printf("bluetooth background: %s, listening %u ms in every %u (passive - answers nothing)\n",
+           pharos_radio_ble_background_on() ? "on" : "off", (unsigned)w, (unsigned)i);
+    return 0;
+}
+
 /* `drill` - the device tests itself: a training scenario played through the
  * real detection and alert path, nothing transmitted. `drill` lists them,
  * `drill <n>` plays one, `drill stop` ends it and clears what it left. */
@@ -1093,6 +1124,14 @@ void pharos_console_start(void)
         .func = &cli_guide,
     };
     esp_console_cmd_register(&guide);
+
+    const esp_console_cmd_t listen = {
+        .command = "listen",
+        .help = "the background Bluetooth observer: status, on/off, duty (passive)",
+        .hint = "[on|off|duty <window_ms> <interval_ms>]",
+        .func = &cli_listen,
+    };
+    esp_console_cmd_register(&listen);
 
     const esp_console_cmd_t drill = {
         .command = "drill",
