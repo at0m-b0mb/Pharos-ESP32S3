@@ -999,6 +999,12 @@ static void test_the_keeper_blinks_only_when_calm(void)
             if (ph_mood_frame(PH_MOOD_ALARM, t) == PH_MOOD_ALARM_FLASH) flared++;
         }
     }
+    /* One frame is not on any mood's own cycle: the look up is shown by the
+     * glance at a hand-over, when the watch being handed the radio is at the
+     * top of the ring. Asked of the glance itself, not assumed. */
+    for (int b = 0; b < 360; b++) {
+        seen[ph_mood_glance(PH_MOOD_CALM, b, 0)] = true;
+    }
     /* EVERY FRAME THE FIRMWARE CARRIES IS REACHABLE. A frame that nothing
      * ever shows is flash paid for nothing - or a scene somebody forgot to
      * wire. */
@@ -1383,22 +1389,24 @@ static void test_the_keeper_glances_only_when_simply_calm(void)
                 }
                 CHECK(ph_mood_level(g) == ph_mood_level((ph_mood_t)m),
                       "a glance changed what %s says", ph_mood_name((ph_mood_t)m));
-                CHECK(g == (ph_mood_t)m || g == PH_MOOD_LOOK_L || g == PH_MOOD_LOOK_R,
+                CHECK(g == (ph_mood_t)m || g == PH_MOOD_LOOK_L || g == PH_MOOD_LOOK_R ||
+                      g == PH_MOOD_LOOK_UP,
                       "a glance drew %s", ph_mood_name(g));
             }
         }
     }
     /* Calm: right of the lamp looks right, left looks left, by any name for
-     * the bearing; overhead and afterwards it does not look anywhere. */
+     * the bearing; overhead it looks up; afterwards it looks nowhere. */
     CHECK(ph_mood_glance(PH_MOOD_CALM, 90, 0) == PH_MOOD_LOOK_R, "90 is to the right");
     CHECK(ph_mood_glance(PH_MOOD_CALM, 450, 0) == PH_MOOD_LOOK_R, "450 is 90");
     CHECK(ph_mood_glance(PH_MOOD_CALM, 270, 0) == PH_MOOD_LOOK_L, "270 is to the left");
     CHECK(ph_mood_glance(PH_MOOD_CALM, -90, 0) == PH_MOOD_LOOK_L, "-90 is 270");
-    CHECK(ph_mood_glance(PH_MOOD_CALM, 0, 0) == PH_MOOD_CALM, "no frame for up");
-    CHECK(ph_mood_glance(PH_MOOD_CALM, 360, 0) == PH_MOOD_CALM, "no frame for up");
-    CHECK(ph_mood_glance(PH_MOOD_CALM, PH_GLANCE_DEAD_DEG, 0) == PH_MOOD_CALM, "edge of overhead");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 0, 0) == PH_MOOD_LOOK_UP, "straight up is up");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 360, 0) == PH_MOOD_LOOK_UP, "360 is 0");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 0, PH_GLANCE_MS) == PH_MOOD_CALM, "and that glance ends too");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, PH_GLANCE_DEAD_DEG, 0) == PH_MOOD_LOOK_UP, "edge of overhead");
     CHECK(ph_mood_glance(PH_MOOD_CALM, PH_GLANCE_DEAD_DEG + 1, 0) == PH_MOOD_LOOK_R, "just right of it");
-    CHECK(ph_mood_glance(PH_MOOD_CALM, 360 - PH_GLANCE_DEAD_DEG, 0) == PH_MOOD_CALM, "edge of overhead");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 360 - PH_GLANCE_DEAD_DEG, 0) == PH_MOOD_LOOK_UP, "edge of overhead");
     CHECK(ph_mood_glance(PH_MOOD_CALM, 359 - PH_GLANCE_DEAD_DEG, 0) == PH_MOOD_LOOK_L, "just left of it");
     CHECK(ph_mood_glance(PH_MOOD_CALM, 90, PH_GLANCE_MS - 1u) == PH_MOOD_LOOK_R, "still glancing");
     CHECK(ph_mood_glance(PH_MOOD_CALM, 90, PH_GLANCE_MS) == PH_MOOD_CALM, "the glance is over");
@@ -1411,6 +1419,8 @@ static void test_the_keeper_glances_only_when_simply_calm(void)
             const ph_mood_t g = ph_mood_glance(PH_MOOD_CALM, (int)ph_beam_deg(i, i, n, 0), 0);
             if (g == PH_MOOD_LOOK_L) CHECK(p.x < PR_CX, "looked left at a dot on the right");
             if (g == PH_MOOD_LOOK_R) CHECK(p.x > PR_CX, "looked right at a dot on the left");
+            if (g == PH_MOOD_LOOK_UP) CHECK(p.y < PR_CY, "looked up at a dot below the lamp");
+            CHECK(g != PH_MOOD_CALM, "a watch the keeper does not look at (n=%u i=%u)", n, i);
         }
     }
 }

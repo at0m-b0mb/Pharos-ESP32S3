@@ -752,6 +752,7 @@ typedef enum {
     PH_MOOD_SLEEPY_Z2, /* ...and a Z                                          */
     PH_MOOD_WARY_B,    /* wary, eyes darting                                  */
     PH_MOOD_CURIOUS_B, /* curious, with a question mark                       */
+    PH_MOOD_LOOK_UP,   /* calm, glancing up: the beam is overhead             */
     PH_MOOD_N,
 } ph_mood_t;
 
@@ -791,8 +792,9 @@ ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms);
  * PH_MOOD_CALM, so a blink, a scene, a hello and every mood that carries a
  * verdict are left exactly as they were, and the glance - being one of the
  * calm frames - can never change what the face is saying. A watch nearly
- * straight overhead (inside PH_GLANCE_DEAD_DEG of 12 o'clock) gets no glance:
- * the keeper has no frame for looking up.
+ * straight overhead (inside PH_GLANCE_DEAD_DEG of 12 o'clock) is looked UP
+ * at: the beam passes over the keeper's own head there, and left or right
+ * would be the wrong answer.
  *
  * bearing_deg is the watch's bearing, clockwise from 12, any multiple of a
  * turn; since_ms is how long ago the hand-over began. */

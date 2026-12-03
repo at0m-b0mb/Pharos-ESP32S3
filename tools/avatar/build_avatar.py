@@ -61,7 +61,7 @@ BRASS = "#C9973F"     # the house gold, as metal
 INK = "#1E1612"       # eyes, mouth: warm near-black, never pure
 
 # ------------------------------------------------------------------ moods --
-# eyes:  open | look | wide | content (closed, smiling) | happy (^ ^) | shut
+# eyes:  open | look | look_l | look_r | look_up | wide | content (closed, smiling) | happy (^ ^) | shut
 # mouth: smile | grin | flat | wobble | o
 # brows: none | curious | worried | alarm
 MOODS = {
@@ -79,6 +79,9 @@ MOODS = {
     # while alarmed - the flare is the lighthouse doing its one job.
     "look_l":  (PS_GOOD,  2.4,    0.10,     "look_l",  "smile",  "none",    0.0, True),
     "look_r":  (PS_GOOD,  2.4,    0.10,     "look_r",  "smile",  "none",    0.0, True),
+    # Up, for the watches at the top of the ring: the beam passes over the
+    # keeper's own head there, and left or right would be the wrong answer.
+    "look_up": (PS_GOOD,  2.4,    0.10,     "look_up", "smile",  "none",    0.0, True),
     "alarm_flash": (PS_BAD, 7.5,  0.95,     "wide",    "o",      "alarm",   0.0, False),
     # IDLE SCENES. Little things the keeper does on its own in a quiet room,
     # so it reads as a character rather than an icon. Each is a pair of
@@ -454,10 +457,10 @@ def build_face(coll, mood):
     EX, EZ = 0.36, 1.30   # eye centres
     PEN = 0.034           # one pen weight for every drawn line
 
-    if eyes in ("open", "look", "wide", "look_l", "look_r", "down"):
+    if eyes in ("open", "look", "wide", "look_l", "look_r", "look_up", "down"):
         k = 1.22 if eyes == "wide" else 1.0
         dx = {"look": 0.05, "look_l": -0.09, "look_r": 0.09}.get(eyes, 0.0)
-        dz = {"look": 0.02, "down": -0.08}.get(eyes, 0.0)
+        dz = {"look": 0.02, "look_up": 0.085, "down": -0.08}.get(eyes, 0.0)
         for side in (-1, 1):
             x = side * EX + dx
             e = uv_sphere("eye", (0, 0, 0), (0.135 * k, 0.07, 0.175 * k), ink,

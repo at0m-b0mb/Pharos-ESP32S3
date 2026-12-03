@@ -977,7 +977,7 @@ ph_mood_t ph_mood_glance(ph_mood_t frame, int bearing_deg, uint32_t since_ms)
         b += 360;
     }
     if (b <= PH_GLANCE_DEAD_DEG || b >= 360 - PH_GLANCE_DEAD_DEG) {
-        return frame;
+        return PH_MOOD_LOOK_UP;
     }
     return b < 180 ? PH_MOOD_LOOK_R : PH_MOOD_LOOK_L;
 }
@@ -1117,7 +1117,8 @@ uint8_t ph_mood_level(ph_mood_t m)
     case PH_MOOD_ALARM:   return 3u;
     case PH_MOOD_SLEEPY:  return 2u;
     case PH_MOOD_LOOK_L:
-    case PH_MOOD_LOOK_R:  return 0u;
+    case PH_MOOD_LOOK_R:
+    case PH_MOOD_LOOK_UP: return 0u;
     case PH_MOOD_ALARM_FLASH: return 3u;
     case PH_MOOD_LISTEN_A:
     case PH_MOOD_LISTEN_B:
@@ -1467,6 +1468,7 @@ const char *ph_mood_name(ph_mood_t m)
         [PH_MOOD_CHEER_A] = "cheer_a", [PH_MOOD_CHEER_B] = "cheer_b",
         [PH_MOOD_SLEEPY_Z1] = "sleepy_z1", [PH_MOOD_SLEEPY_Z2] = "sleepy_z2",
         [PH_MOOD_WARY_B] = "wary_b",   [PH_MOOD_CURIOUS_B] = "curious_b",
+        [PH_MOOD_LOOK_UP] = "look_up",
     };
     return ((unsigned)m < PH_MOOD_N) ? k_name[m] : "?";
 }
