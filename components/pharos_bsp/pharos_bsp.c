@@ -60,6 +60,13 @@ bool pharos_bsp_rotate(int degrees) { (void)degrees; return false; }
 int pharos_bsp_rotation(void) { return 0; }
 bool pharos_bsp_orientation(int16_t *p, int16_t *r) { (void)p; (void)r; return false; }
 bool pharos_bsp_display_lock(int timeout_ms) { (void)timeout_ms; return false; }
+void pharos_bsp_dip(void) { }
+void pharos_bsp_refresh_stats(uint32_t *max_ms, uint32_t *slow, uint32_t *frames)
+{
+    if (max_ms) *max_ms = 0;
+    if (slow) *slow = 0;
+    if (frames) *frames = 0;
+}
 void pharos_bsp_display_unlock(void) {}
 
 #elif !defined(CONFIG_PHAROS_HAS_VENDOR_BSP)
@@ -121,6 +128,13 @@ bool pharos_bsp_orientation(int16_t *p, int16_t *r)
     return false;
 }
 bool pharos_bsp_display_lock(int timeout_ms) { (void)timeout_ms; return false; }
+void pharos_bsp_dip(void) { }
+void pharos_bsp_refresh_stats(uint32_t *max_ms, uint32_t *slow, uint32_t *frames)
+{
+    if (max_ms) *max_ms = 0;
+    if (slow) *slow = 0;
+    if (frames) *frames = 0;
+}
 void pharos_bsp_display_unlock(void) {}
 
 #else /* CONFIG_PHAROS_HAS_VENDOR_BSP - the real panel */
@@ -134,6 +148,7 @@ void pharos_bsp_display_unlock(void) {}
 #include "lvgl.h"
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
+#include "bsp/touch.h"
 /* esp_lv_adapter_start() - the step the vendor skips when touch fails. It is
  * pulled in transitively by the board header, but name it so the dependency
  * is visible rather than accidental. */
@@ -320,62 +335,281 @@ static void display_buffers_to_internal(lv_display_t *disp)
                   "the radio restarts", (unsigned)(before / 1024));
 }
 
+/* ---- bringing the panel up dark ----------------------------------------
+ *
+ * THE WHITE FLASH AT BOOT, AND WHERE IT REALLY CAME FROM.
+ *
+ * bsp_display_start() looks like the obvious call and it lights the panel
+ * twice with nothing drawn on it:
+ *
+ *   - the panel's own start-up commands, inside bsp_display_new(), set
+ *     brightness to 0xFF and switch the display on. What it shows is whatever
+ *     its memory woke up holding, at full emission, for as long as the touch
+ *     controller then takes to answer;
+ *   - then LVGL's task starts and its first frame is the stock screen of the
+ *     stock light theme: white, until somebody builds something else.
+ *
+ * Turning the brightness down after bsp_display_start() returned (the first
+ * attempt at this) was too late for both: it shortened the flash from two and
+ * a half seconds to a blink, which the owner still saw.
+ *
+ * Nothing between those steps can be reached through the one call, so the
+ * same steps are done here, from the vendor's public pieces, in an order that
+ * never shows an undrawn panel:
+ *
+ *   1. LVGL and the adapter are initialised (no task yet).
+ *   2. The panel is brought up - and its brightness is zeroed in the next
+ *      statement, a fraction of a millisecond after its own display-on.
+ *   3. The display is registered and its screen is made black. No lock: the
+ *      task that would contend for it does not exist yet.
+ *   4. Touch. A touch controller that does not answer no longer takes the
+ *      display with it, which is what the old "repair" path was for.
+ *   5. The task starts, and draws that black screen as its first frame.
+ *   6. Only when LVGL reports the frame is out is the light turned up.
+ *
+ * The rounding rule is the panel's, not a preference: the CO5300 wants every
+ * window to start on an even coordinate and end on an odd one. */
+static void display_rounder_cb(lv_event_t *e)
+{
+    lv_area_t *area = (lv_area_t *)lv_event_get_param(e);
+    area->x1 &= ~1;
+    area->y1 &= ~1;
+    area->x2 |= 1;
+    area->y2 |= 1;
+}
+
+static volatile bool s_first_frame_out;
+
+static void display_first_frame_cb(lv_event_t *e)
+{
+    (void)e;
+    s_first_frame_out = true;
+}
+
+/* HOW LONG LVGL HOLDS THE DISPLAY, MEASURED.
+ *
+ * LVGL draws and sends a frame with its lock held, and the UI task's paint
+ * waits PHAROS_PAINT_LOCK_MS for that lock and gives up. So one long frame is
+ * one missed paint, and until now the only evidence of which frame was long
+ * was the miss itself. These two callbacks time every refresh: the longest,
+ * how many ran past fifty milliseconds, and how many there were. Read and
+ * cleared by pharos_bsp_refresh_stats(), which the UI's heartbeat prints. */
+static uint32_t s_refr_t0;
+static volatile uint32_t s_refr_max_ms, s_refr_slow, s_refr_n;
+
+/* THE DIP: A PAGE IS CHANGED IN THE DARK.
+ *
+ * The gauge above put a number on something that could be seen: a whole page
+ * takes two to three hundred milliseconds to draw, and it goes to the glass a
+ * ten-line strip at a time, so every change of page was watched arriving from
+ * the top of the screen to the bottom. Drawing it faster is not on offer -
+ * the drawing is deliberately the lowest-priority work on the device, behind
+ * both radios.
+ *
+ * An AMOLED's brightness is its emission, and setting it is one short
+ * command. So the page is changed with the light out:
+ *
+ *   armed    the interface has just swapped pages (pharos_bsp_dip(), called
+ *            with the display lock held, so no frame is half drawn)
+ *   dark     LVGL is about to draw the frame that holds the change: the
+ *            brightness goes to nought first, in LVGL's own task, so the
+ *            command and the pixels go down the one bus in order
+ *   lit      that frame has been handed to the panel, and the brightness
+ *            goes back to where it was
+ *
+ * BACK IN ONE STEP, NOT A FADE. The first version faded up over 150 ms with
+ * an LVGL animation, and on the board the page was lit 611 ms after it went
+ * dark, having been drawn in 205: the frames after a page change are heavy
+ * (the keeper springing in is a scaled image), an animation only advances
+ * between frames, and the fade sat at its first step waiting for them. A
+ * fade that depends on the thing it is hiding is not a fade.
+ *
+ * The operator's level (and the screen saver's) is remembered here and is
+ * what the panel returns to; a change to it made in the dark waits for the
+ * frame rather than lighting half a page. An arming that no frame follows
+ * inside PHAROS_DIP_ARM_MS is forgotten, so a dip can never arrive late and
+ * blink a page that is not changing. */
+#define PHAROS_DIP_ARM_MS  120u
+enum { DIP_NONE = 0, DIP_ARMED, DIP_DARK };
+static volatile uint8_t s_dip;
+static volatile uint8_t s_level = 255u; /* 0..255, what the panel should be at */
+static uint32_t s_dip_armed_tick, s_dip_dark_tick;
+static int s_panel_pct = -1;
+
+static void panel_level(unsigned level)
+{
+    const int pct = (int)((level * 100u) / 255u);
+    if (pct != s_panel_pct) {
+        s_panel_pct = pct;
+        bsp_display_brightness_set(pct);
+    }
+}
+
+void pharos_bsp_dip(void)
+{
+    s_dip_armed_tick = lv_tick_get();
+    if (s_dip == DIP_NONE) {
+        s_dip = DIP_ARMED;
+    }
+}
+
+static void display_refr_start_cb(lv_event_t *e)
+{
+    (void)e;
+    s_refr_t0 = lv_tick_get();
+    if (s_dip == DIP_ARMED) {
+        if (lv_tick_elaps(s_dip_armed_tick) > PHAROS_DIP_ARM_MS) {
+            s_dip = DIP_NONE; /* whatever this frame is, it is not the change */
+            return;
+        }
+        panel_level(0);
+        s_dip_dark_tick = lv_tick_get();
+        s_dip = DIP_DARK;
+    }
+}
+
+static void display_refr_ready_cb(lv_event_t *e)
+{
+    (void)e;
+    const uint32_t ms = lv_tick_elaps(s_refr_t0);
+    if (ms > s_refr_max_ms) s_refr_max_ms = ms;
+    if (ms > 50u) s_refr_slow++;
+    if (ms > 0u) s_refr_n++;
+    if (s_dip == DIP_DARK) {
+        const uint32_t dark = lv_tick_elaps(s_dip_dark_tick);
+        s_dip = DIP_NONE;
+        panel_level(s_level);
+        ESP_LOGI(TAG, "page change: dark for %u ms", (unsigned)dark);
+    }
+}
+
+static lv_display_t *display_start_dark(bool *touch_ok)
+{
+    *touch_ok = false;
+
+    const esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
+    if (esp_lv_adapter_init(&adapter_cfg) != ESP_OK) {
+        ESP_LOGE(TAG, "the LVGL adapter would not initialise");
+        return NULL;
+    }
+
+    esp_lcd_panel_handle_t panel = NULL;
+    esp_lcd_panel_io_handle_t io = NULL;
+    const bsp_display_config_t panel_cfg = {
+        .max_transfer_sz = BSP_LCD_H_RES * BSP_LCD_V_RES * BSP_LCD_BITS_PER_PIXEL / 8,
+    };
+    if (bsp_display_new(&panel_cfg, &panel, &io) != ESP_OK || panel == NULL) {
+        ESP_LOGE(TAG, "the panel did not come up - check the QSPI wiring and "
+                      "that this really is a 1.75C board");
+        return NULL;
+    }
+    bsp_display_brightness_set(0); /* step 2: dark before anything else */
+
+    const esp_lv_adapter_display_config_t disp_cfg = {
+        .panel = panel,
+        .panel_io = io,
+        .profile = {
+            .interface = ESP_LV_ADAPTER_PANEL_IF_OTHER,
+            .rotation = ESP_LV_ADAPTER_ROTATE_0,
+            .hor_res = BSP_LCD_H_RES,
+            .ver_res = BSP_LCD_V_RES,
+            .buffer_height = 50,
+            .use_psram = true,
+            .enable_ppa_accel = false,
+            .require_double_buffer = true,
+        },
+        .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
+    };
+    lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
+    if (disp == NULL) {
+        ESP_LOGE(TAG, "the panel never registered with LVGL");
+        return NULL;
+    }
+    lv_display_add_event_cb(disp, display_rounder_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+
+    /* Before anything is drawn: move the draw buffers into internal DMA RAM
+     * so a flush never has to allocate. */
+    display_buffers_to_internal(disp);
+
+    /* The black the face is drawn on, before the face exists. */
+    lv_obj_t *scr = lv_display_get_screen_active(disp);
+    if (scr != NULL) {
+        lv_obj_set_style_bg_color(scr, lv_color_black(), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, LV_PART_MAIN);
+    }
+    s_first_frame_out = false;
+    lv_display_add_event_cb(disp, display_first_frame_cb, LV_EVENT_REFR_READY, NULL);
+    lv_display_add_event_cb(disp, display_refr_start_cb, LV_EVENT_REFR_START, NULL);
+    lv_display_add_event_cb(disp, display_refr_ready_cb, LV_EVENT_REFR_READY, NULL);
+
+    const bsp_display_cfg_t touch_board_cfg = {
+        .touch_flags = { .swap_xy = 0, .mirror_x = 1, .mirror_y = 1 },
+    };
+    esp_lcd_touch_handle_t tp = NULL;
+    if (bsp_touch_new(&touch_board_cfg, &tp) == ESP_OK && tp != NULL) {
+        const esp_lv_adapter_touch_config_t touch_cfg =
+            ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+        *touch_ok = esp_lv_adapter_register_touch(&touch_cfg) != NULL;
+    }
+    if (!*touch_ok) {
+        ESP_LOGW(TAG, "the touch controller did not answer - carrying on "
+                      "without it; the console and the BOOT button still work");
+    }
+
+    const esp_err_t started = esp_lv_adapter_start();
+    if (started != ESP_OK) {
+        ESP_LOGE(TAG, "the LVGL task would not start: %s", esp_err_to_name(started));
+        return NULL;
+    }
+
+    /* Step 6. Bounded: a panel that never reports a frame is lit anyway,
+     * because a dark panel is indistinguishable from a broken one and a
+     * flash is the smaller fault. */
+    unsigned waited_ms = 0;
+    while (!s_first_frame_out && waited_ms < 800u) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        waited_ms += 10u;
+    }
+    if (bsp_display_lock(200) == ESP_OK) {
+        lv_display_remove_event_cb_with_user_data(disp, display_first_frame_cb, NULL);
+        bsp_display_unlock();
+    }
+    vTaskDelay(pdMS_TO_TICKS(30)); /* the last strip is still on the wire */
+    ESP_LOGI(TAG, "first frame %s after %u ms - lighting the panel",
+             s_first_frame_out ? "out" : "NOT reported", waited_ms);
+    return disp;
+}
+
+void pharos_bsp_refresh_stats(uint32_t *max_ms, uint32_t *slow, uint32_t *frames)
+{
+    if (max_ms) *max_ms = s_refr_max_ms;
+    if (slow) *slow = s_refr_slow;
+    if (frames) *frames = s_refr_n;
+    s_refr_max_ms = 0;
+    s_refr_slow = 0;
+    s_refr_n = 0;
+}
+
 bool pharos_bsp_init(pharos_bsp_status_t *out)
 {
     pharos_bsp_status_t st;
     memset(&st, 0, sizeof(st));
 
-    /* One call is supposed to bring up the QSPI CO5300 panel, the CST9217
-     * touch controller and LVGL, and start the BSP's LVGL task.
+    /* See display_start_dark() for why this is not bsp_display_start().
      *
-     * THE RETURN VALUE MATTERS, and throwing it away is what kept the screen
-     * black. bsp_display_start_with_config() runs five steps in order:
-     *
-     *   1. esp_lv_adapter_init()
-     *   2. bsp_display_lcd_init()      <- REGISTERS THE LVGL DISPLAY
-     *   3. bsp_display_indev_init()    <- touch; returns NULL if it fails
-     *   4. bsp_display_brightness_init()  (backlight on)
-     *   5. esp_lv_adapter_start()         (starts the LVGL flush task)
-     *
-     * Step 3 aborts the function with `return NULL`. But step 2 has already
-     * registered the display with LVGL - so lv_display_get_default() answers
-     * "yes, there is a display" while steps 4 and 5 never ran. The panel is
-     * therefore unlit and nothing is ever flushed to it, and every lv_* call
-     * still succeeds because it only mutates objects in RAM.
-     *
-     * That is exactly the reported symptom: a healthy boot, lenses ticking,
-     * `ui: active: wifi.spectrum` forever, and a black screen. Asking LVGL
-     * instead of reading the return value could not distinguish it. */
-    lv_display_t *disp = bsp_display_start();
-
+     * THE RETURN VALUE MATTERS. NULL means there is no usable display; a
+     * display with touch_ok false is the case the vendor's call used to turn
+     * into a black screen (it returned NULL after registering the panel and
+     * before lighting it), and is reported as REPAIRED so the log still says
+     * which of the two happened. */
+    bool touch_ok = false;
+    lv_display_t *disp = display_start_dark(&touch_ok);
     if (disp != NULL) {
-        st.disp_result = PHAROS_DISP_OK;
-        st.touch_ok = true;
+        st.disp_result = touch_ok ? PHAROS_DISP_OK : PHAROS_DISP_REPAIRED;
+        st.touch_ok = touch_ok;
     } else {
-        /* The vendor aborted part-way. If the PANEL registered, the only
-         * things skipped are the backlight and the LVGL task - finish them
-         * ourselves. A working screen with dead touch beats a black screen,
-         * and this device is usable from the console regardless. */
-        disp = lv_display_get_default();
-        if (disp != NULL) {
-            ESP_LOGW(TAG, "bsp_display_start() aborted after the panel came up "
-                          "(touch controller is the usual cause) - finishing "
-                          "the sequence without it");
-            const esp_err_t b = bsp_display_brightness_init();
-            const esp_err_t a = esp_lv_adapter_start();
-            if (b == ESP_OK && a == ESP_OK) {
-                st.disp_result = PHAROS_DISP_REPAIRED;
-            } else {
-                st.disp_result = PHAROS_DISP_FAILED;
-                ESP_LOGE(TAG, "repair failed: brightness=%s adapter_start=%s",
-                         esp_err_to_name(b), esp_err_to_name(a));
-            }
-            st.touch_ok = false;
-        } else {
-            st.disp_result = PHAROS_DISP_FAILED;
-            ESP_LOGE(TAG, "the panel never registered with LVGL - check the "
-                          "QSPI wiring and that this really is a 1.75C board");
-        }
+        st.disp_result = PHAROS_DISP_FAILED;
+        st.touch_ok = false;
     }
 
     st.display_ok = (disp != NULL) && (st.disp_result != PHAROS_DISP_FAILED);
@@ -390,18 +624,11 @@ bool pharos_bsp_init(pharos_bsp_status_t *out)
     }
 
     if (st.display_ok) {
-        /* Before anything is drawn: move the draw buffers into internal DMA
-         * RAM so a flush never has to allocate. Under the LVGL lock, because
-         * the adapter's task is already running. */
-        if (bsp_display_lock(1000) == ESP_OK) {
-            display_buffers_to_internal(disp);
-            bsp_display_unlock();
-        } else {
-            ESP_LOGW(TAG, "could not take the LVGL lock to move the draw "
-                          "buffers; keeping the vendor's PSRAM pair");
-        }
-        /* Idempotent, and cheap insurance: on an AMOLED brightness IS emission,
-         * so a panel at zero is indistinguishable from a broken one. */
+        /* On an AMOLED brightness IS emission, so a panel left at zero is
+         * indistinguishable from a broken one: whatever happened above, the
+         * light comes on here. */
+        s_level = 255u;
+        s_panel_pct = 100;
         bsp_display_brightness_set(100);
         rotation_restore();
         ESP_LOGI(TAG, "panel %s: %dx%d, touch=%d, psram_free=%uKB",
@@ -874,9 +1101,14 @@ static void rotation_restore(void)
 
 void pharos_bsp_brightness(uint8_t level)
 {
-    /* The vendor BSP sets a sane default at start; this is the operator's
-     * dimmer. Percent, not 0..255. */
-    bsp_display_brightness_set((int)(((int)level * 100) / 255));
+    /* The operator's dimmer and the screen saver's. Remembered, because a
+     * page change dips to black and has to know where to come back to; and
+     * held until the dip is over if one is under way. */
+    s_level = level;
+    if (s_dip != DIP_DARK) {
+        s_panel_pct = -1;
+        panel_level(level);
+    }
 }
 
 bool pharos_bsp_orientation(int16_t *pitch_cdeg, int16_t *roll_cdeg)

@@ -1286,6 +1286,212 @@ static void test_every_check_has_plain_words_that_fit(void)
           "no verdict yet is LISTENING, never ALL QUIET");
 }
 
+static void test_the_beam_narrows_in_transit_and_never_vanishes(void)
+{
+    /* At rest, and once arrived, every span is exactly its own width. */
+    for (unsigned w = 1; w <= 60u; w++) {
+        CHECK_EQ(ph_beam_width((uint8_t)w, 2, 2, 0), w);
+        CHECK_EQ(ph_beam_width((uint8_t)w, 0, 3, PH_BEAM_SWEEP_MS), w);
+        CHECK_EQ(ph_beam_width((uint8_t)w, 0, 3, PH_BEAM_SWEEP_MS + 5000u), w);
+    }
+    /* In transit it is never wider than at rest, never gone, and narrowest
+     * in the middle - a third, which is what the dimming it replaces was. */
+    for (uint32_t t = 0; t <= PH_BEAM_SWEEP_MS; t += 7u) {
+        const unsigned w52 = ph_beam_width(52, 0, 5, t);
+        const unsigned w13 = ph_beam_width(13, 0, 5, t);
+        CHECK(w52 <= 52u && w13 <= 13u, "the beam widened in transit at %u", (unsigned)t);
+        CHECK(w52 >= 3u && w13 >= 3u, "a span vanished at %u ms", (unsigned)t);
+        CHECK(w13 <= w52, "the core is wider than the halo at %u", (unsigned)t);
+    }
+    const unsigned mid = ph_beam_width(52, 0, 5, PH_BEAM_SWEEP_MS / 2u);
+    CHECK(mid >= 15u && mid <= 19u, "mid-sweep width is %u, want a third of 52", mid);
+    CHECK(ph_beam_width(52, 0, 5, 100) > mid &&
+          ph_beam_width(52, 0, 5, PH_BEAM_SWEEP_MS - 100u) > mid,
+          "the beam is not narrowest in the middle");
+    /* A span already thinner than the floor is left as it is, not widened. */
+    CHECK_EQ(ph_beam_width(2, 0, 5, PH_BEAM_SWEEP_MS / 2u), 2);
+    CHECK_EQ(ph_beam_width(0, 0, 5, PH_BEAM_SWEEP_MS / 2u), 0);
+
+    /* THE SWEEP ITSELF, as the face now draws it: it starts on the watch it
+     * leaves, ends on the one it reaches, never runs backwards on the way
+     * and never leaves the stretch of rim between the two. */
+    for (unsigned n = 2; n <= 16u; n++) {
+        for (unsigned from = 0; from < n; from++) {
+            for (unsigned to = 0; to < n; to++) {
+                const float a = ph_beam_deg(from, from, n, 0);
+                const float b = ph_beam_deg(to, to, n, 0);
+                const float lo = a < b ? a : b, hi = a < b ? b : a;
+                float prev = a;
+                CHECK_NEAR(ph_beam_deg(from, to, n, 0), a, 0.01);
+                for (uint32_t t = 0; t <= PH_BEAM_SWEEP_MS; t += 15u) {
+                    const float d = ph_beam_deg(from, to, n, t);
+                    CHECK(d >= lo - 0.01f && d <= hi + 0.01f,
+                          "the beam left the rim between %u and %u of %u", from, to, n);
+                    CHECK(a <= b ? d >= prev - 0.01f : d <= prev + 0.01f,
+                          "the beam ran backwards between %u and %u of %u", from, to, n);
+                    prev = d;
+                }
+                CHECK_NEAR(ph_beam_deg(from, to, n, PH_BEAM_SWEEP_MS), b, 0.01);
+            }
+        }
+    }
+}
+
+static void test_the_ping_leaves_the_dot_and_is_gone(void)
+{
+    CHECK_EQ(ph_ping_pad(0), 0);
+    CHECK(ph_ping_opa(0) >= PH_PING_OPA - 7 && ph_ping_opa(0) <= PH_PING_OPA,
+          "the ping starts at %u", ph_ping_opa(0));
+    unsigned pad = 0, opa = 255, opa_steps = 0;
+    for (uint32_t t = 0; t < PH_PING_MS; t++) {
+        const unsigned p = ph_ping_pad(t), o = ph_ping_opa(t);
+        CHECK(p >= pad, "the ring came back in at %u ms", (unsigned)t);
+        CHECK(o <= opa, "the ring got stronger at %u ms", (unsigned)t);
+        CHECK(p <= (unsigned)PH_PING_REACH, "the ring went %u px out", p);
+        CHECK((o & 7u) == 0u, "opacity %u is not on a step of eight", o);
+        if (o != opa) opa_steps++;
+        pad = p;
+        opa = o;
+    }
+    /* It gets all but the last pixel of the way out, and is nearly gone
+     * when it does. */
+    CHECK(pad >= (unsigned)PH_PING_REACH - 1u, "the ring only reached %u px", pad);
+    CHECK(opa <= 8u, "the ring was still at %u when it arrived", opa);
+    /* Few enough repaints to be worth nothing to the radio. */
+    CHECK(opa_steps <= 20u, "%u opacity steps in one ping", opa_steps);
+    /* And nothing at all from the end of the ping on: the rest between
+     * pings draws no ring. */
+    for (uint32_t t = PH_PING_MS; t < PH_PING_MS + 4000u; t += 13u) {
+        CHECK_EQ(ph_ping_pad(t), 0);
+        CHECK_EQ(ph_ping_opa(t), 0);
+    }
+    CHECK_EQ(ph_ping_opa(UINT32_MAX), 0);
+    CHECK_EQ(ph_ping_pad(UINT32_MAX), 0);
+}
+
+static void test_the_keeper_glances_only_when_simply_calm(void)
+{
+    /* Every frame but plain calm comes back untouched, wherever the beam
+     * went and however recently - above all the ones that carry a verdict. */
+    for (int m = 0; m < PH_MOOD_N; m++) {
+        for (int b = -720; b <= 720; b += 5) {
+            for (uint32_t t = 0; t <= PH_GLANCE_MS + 200u; t += 100u) {
+                const ph_mood_t g = ph_mood_glance((ph_mood_t)m, b, t);
+                if (m != PH_MOOD_CALM) {
+                    CHECK(g == (ph_mood_t)m, "%s was changed by a glance",
+                          ph_mood_name((ph_mood_t)m));
+                }
+                CHECK(ph_mood_level(g) == ph_mood_level((ph_mood_t)m),
+                      "a glance changed what %s says", ph_mood_name((ph_mood_t)m));
+                CHECK(g == (ph_mood_t)m || g == PH_MOOD_LOOK_L || g == PH_MOOD_LOOK_R,
+                      "a glance drew %s", ph_mood_name(g));
+            }
+        }
+    }
+    /* Calm: right of the lamp looks right, left looks left, by any name for
+     * the bearing; overhead and afterwards it does not look anywhere. */
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 90, 0) == PH_MOOD_LOOK_R, "90 is to the right");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 450, 0) == PH_MOOD_LOOK_R, "450 is 90");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 270, 0) == PH_MOOD_LOOK_L, "270 is to the left");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, -90, 0) == PH_MOOD_LOOK_L, "-90 is 270");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 0, 0) == PH_MOOD_CALM, "no frame for up");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 360, 0) == PH_MOOD_CALM, "no frame for up");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, PH_GLANCE_DEAD_DEG, 0) == PH_MOOD_CALM, "edge of overhead");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, PH_GLANCE_DEAD_DEG + 1, 0) == PH_MOOD_LOOK_R, "just right of it");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 360 - PH_GLANCE_DEAD_DEG, 0) == PH_MOOD_CALM, "edge of overhead");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 359 - PH_GLANCE_DEAD_DEG, 0) == PH_MOOD_LOOK_L, "just left of it");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 90, PH_GLANCE_MS - 1u) == PH_MOOD_LOOK_R, "still glancing");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 90, PH_GLANCE_MS) == PH_MOOD_CALM, "the glance is over");
+    CHECK(ph_mood_glance(PH_MOOD_CALM, 90, UINT32_MAX) == PH_MOOD_CALM, "long over");
+    /* Every watch on every ring the home page can carry gets an answer on
+     * its own side of the lamp. */
+    for (unsigned n = 1; n <= 16u; n++) {
+        for (unsigned i = 0; i < n; i++) {
+            const pr_point_t p = pr_polar(PD_RING_DOT_R, ph_beam_deg(i, i, n, 0));
+            const ph_mood_t g = ph_mood_glance(PH_MOOD_CALM, (int)ph_beam_deg(i, i, n, 0), 0);
+            if (g == PH_MOOD_LOOK_L) CHECK(p.x < PR_CX, "looked left at a dot on the right");
+            if (g == PH_MOOD_LOOK_R) CHECK(p.x > PR_CX, "looked right at a dot on the left");
+        }
+    }
+}
+
+static void test_the_splash_names_the_build_it_is(void)
+{
+    char v[24];
+    ph_version_short("v4.4.0", v, sizeof(v));
+    CHECK(strcmp(v, "v4.4.0") == 0, "a tag reads %s", v);
+    ph_version_short("v4.4.0-20-g7274cdf", v, sizeof(v));
+    CHECK(strcmp(v, "v4.4.0+20") == 0, "20 past the tag reads %s", v);
+    ph_version_short("v4.4.0-20-g7274cdf-dirty", v, sizeof(v));
+    CHECK(strcmp(v, "v4.4.0+20") == 0, "20 past and dirty reads %s", v);
+    ph_version_short("v4.5.0-dirty", v, sizeof(v));
+    CHECK(strcmp(v, "v4.5.0+") == 0, "dirty on the tag reads %s", v);
+    ph_version_short("v4.5.0-rc1", v, sizeof(v));
+    CHECK(strcmp(v, "v4.5.0+") == 0, "a suffix that is not a count reads %s", v);
+    ph_version_short("v4.5.0-12", v, sizeof(v));
+    CHECK(strcmp(v, "v4.5.0+") == 0, "digits with no hash are not a count: %s", v);
+    ph_version_short("v4.5.0-", v, sizeof(v));
+    CHECK(strcmp(v, "v4.5.0+") == 0, "a bare dash reads %s", v);
+    ph_version_short("7274cdf", v, sizeof(v));
+    CHECK(strcmp(v, "7274cdf") == 0, "no tag at all reads %s", v);
+    ph_version_short("", v, sizeof(v));
+    CHECK(v[0] == '\0', "nothing reads as something");
+    memset(v, 'x', sizeof(v));
+    ph_version_short(NULL, v, sizeof(v));
+    CHECK(v[0] == '\0', "NULL reads as something");
+
+    /* Any buffer, down to none: terminated, never past the end, and whatever
+     * fits is the start of the full answer. */
+    const char *const in[] = { "v4.4.0-20-g7274cdf-dirty", "v10.20.30-1234-gabcdef0",
+                               "v4.5.0-dirty", "v4.4.0", "-", "--", "-5-g", "" };
+    for (unsigned k = 0; k < sizeof(in) / sizeof(in[0]); k++) {
+        char full[40];
+        ph_version_short(in[k], full, sizeof(full));
+        for (size_t cap = 0; cap <= 16u; cap++) {
+            char buf[18];
+            memset(buf, '#', sizeof(buf));
+            ph_version_short(in[k], buf, cap);
+            CHECK(buf[cap] == '#' && buf[cap + 1u] == '#', "wrote past a %u byte buffer", (unsigned)cap);
+            if (cap == 0u) {
+                CHECK(buf[0] == '#', "wrote to a buffer of none");
+                continue;
+            }
+            const size_t len = strnlen(buf, cap);
+            CHECK(len < cap, "not terminated in %u bytes", (unsigned)cap);
+            CHECK(strncmp(buf, full, len) == 0, "'%s' cut to %u is '%s'", in[k], (unsigned)cap, buf);
+        }
+    }
+    /* The splash's line has room for the longest answer a release can give. */
+    ph_version_short("v99.99.99-9999-gabcdef0-dirty", v, sizeof(v));
+    CHECK(strcmp(v, "v99.99.99+9999") == 0, "the longest version reads %s", v);
+    /* EVERY LINE OF THE SPLASH STAYS INSIDE ITS RING. The ring is drawn at
+     * PS_RING_R, well inside the glass, so "fits on the glass" is not the
+     * question: the fence line fitted the glass and touched the ring. */
+    const int16_t ring = (int16_t)(PS_RING_R - PH_SPLASH_RING_GAP);
+    CHECK(ps_capacity(PS_TYPE_LABEL, PH_SPLASH_VER_Y, ring) >= strlen(v),
+          "the splash's version line cannot hold %s", v);
+    CHECK(ps_capacity(PS_TYPE_METRIC, PH_SPLASH_NAME_Y, ring) >= strlen("PHAROS"),
+          "the name does not fit inside the splash ring");
+    CHECK(ps_capacity(PS_TYPE_LABEL, PH_SPLASH_FENCE_Y, ring) >= strlen(PH_SPLASH_FENCE_OK),
+          "'%s' does not fit inside the splash ring (%u)", PH_SPLASH_FENCE_OK,
+          ps_capacity(PS_TYPE_LABEL, PH_SPLASH_FENCE_Y, ring));
+    CHECK(ps_capacity(PS_TYPE_LABEL, PH_SPLASH_FENCE_Y, ring) >= strlen(PH_SPLASH_FENCE_BAD),
+          "'%s' does not fit inside the splash ring", PH_SPLASH_FENCE_BAD);
+    /* ...and where and what it was, it did not: the fault, kept as a test. */
+    CHECK(ps_capacity(PS_TYPE_LABEL, 160, ring) < strlen("RECEIVE ONLY - FENCE CLEAN"),
+          "the old fence row passes too, so this test proves nothing");
+    /* The lines are in order and clear of each other and of the keeper. */
+    CHECK(PH_SPLASH_KEEPER_Y + PH_KEEPER_BIG_H / 2 <
+          PH_SPLASH_NAME_Y - (int)PS_TYPE_PX[PS_TYPE_METRIC] / 2 + 8,
+          "the name is drawn over the keeper's feet");
+    CHECK(PH_SPLASH_NAME_Y + (int)PS_TYPE_PX[PS_TYPE_METRIC] / 2 <=
+          PH_SPLASH_FENCE_Y - (int)PS_TYPE_PX[PS_TYPE_LABEL] / 2 + 6,
+          "the fence line is drawn over the name");
+    CHECK(PH_SPLASH_FENCE_Y + (int)PS_TYPE_PX[PS_TYPE_LABEL] / 2 <=
+          PH_SPLASH_VER_Y - (int)PS_TYPE_PX[PS_TYPE_LABEL] / 2,
+          "the version is drawn over the fence line");
+}
+
 void test_halo(void)
 {
     test_accents_are_not_verdicts();
@@ -1299,6 +1505,10 @@ void test_halo(void)
     test_the_filter_defaults_closed_enough();
     test_glyphs_stay_in_their_box();
     test_the_beam_points_where_it_should();
+    test_the_beam_narrows_in_transit_and_never_vanishes();
+    test_the_ping_leaves_the_dot_and_is_gone();
+    test_the_keeper_glances_only_when_simply_calm();
+    test_the_splash_names_the_build_it_is();
     test_the_gauge_and_its_ceiling();
     test_the_track_is_not_the_glass();
     test_a_long_line_steps_down_before_it_is_cut();

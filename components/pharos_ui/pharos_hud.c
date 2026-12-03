@@ -72,6 +72,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lvgl.h"
+#include "pharos_bsp.h"
 #include "pharos_keeper.h"
 
 static const char *TAG = "hud";
@@ -210,7 +211,11 @@ static unsigned s_h_n;
 /* Angular half-widths and opacities, outermost first. Kept as a table
  * because they were tuned against a photograph of the glass and the next
  * person to change them should be able to see what they are changing. */
-static const uint8_t k_beam_deg[HOME_BEAM_BANDS] = { 52, 38, 25, 13 };
+/* EVEN, ALL FOUR. Each span is drawn from (bearing - width/2) in whole
+ * degrees, and half of 25 or of 13 is not a whole degree: the two brightest
+ * spans sat half a degree - a pixel and a half at this radius - to one side
+ * of the dot they were lighting. */
+static const uint8_t k_beam_deg[HOME_BEAM_BANDS] = { 52, 38, 26, 14 };
 /* THE OUTER TWO ARE NEARLY INVISIBLE ON PURPOSE.
  *
  * At 16 and 34 over true black they still read as two distinct brown
@@ -239,11 +244,36 @@ static const uint8_t k_beam_opa[HOME_BEAM_BANDS] = { 7, 18, 45, 115 };
  *
  * An annulus from r0 to r1 is an arc of width r1-r0 on an object 2*r1
  * across. Getting that wrong is silent - the arc just lands somewhere else. */
-#define HOME_BEAM_R0 172
-#define HOME_BEAM_R1 196
+/* CENTRED ON THE DOTS, which is the one thing the paragraph above says and
+ * the numbers did not do: the band ran from 172 to 196, its middle at 184,
+ * with the dots at PD_RING_DOT_R = 178 - six pixels inside the middle of
+ * their own light, the listening dot hanging out of the inner edge. Reported
+ * from the glass on 2026-12-03, the day the beam first moved and somebody
+ * looked at where it landed. Fifteen either side of the dots' own radius
+ * holds the listening dot (22 px, 25 at the top of its pop) with room over. */
+#define HOME_BEAM_HALF 15
+#define HOME_BEAM_R0 (PD_RING_DOT_R - HOME_BEAM_HALF)
+#define HOME_BEAM_R1 (PD_RING_DOT_R + HOME_BEAM_HALF)
 static lv_obj_t *s_h_beam[HOME_BEAM_BANDS];
 static int s_h_beam_at = -1;
 static unsigned s_h_beam_n; /* the ring size the beam was aimed for */
+/* THE HAND-OVER, AS A MOVEMENT.
+ *
+ * s_h_beam_from is the watch the beam is leaving; while a sweep runs the
+ * beam is somewhere between that and s_h_beam_at. s_h_beam_tick is when the
+ * last sweep began, for the keeper's glance. HOME_DOT_PX/HOME_DOT_LIVE_PX are
+ * a watch's dot at rest and while it holds the radio; s_h_dot_px is the
+ * listening dot's size right now, because it grows as the beam lands. */
+#define HOME_DOT_PX      13
+#define HOME_DOT_LIVE_PX 22
+static int s_h_beam_from = -1;
+static uint32_t s_h_beam_tick;
+/* Effects switched off from the console (`screen fx`), one bit each, so what
+ * each costs can be measured on the board instead of argued about. Zero in
+ * normal use. */
+static volatile uint32_t s_fx_off;
+static bool s_h_beam_swept;
+static int s_h_dot_px = HOME_DOT_LIVE_PX;
 
 /* The tally: three plain counts, and the sentence above them. */
 /* ONE LABEL PER CELL, NOT TWO.
@@ -495,6 +525,12 @@ static void opa_anim_cb(void *obj, int32_t v)
 static void text_opa_anim_cb(void *obj, int32_t v)
 {
     lv_obj_set_style_text_opa((lv_obj_t *)obj, (lv_opa_t)v, 0);
+}
+
+/* Letter spacing, for the splash's name. One label, once per boot. */
+static void track_anim_cb(void *obj, int32_t v)
+{
+    lv_obj_set_style_text_letter_space((lv_obj_t *)obj, v, 0);
 }
 
 /* A PAGE ARRIVES BY FADING ITS OWN HEADLINE UP, AND NOT BY ANY OTHER MEANS.
@@ -831,6 +867,8 @@ static void splash_step_cb(void *obj, int32_t v)
 
 static void float_cb(void *obj, int32_t v)
 {
+    if (s_fx_off & PHAROS_HUD_FX_FLOAT) v = 0;
+    if (lv_obj_get_style_translate_y((lv_obj_t *)obj, LV_PART_MAIN) == v) return;
     lv_obj_set_style_translate_y((lv_obj_t *)obj, v, 0);
 }
 
@@ -908,6 +946,156 @@ static bool mood_is_alarm(ph_mood_t m)
     return m == PH_MOOD_ALARM || m == PH_MOOD_ALARM_FLASH;
 }
 
+/* ---- the beam, moving --------------------------------------------------
+ *
+ * All three of these hang off the HOME page object, so tearing the face down
+ * for a theme change takes them with it; each is told apart by its callback.
+ * None of them changes a style on anything large: the sweep moves arc ends,
+ * which repaints the slivers they pass through, and the other two touch one
+ * dot. See ph_beam_width() for why that is the rule. */
+
+/* MOVING AN ARC BACKWARDS, WITHOUT REPAINTING THE WORLD.
+ *
+ * lv_arc_set_angles() sets the end and then the start. Going forwards that
+ * is right: the arc grows at the front, then lets go at the back, and LVGL
+ * repaints the two slivers. Going BACKWARDS the same order leaves the end
+ * behind the start for the moment between the two calls - an arc that runs
+ * nearly all the way round - and LVGL, seeing the length change by more than
+ * half a turn, gives up and invalidates the whole object. For these arcs
+ * that is the whole screen.
+ *
+ * The beam goes backwards once a lap, from the last watch over the top to
+ * the first, and the frame gauge showed it: one frame of about 315 ms every
+ * lap, on every one of the sweep's steps, and five paints missed while it
+ * was drawn (measured 2026-12-03; with every effect off it was still there,
+ * as a single jump). So the end that leads is moved first, whichever it is,
+ * and the arc is never inside-out. A jump of more than half a turn still
+ * repaints everything; nothing here makes one except the first placement. */
+static void arc_move(lv_obj_t *arc, int a0, int w)
+{
+    int d = a0 - (int)lv_arc_get_angle_start(arc);
+    while (d > 180) d -= 360;
+    while (d < -180) d += 360;
+    if (d < 0) {
+        lv_arc_set_start_angle(arc, a0);
+        lv_arc_set_end_angle(arc, a0 + w);
+    } else {
+        lv_arc_set_end_angle(arc, a0 + w);
+        lv_arc_set_start_angle(arc, a0);
+    }
+}
+
+static void beam_place(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
+{
+    const int deg = (int)(ph_beam_deg(from, to, n, t_ms) + 0.5f);
+    for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
+        if (!s_h_beam[i]) continue;
+        /* lv_arc angles run from 3 o'clock; pharos bearings run from 12.
+         * Ninety degrees between two conventions is the single easiest
+         * mistake to make on this panel and it has been made twice. */
+        /* Each span is centred on the same bearing and differs only in how
+         * wide it is, so they nest and the overlap is what makes the core
+         * bright. */
+        const int w = (int)ph_beam_width(k_beam_deg[i], from, to, t_ms);
+        int a0 = (deg - 90 - w / 2) % 360;
+        if (a0 < 0) a0 += 360;
+        arc_move(s_h_beam[i], a0, w);
+    }
+}
+
+static void beam_sweep_cb(void *obj, int32_t v)
+{
+    (void)obj;
+    if (s_h_beam_at < 0 || s_h_beam_from < 0 || s_h_beam_n == 0) return;
+    beam_place((unsigned)s_h_beam_from, (unsigned)s_h_beam_at, s_h_beam_n,
+               (uint32_t)v);
+}
+
+/* The dot of the watch that has just been handed the radio grows as the beam
+ * reaches it, a little past its size and back. */
+static void dot_pop_cb(void *obj, int32_t v)
+{
+    (void)obj;
+    s_h_dot_px = (int)v;
+    if (s_h_beam_at >= 0 && s_h_beam_at < PHAROS_HUD_HOME_MAX &&
+        s_h_dot[s_h_beam_at]) {
+        lv_obj_set_size(s_h_dot[s_h_beam_at], v, v);
+    }
+}
+
+static void ping_cb(void *obj, int32_t v)
+{
+    if (s_h_beam_at < 0 || s_h_beam_at >= PHAROS_HUD_HOME_MAX) return;
+    lv_obj_t *d = s_h_dot[s_h_beam_at];
+    if (!d) return;
+    /* Not while the beam is in transit: the ring would leave a dot the beam
+     * has not reached yet. */
+    const bool moving = lv_anim_get(obj, beam_sweep_cb) != NULL ||
+                        (s_fx_off & PHAROS_HUD_FX_PING) != 0u;
+    const lv_opa_t opa = moving ? 0 : (lv_opa_t)ph_ping_opa((uint32_t)v);
+    const int32_t pad = moving ? 0 : (int32_t)ph_ping_pad((uint32_t)v);
+    if (lv_obj_get_style_outline_opa(d, LV_PART_MAIN) != opa) {
+        lv_obj_set_style_outline_opa(d, opa, 0);
+    }
+    if (lv_obj_get_style_outline_pad(d, LV_PART_MAIN) != pad) {
+        lv_obj_set_style_outline_pad(d, pad, 0);
+    }
+}
+
+static void ping_start(lv_obj_t *page)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, page);
+    lv_anim_set_exec_cb(&a, ping_cb);
+    lv_anim_set_values(&a, 0, (int32_t)PH_PING_MS);
+    lv_anim_set_duration(&a, PH_PING_MS);
+    lv_anim_set_repeat_delay(&a, PH_PING_REST_MS);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_start(&a);
+}
+
+/* Aim the beam at watch `to`. With somewhere to come from it sweeps there;
+ * with nowhere (first paint, a rebuilt face, a ring that changed size) it is
+ * simply put there, at rest. */
+static void beam_aim(lv_obj_t *page, int from, int to, unsigned n)
+{
+    lv_anim_delete(page, beam_sweep_cb);
+    lv_anim_delete(page, dot_pop_cb);
+    if (from < 0 || from == to || (unsigned)from >= n ||
+        (s_fx_off & PHAROS_HUD_FX_SWEEP) != 0u) {
+        s_h_beam_from = to;
+        s_h_dot_px = HOME_DOT_LIVE_PX;
+        beam_place((unsigned)to, (unsigned)to, n, 0);
+        return;
+    }
+    s_h_beam_from = from;
+    s_h_beam_tick = lv_tick_get();
+    s_h_beam_swept = true;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, page);
+    lv_anim_set_exec_cb(&a, beam_sweep_cb);
+    /* Linear in time: ph_beam_deg() does the easing itself, and is the
+     * function the host suite holds to the dots. */
+    lv_anim_set_values(&a, 0, (int32_t)PH_BEAM_SWEEP_MS);
+    lv_anim_set_duration(&a, PH_BEAM_SWEEP_MS);
+    lv_anim_start(&a);
+
+    if (s_fx_off & PHAROS_HUD_FX_POP) {
+        s_h_dot_px = HOME_DOT_LIVE_PX;
+        return;
+    }
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, page);
+    lv_anim_set_exec_cb(&a, dot_pop_cb);
+    lv_anim_set_values(&a, HOME_DOT_PX, HOME_DOT_LIVE_PX);
+    lv_anim_set_delay(&a, PH_BEAM_SWEEP_MS - 140u);
+    lv_anim_set_duration(&a, 300);
+    lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
+    lv_anim_start(&a);
+}
+
 /* ---- pages ------------------------------------------------------------ */
 
 static void zones_mode(bool detail);
@@ -928,6 +1116,9 @@ static void page_show(hud_page_t want)
     show(s_zone_start, want == PAGE_BROWSE);
     if (want != PAGE_CARD) show(s_zone_act, false);
     s_current = want;
+    /* A whole page takes a third of a second to reach the glass and used to
+     * be watched doing it, top to bottom. It is changed in the dark. */
+    if (!(s_fx_off & PHAROS_HUD_FX_DIP)) pharos_bsp_dip();
 
     /* Whichever labels carry this page's meaning. Deliberately few. */
     switch (want) {
@@ -1304,9 +1495,11 @@ bool pharos_hud_create(void)
         lv_obj_align(k, LV_ALIGN_CENTER, 0, PH_SPLASH_KEEPER_Y);
         float_start(k);
         s_s_keeper = k;
-        s_s_name  = mk_label(p, PS_TYPE_METRIC, C_TEXT, 0, 82, "PHAROS");
-        s_s_ver   = mk_label(p, PS_TYPE_BODY, C_DIM, 0, 126, "");
-        s_s_fence = mk_label(p, PS_TYPE_LABEL, PS_GOOD, 0, 160, "");
+        /* The three lines sit where the ring leaves them room; see
+         * PH_SPLASH_FENCE_Y for what happened when they did not. */
+        s_s_name  = mk_label(p, PS_TYPE_METRIC, C_TEXT, 0, PH_SPLASH_NAME_Y, "PHAROS");
+        s_s_fence = mk_label(p, PS_TYPE_LABEL, PS_GOOD, 0, PH_SPLASH_FENCE_Y, "");
+        s_s_ver   = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_SPLASH_VER_Y, "");
     }
 
     /* HOME AND LIVE ARE COLD TOO. Measured: home 12 KB and live 12 KB of
@@ -1401,6 +1594,11 @@ bool pharos_hud_create(void)
         for (unsigned i = 0; i < PHAROS_HUD_HOME_MAX; i++) {
             s_h_dot[i] = mk_surface(p, 14, 14, 0, 0, C_TRACK, LV_OPA_COVER,
                                     LV_RADIUS_CIRCLE);
+            /* The ping's ring. Present on every dot and invisible on all
+             * but the one listening; see ping_cb(). */
+            lv_obj_set_style_outline_width(s_h_dot[i], 2, 0);
+            lv_obj_set_style_outline_opa(s_h_dot[i], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_outline_pad(s_h_dot[i], 0, 0);
             show(s_h_dot[i], false);
             s_h_name[i] = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, 0, "");
             show(s_h_name[i], false);
@@ -1417,6 +1615,7 @@ bool pharos_hud_create(void)
         s_h_keeper_mood = PH_MOOD_CALM;
         lv_obj_align(s_h_keeper, LV_ALIGN_CENTER, 0, PH_KEEPER_Y);
         float_start(s_h_keeper);
+        ping_start(p);
 
         s_h_clock  = mk_label(p, PS_TYPE_LABEL, C_DIMMER, -46, 200, "");
         s_h_word   = mk_label(p, PS_TYPE_HERO,  C_TEXT,   0, PH_HOME_WORD_Y, "");
@@ -1956,6 +2155,9 @@ void pharos_hud_rebuild(void)
     s_g_step = -1;
     s_h_n = 0;
     s_h_beam_at = -2; /* the new arcs start hidden: re-aim on the next paint */
+    s_h_beam_from = -1;
+    s_h_beam_swept = false;
+    s_h_dot_px = HOME_DOT_LIVE_PX;
     if (pharos_hud_create() && was < PAGE_N) {
         page_show(was);
     }
@@ -1985,6 +2187,11 @@ static void toast_tick(void)
     }
 }
 
+void pharos_hud_fx_off(uint32_t mask)
+{
+    s_fx_off = mask;
+}
+
 void pharos_hud_tick(void)
 {
     toast_tick();
@@ -1996,6 +2203,12 @@ void pharos_hud_splash(const char *version, bool fence_clean)
 {
     if (!s_built) return;
     page_show(PAGE_SPLASH);
+    /* The battery arc lives on the screen, over every page, and it runs
+     * along the top of this ring: at boot it has no reading and is not
+     * there, on a replay it has. Off, and the next reading puts it back. */
+    show(s_batt_track, false);
+    show(s_batt_fill, false);
+    s_batt_last = -2;
 
     /* Sweep the ring closed once. Not repeated: a boot screen that loops
      * looks like a boot that has not finished. */
@@ -2029,24 +2242,39 @@ void pharos_hud_splash(const char *version, bool fence_clean)
         lv_anim_start(&a);
     }
     {
-        lv_obj_t *const o[] = { s_s_name, s_s_ver, s_s_fence };
+        /* THE TEXT'S OWN OPACITY. This set the whole label transparent and
+         * then animated its BACKGROUND, which a label does not have - so the
+         * three lines were hidden and never came back. Nobody saw it,
+         * because nobody saw the splash; see pharos_ui_run(). */
+        lv_obj_t *const o[] = { s_s_name, s_s_fence, s_s_ver };
         for (unsigned i = 0; i < 3; i++) {
-            lv_anim_delete(o[i], opa_anim_cb);
-            lv_obj_set_style_opa(o[i], LV_OPA_TRANSP, 0);
+            lv_anim_delete(o[i], text_opa_anim_cb);
+            lv_obj_set_style_text_opa(o[i], LV_OPA_TRANSP, 0);
             lv_anim_t a;
             lv_anim_init(&a);
             lv_anim_set_var(&a, o[i]);
-            lv_anim_set_exec_cb(&a, opa_anim_cb);
+            lv_anim_set_exec_cb(&a, text_opa_anim_cb);
             lv_anim_set_values(&a, 0, 255);
             lv_anim_set_delay(&a, 450 + i * 250);
             lv_anim_set_duration(&a, 400);
             lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
             lv_anim_start(&a);
         }
+        /* The name arrives spread out and closes up as it fades in. */
+        lv_anim_delete(s_s_name, track_anim_cb);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_s_name);
+        lv_anim_set_exec_cb(&a, track_anim_cb);
+        lv_anim_set_values(&a, 16, 3);
+        lv_anim_set_delay(&a, 450);
+        lv_anim_set_duration(&a, 650);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
     }
+    keeper_pop(s_s_keeper, 256);
     set_text(s_s_ver, version ? version : "");
-    set_text(s_s_fence, fence_clean ? "RECEIVE ONLY - FENCE CLEAN"
-                                    : "FENCE NOT PROVEN");
+    set_text(s_s_fence, fence_clean ? PH_SPLASH_FENCE_OK : PH_SPLASH_FENCE_BAD);
     set_fg(s_s_fence, fence_clean ? PS_GOOD : PS_BAD);
 }
 
@@ -2131,16 +2359,38 @@ void pharos_hud_home(const struct pharos_hud_home *h)
          * is listening; the dot should say the same thing on its own, for
          * the glance that lands on the rim rather than the middle. */
         const bool active = ((int)i == h->active);
-        const int size = active ? 22 : 13;
-        lv_obj_set_size(s_h_dot[i], size, size);
+        /* The watch being handed the radio stays small until the beam gets
+         * there, then grows: s_h_dot_px is that, and the beam's business. A
+         * hand-over this paint has not been told about yet (the beam is
+         * aimed further down) draws one frame at rest size, never at the
+         * last watch's. */
+        const int size = (active && h->active == s_h_beam_at) ? s_h_dot_px
+                                                              : HOME_DOT_PX;
+        if (lv_obj_get_width(s_h_dot[i]) != size) {
+            lv_obj_set_size(s_h_dot[i], size, size);
+        }
         lv_obj_align(s_h_dot[i], LV_ALIGN_CENTER, pt.x - PR_CX, pt.y - PR_CY);
         set_bg(s_h_dot[i], home_dot_colour(h->state[i]));
+        /* The ping is drawn in the dot's own colour, and only the listening
+         * dot has one. */
+        if (active) {
+            const lv_color_t want = lv_color_hex(home_dot_colour(h->state[i]));
+            if (!lv_color_eq(lv_obj_get_style_outline_color(s_h_dot[i], LV_PART_MAIN), want)) {
+                lv_obj_set_style_outline_color(s_h_dot[i], want, 0);
+            }
+        } else if (lv_obj_get_style_outline_opa(s_h_dot[i], LV_PART_MAIN) != 0) {
+            lv_obj_set_style_outline_opa(s_h_dot[i], LV_OPA_TRANSP, 0);
+        }
         /* fade 0 = fresh. Never below 25%: a dot that faded to nothing would
          * read as "this watch is gone" rather than "not looked at lately". */
         const uint8_t f = h->fade[i];
         uint8_t opa = (f >= 3u) ? 64u : (uint8_t)(255u - f * 60u);
         if (active) opa = 255u;
-        lv_obj_set_style_bg_opa(s_h_dot[i], opa, 0);
+        /* Asked first: a style set is a repaint whether or not it changed
+         * anything, and this ran for every dot on every paint. */
+        if (lv_obj_get_style_bg_opa(s_h_dot[i], LV_PART_MAIN) != opa) {
+            lv_obj_set_style_bg_opa(s_h_dot[i], opa, 0);
+        }
         show(s_h_dot[i], true);
 
         /* The name, for the ones the caller chose to name. Placed on the ring
@@ -2225,25 +2475,23 @@ void pharos_hud_home(const struct pharos_hud_home *h)
     /* The bearing depends on how many dots share the ring as well as which
      * one is active: arming a watch moves every dot, and the beam with it. */
     if (h->active != s_h_beam_at || n != s_h_beam_n) {
+        /* IT SWEEPS THERE. It used to be put there: ph_beam_deg() has eased
+         * between two watches since it was written, and this called it with
+         * the same watch twice, so the beam jumped. A ring that changed size
+         * has moved every dot, and a beam that was off has nowhere to come
+         * from; those two are still simply placed. */
+        const int from = (n == s_h_beam_n && s_h_beam_at >= 0) ? s_h_beam_at : -1;
         s_h_beam_at = h->active;
         s_h_beam_n = n;
-        const bool on = (h->active >= 0 && n > 0);
+        const bool on = (h->active >= 0 && n > 0 && (unsigned)h->active < n);
         for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
             show(s_h_beam[i], on);
-            if (!on) {
-                continue;
-            }
-            const float deg = ph_beam_deg((unsigned)h->active,
-                                          (unsigned)h->active, n, 0);
-            /* lv_arc angles run from 3 o'clock; pharos bearings run from 12.
-             * Ninety degrees between two conventions is the single easiest
-             * mistake to make on this panel and it has been made twice. */
-            /* Each span is centred on the same bearing and differs only in
-             * how wide it is, so they nest and the overlap is what makes
-             * the core bright. */
-            const float w = (float)k_beam_deg[i];
-            const float a0 = deg - 90.0f - w / 2.0f;
-            lv_arc_set_angles(s_h_beam[i], (int32_t)a0, (int32_t)(a0 + w));
+        }
+        if (on) {
+            beam_aim(s_page[PAGE_HOME], from, h->active, n);
+        } else {
+            lv_anim_delete(s_page[PAGE_HOME], beam_sweep_cb);
+            lv_anim_delete(s_page[PAGE_HOME], dot_pop_cb);
         }
     }
     for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
@@ -2260,10 +2508,18 @@ void pharos_hud_home(const struct pharos_hud_home *h)
     }
 
     set_text(s_h_clock, h->clock);
-    if (s_h_keeper && h->mood < PH_MOOD_N && h->mood != s_h_keeper_mood) {
-        s_h_keeper_mood = h->mood;
-        lv_image_set_src(s_h_keeper, pharos_keeper_image(h->mood));
-        keeper_shiver(s_h_keeper, mood_is_alarm(h->mood));
+    /* The keeper looks the way the beam just went; see ph_mood_glance(). */
+    ph_mood_t face = (ph_mood_t)h->mood;
+    if (h->mood < PH_MOOD_N && s_h_beam_swept && s_h_beam_at >= 0 && n > 0 &&
+        !(s_fx_off & PHAROS_HUD_FX_GLANCE)) {
+        face = ph_mood_glance(face,
+                              (int)home_dot_deg((unsigned)s_h_beam_at, n),
+                              lv_tick_elaps(s_h_beam_tick));
+    }
+    if (s_h_keeper && face < PH_MOOD_N && face != s_h_keeper_mood) {
+        s_h_keeper_mood = face;
+        lv_image_set_src(s_h_keeper, pharos_keeper_image(face));
+        keeper_shiver(s_h_keeper, mood_is_alarm(face));
     }
 
     set_line_fit(s_h_word, PH_HOME_WORD_Y, PS_TYPE_HERO, PS_TYPE_BODY, h->headline);
@@ -3001,6 +3257,7 @@ void pharos_hud_detail(const char *lens, const char *head_left,
     (void)lens; (void)head_left; (void)head_right; (void)rows; (void)n;
     (void)page; (void)pages; (void)focus; (void)openable;
 }
+void pharos_hud_fx_off(uint32_t mask) { (void)mask; }
 void pharos_hud_splash(const char *version, bool fence_clean)
 {
     (void)version; (void)fence_clean;

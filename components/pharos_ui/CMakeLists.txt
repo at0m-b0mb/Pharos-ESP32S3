@@ -14,5 +14,5 @@ idf_component_register(
         "pharos_ui.c"
     INCLUDE_DIRS "include"
     REQUIRES pharos_core pharos_bsp pharos_radio pharos_engine pharos_audio
-    PRIV_REQUIRES esp_timer driver esp_driver_gpio nvs_flash
+    PRIV_REQUIRES esp_timer driver esp_driver_gpio nvs_flash esp_app_format
 )
