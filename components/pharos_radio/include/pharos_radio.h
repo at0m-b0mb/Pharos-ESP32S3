@@ -103,6 +103,48 @@ pharos_bus_t *pharos_radio_dwell_bus(void);
 bool pharos_radio_ble_scan_start(pharos_bus_t *bus);
 void pharos_radio_ble_scan_stop(void);
 
+/* THE BACKGROUND OBSERVER: Bluetooth heard all the time, at a low duty, into
+ * a ring the radio owns, for every detector that asked to overhear it. It
+ * steps aside while a lens runs its own (faster) scan and resumes when that
+ * stops. Passive, like every scan here. Refused unless a listening lens
+ * both holds PHAROS_CAP_BLE_SCAN and wants PHAROS_WANT_BLE. See the note in
+ * pharos_radio.c for why the duty is what it is. */
+/* MEASURED on this board with `air` (pilot beacons heard, 150 s a setting,
+ * 2026-12-02; the 20/100 row also over a 72-minute run):
+ *
+ *     Bluetooth off                     100 %
+ *     background 10 ms in every 200      95 %
+ *     background 10 ms in every 100      90 %   <- the default
+ *     background 20 ms in every 100      82 %   (75 % over 72 minutes)
+ *     a lens's own scan, 30 in 60        44-57 %
+ *
+ * A tenth of the time is enough for what overhears it: a Flipper advertises
+ * several times a second, pairing spam tens of times a second, and a
+ * separated tag every two seconds (caught about three times a minute at
+ * this duty, where "is it following me" is a question about minutes).
+ * `listen duty <window> <interval>` changes it on the bench. */
+#define PHAROS_BLE_BG_WINDOW_MS 10u
+#define PHAROS_BLE_BG_ITVL_MS  100u
+bool pharos_radio_ble_background(bool on);
+bool pharos_radio_ble_background_on(void);
+/* The ring the pump drains; NULL until the observer has first been asked for. */
+pharos_bus_t *pharos_radio_ble_background_bus(void);
+/* Bench control: change the duty (window at most half the interval). */
+bool pharos_radio_ble_background_duty(uint16_t window_ms, uint16_t interval_ms);
+void pharos_radio_ble_background_get(uint16_t *window_ms, uint16_t *interval_ms);
+
+/* THE SCAN THAT IS RUNNING RIGHT NOW: its window and interval in ms - a
+ * lens's own (30 in 60), the background observer's, or 0 and 0 when nothing
+ * is scanning at all.
+ *
+ * Not the same question as "is the background observer asked for". While
+ * ANY lens scans for itself the observer steps aside, and that lens's
+ * advertisements are handed on to every detector that overhears Bluetooth -
+ * so for those five seconds a listener hears half the air, not a tenth. A
+ * detector that counts per second of hearing has to be told which, or the
+ * same three earbuds look five times busier every time Roster takes a turn. */
+void pharos_radio_ble_scan_now(uint16_t *window_ms, uint16_t *interval_ms);
+
 /* ---- introspection -------------------------------------------------- */
 
 uint8_t pharos_radio_channel(void);
@@ -175,7 +217,8 @@ typedef struct {
     uint32_t on_ms[PHAROS_METER_CH];    /* listening time per channel        */
     /* The metronome: per channel, and split by whether BLE was scanning. */
     uint32_t pilot_heard[PHAROS_METER_CH], pilot_on_ms[PHAROS_METER_CH];
-    uint32_t pilot_heard_ble[2], pilot_on_ms_ble[2];
+    /* [0] Bluetooth idle, [1] a lens's own scan, [2] the background observer. */
+    uint32_t pilot_heard_ble[3], pilot_on_ms_ble[3];
     uint16_t pilot_tu[PHAROS_METER_CH];
     uint8_t pilot[PHAROS_METER_CH][6];
     uint8_t pilot_set[PHAROS_METER_CH];

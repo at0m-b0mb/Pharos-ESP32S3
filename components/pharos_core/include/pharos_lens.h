@@ -310,6 +310,17 @@ typedef struct pharos_lens {
      * radio - a background lens that retunes pulls the receiver out from
      * under whoever holds it. NULL: the lens is judged only on its own turn. */
     void (*on_judge)(uint64_t now_us);
+    /* FILE WHAT WAS FOUND. Called on the UI task, a few times a second, for
+     * a listening lens that is NOT holding the radio.
+     *
+     * on_judge runs on the analytics task and may not touch the sightings
+     * book or the survey - they belong to the UI task, which is where a
+     * lens's own tick has always filed its findings. A lens that files
+     * things by name (a tracker, a tool) and now listens in the background
+     * does that filing here; without it the lens would know and the front
+     * page would not. NULL: the lens has nothing to file by hand - the ring
+     * reads its display(), which is enough for an attack. */
+    void (*on_notes)(void);
 
     /* The ingest ring the analytics loop should drain for this lens, calling
      * on_event once per popped event, or NULL for a lens with no radio (the

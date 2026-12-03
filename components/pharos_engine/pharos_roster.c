@@ -281,24 +281,45 @@ void rd_observe_wifi(rd_roster_t *r, const uint8_t mac[6], bool is_ap,
 
         if (sec) {
             const bool has_rsn = (sec->rsn_flags & PHAROS_RSN_F_PRESENT) != 0;
+            uint16_t stated = 0;
             /* OPEN: privacy bit clear and no RSN/WPA1 element at all. */
             if (!sec->privacy && !has_rsn && !sec->wpa1) {
-                d->exposure |= RD_EXP_OPEN;
+                stated |= RD_EXP_OPEN;
             } else if (sec->privacy && !has_rsn && !sec->wpa1) {
                 /* Privacy on but no modern element: WEP. */
-                d->exposure |= RD_EXP_WEP;
+                stated |= RD_EXP_WEP;
             }
             if (sec->wpa1 || sec->tkip) {
-                d->exposure |= RD_EXP_WPA1;
+                stated |= RD_EXP_WPA1;
             }
             if (sec->rsn_flags & PHAROS_RSN_F_WPS) {
-                d->exposure |= RD_EXP_WPS;
+                stated |= RD_EXP_WPS;
             }
             /* No management-frame protection on a modern network is what lets
              * a deauthentication flood work at all. Only flag it when there IS
              * a modern network to protect - an open AP has bigger problems. */
             if (has_rsn && !(sec->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE)) {
-                d->exposure |= RD_EXP_NO_MFP;
+                stated |= RD_EXP_NO_MFP;
+            }
+
+            /* Stated now: on, and remembered. Not stated for two minutes of
+             * this access point still talking: off. See rd_device_t. */
+            static const uint16_t k_flag[5] = { RD_EXP_OPEN, RD_EXP_WEP,
+                                                RD_EXP_WPA1, RD_EXP_WPS,
+                                                RD_EXP_NO_MFP };
+            const uint32_t now_s = (uint32_t)(t_us / 1000000ull);
+            const uint32_t stale_s = (uint32_t)(RD_STALE_US / 1000000ull);
+            for (unsigned k = 0; k < 5u; k++) {
+                if (stated & k_flag[k]) {
+                    d->exposure |= k_flag[k];
+                    d->stated_s[k] = now_s;
+                } else if ((d->exposure & k_flag[k]) && now_s > d->stated_s[k] &&
+                           now_s - d->stated_s[k] > stale_s) {
+                    d->exposure &= (uint16_t)~k_flag[k];
+                    if (k_flag[k] == RD_EXP_WPS) {
+                        d->exposure &= (uint16_t)~RD_EXP_WPS_PIN;
+                    }
+                }
             }
         }
     } else {
@@ -616,6 +637,20 @@ unsigned rd_exposed_count(const rd_roster_t *r)
         }
     }
     return n;
+}
+
+uint16_t rd_exposure_any(const rd_roster_t *r)
+{
+    uint16_t any = 0;
+    if (!r) {
+        return 0;
+    }
+    for (unsigned i = 0; i < r->n; i++) {
+        if (r->dev[i].in_use) {
+            any |= r->dev[i].exposure;
+        }
+    }
+    return any;
 }
 
 /* Weight the exposure flags so the worst thing floats to the top of the list.

@@ -159,6 +159,28 @@ typedef struct {
     uint16_t heard_seconds; /* distinct seconds it was heard at all    */
     uint32_t last_up_sec; /* the last second counted, to dedupe        */
     uint32_t last_heard_sec;
+
+    /* ---- WHEN EACH WEAKNESS WAS LAST STATED ----
+     *
+     * The weaknesses an access point announces (open, WEP, WPA1, WPS, no
+     * 802.11w) were only ever switched ON. That was harmless while the lens
+     * wiped the whole table at the start of every turn: nothing lived longer
+     * than five seconds. The table is now kept for as long as the device
+     * runs, so a latch that never lets go would tell somebody to "add a
+     * password" for the rest of the day after they had added one - the
+     * device contradicting the very beacon it is listening to.
+     *
+     * So a weakness has to KEEP BEING STATED. Each one remembers the second
+     * it was last read off a frame; when the access point is still talking
+     * and has not stated it for RD_STALE_US, it is dropped. The same two
+     * minutes a silent device gets, for the same reason: one contrary frame
+     * is not a retraction (a probe response and a beacon can differ, and a
+     * truncated frame states nothing), two minutes of them is.
+     *
+     * The WPS PIN finding goes when WPS itself does. It is reported once per
+     * visit rather than in every frame, so it cannot be aged on its own
+     * clock - and "turn WPS off" is the advice the lens gives for it. */
+    uint32_t stated_s[5]; /* RD_EXP_OPEN, WEP, WPA1, WPS, NO_MFP, in order */
 } rd_device_t;
 
 typedef struct {
@@ -254,6 +276,17 @@ bool rd_at(const rd_roster_t *r, unsigned i, rd_device_t *out);
 
 /* How many carry at least one exposure flag. */
 unsigned rd_exposed_count(const rd_roster_t *r);
+
+/* Every exposure flag carried by anything on the roster, OR-ed together, in
+ * one pass over the table.
+ *
+ * The lens asked "is anything actionable here?" by walking rd_at() from the
+ * top, and rd_at() sorts the whole table on every call - sixty-four sorts to
+ * answer a yes-or-no question. That was tolerable for the five seconds a lap
+ * Roster was on the glass. It is not now that the ring asks four times a
+ * second, all day, while the analytics task waits on the same lock to file
+ * what it is hearing. */
+uint16_t rd_exposure_any(const rd_roster_t *r);
 
 const char *rd_class_name(rd_class_t c);
 const char *rd_class_icon(rd_class_t c); /* a short glyph-ish tag */

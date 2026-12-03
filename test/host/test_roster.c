@@ -760,8 +760,172 @@ static void test_roster_streaming_needs_a_continuous_run(void)
     }
 }
 
+/* THE TABLE IS KEPT ALL DAY NOW.
+ *
+ * Roster used to wipe its table at the start of every turn, so nothing in it
+ * was ever older than five seconds and nothing it latched could go wrong for
+ * long. It now overhears under every other watch and is never reset. These
+ * are the things that only matter to a table that lives. */
+static void test_roster_a_fixed_weakness_stops_being_reported(void)
+{
+    banner("roster: a weakness is dropped once the access point stops stating it");
+    rd_roster_t r;
+    rd_reset(&r);
+    const rd_secpost_t o = sec_open();
+    const rd_secpost_t w = sec_wpa2();
+    rd_device_t d;
+
+    /* An open network, heard for a minute. */
+    uint64_t t = T0;
+    for (unsigned i = 0; i < 600u; i++, t += 100000ull) {
+        rd_observe_wifi(&r, AP_TPLINK, true, "Sunset12", &o, 6, -42, NULL, t);
+    }
+    CHECK(rd_exposure_any(&r) & RD_EXP_OPEN, "open is reported");
+
+    /* Its owner adds a password. One beacon is not a retraction... */
+    rd_observe_wifi(&r, AP_TPLINK, true, "Sunset12", &w, 6, -42, NULL, t);
+    CHECK(rd_exposure_any(&r) & RD_EXP_OPEN, "one contrary beacon does not retract it");
+    /* ...nor is anything short of the stale window... */
+    for (unsigned i = 0; i < 1190u; i++, t += 100000ull) {
+        rd_observe_wifi(&r, AP_TPLINK, true, "Sunset12", &w, 6, -42, NULL, t);
+    }
+    CHECK(rd_exposure_any(&r) & RD_EXP_OPEN, "still reported inside two minutes");
+    /* ...but two minutes of beacons that no longer say it is. */
+    for (unsigned i = 0; i < 30u; i++, t += 100000ull) {
+        rd_observe_wifi(&r, AP_TPLINK, true, "Sunset12", &w, 6, -42, NULL, t);
+    }
+    CHECK(!(rd_exposure_any(&r) & RD_EXP_OPEN), "the fixed network is no longer called open");
+    CHECK(rd_at(&r, 0, &d) && rd_count(&r) == 1u, "and it is still on the roster");
+    CHECK(!(d.exposure & (RD_EXP_OPEN | RD_EXP_WEP)), "with nothing actionable against it");
+
+    /* A weakness that IS still there is never dropped, however long the
+     * table lives and however rarely the channel is visited: an hour of one
+     * beacon every 65 seconds. */
+    rd_reset(&r);
+    t = T0;
+    bool kept = true;
+    for (unsigned i = 0; i < 56u; i++, t += 65000000ull) {
+        rd_observe_wifi(&r, AP_TPLINK, true, "Sunset12", &o, 6, -42, NULL, t);
+        rd_expire(&r, t + 64000000ull);
+        kept = kept && (rd_exposure_any(&r) & RD_EXP_OPEN);
+    }
+    CHECK(kept, "a network that stays open stays reported for the whole hour");
+
+    /* A probe response and a beacon that disagree do not make it flicker:
+     * WPS stated by one frame in twenty is still stated. */
+    rd_reset(&r);
+    rd_secpost_t wps = sec_wpa2();
+    wps.rsn_flags |= PHAROS_RSN_F_WPS;
+    t = T0;
+    bool steady = true;
+    for (unsigned i = 0; i < 6000u; i++, t += 100000ull) {
+        rd_observe_wifi(&r, AP_TPLINK, true, "Sunset12", (i % 20u) ? &w : &wps, 6,
+                        -42, NULL, t);
+        steady = steady && (rd_exposure_any(&r) & RD_EXP_WPS);
+    }
+    CHECK(steady, "WPS stated now and then does not flicker");
+
+    /* The PIN finding goes when WPS does - "turn WPS off" is the advice. */
+    rd_observe_wps(&r, AP_TPLINK, "TP-Link", "Archer C7", true, t);
+    CHECK(rd_exposure_any(&r) & RD_EXP_WPS_PIN, "the PIN finding is reported");
+    for (unsigned i = 0; i < 1300u; i++, t += 100000ull) {
+        rd_observe_wifi(&r, AP_TPLINK, true, "Sunset12", &w, 6, -42, NULL, t);
+    }
+    CHECK(!(rd_exposure_any(&r) & (RD_EXP_WPS | RD_EXP_WPS_PIN)),
+          "WPS switched off: both findings are gone");
+    CHECK(rd_at(&r, 0, &d) && d.model[0], "and the model it told us is kept");
+}
+
+static void test_roster_any_exposure_is_one_honest_pass(void)
+{
+    banner("roster: 'is anything actionable' agrees with the list, and forgets the gone");
+    rd_roster_t r;
+    rd_reset(&r);
+    const rd_secpost_t o = sec_open();
+    const rd_secpost_t w = sec_wpa2();
+    CHECK_EQ(rd_exposure_any(NULL), 0);
+    CHECK_EQ(rd_exposure_any(&r), 0);
+
+    rd_observe_wifi(&r, AP_TPLINK, true, "Home", &w, 6, -42, NULL, T0);
+    CHECK(!(rd_exposure_any(&r) & (RD_EXP_OPEN | RD_EXP_WEP | RD_EXP_WPS_PIN)),
+          "a WPA2 network alone is not actionable");
+    rd_observe_wifi(&r, CAM_WYZE, true, "Cafe", &o, 11, -70, NULL, T0);
+    CHECK(rd_exposure_any(&r) & RD_EXP_OPEN, "an open one is");
+
+    /* It agrees with what the list would say, device by device. */
+    uint16_t walked = 0;
+    rd_device_t d;
+    for (unsigned i = 0; rd_at(&r, i, &d); i++) {
+        walked |= d.exposure;
+    }
+    CHECK_EQ(rd_exposure_any(&r), walked);
+
+    /* The open network leaves; the other stays. Its flag must leave with
+     * it - a table that is never wiped still holds the expired row. */
+    const uint64_t later = T0 + RD_STALE_US + 5000000ull;
+    rd_observe_wifi(&r, AP_TPLINK, true, "Home", &w, 6, -42, NULL, later);
+    rd_expire(&r, later);
+    CHECK_EQ(rd_count(&r), 1);
+    CHECK(!(rd_exposure_any(&r) & RD_EXP_OPEN), "a network that left is not still actionable");
+}
+
+static void test_roster_runs_for_hours_without_a_reset(void)
+{
+    banner("roster: six hours of people walking past, never reset");
+    rd_roster_t r;
+    rd_reset(&r);
+    const rd_secpost_t w = sec_wpa2();
+    uint32_t lcg = 2463534242u;
+    unsigned worst = 0, home_missing = 0, checks = 0;
+    /* Home is heard every 65 s (its channel's visit). A stranger's phone
+     * comes into range every 4 s, advertises for 20 s, and is never heard
+     * again. Six hours. */
+    for (uint64_t s = 0; s < 6u * 3600u; s++) {
+        const uint64_t t = T0 + s * 1000000ull;
+        if ((s % 65u) == 0) {
+            rd_observe_wifi(&r, AP_TPLINK, true, "Home", &w, 6, -42, NULL, t);
+        }
+        for (unsigned k = 0; k < 5u; k++) {
+            const uint32_t id = (uint32_t)((s / 4u) - k); /* the five in range */
+            if ((s / 4u) < k) {
+                continue;
+            }
+            lcg = lcg * 1103515245u + 12345u;
+            const uint8_t a[6] = { 0x42, 0x10, (uint8_t)(id >> 16), (uint8_t)(id >> 8),
+                                   (uint8_t)id, 0x01 };
+            rd_observe_ble(&r, a, true, NULL, 0, NULL, 0,
+                           (int8_t)(-60 - (int)((lcg >> 16) % 20u)), t);
+        }
+        if ((s % 5u) == 0) {
+            rd_expire(&r, t);
+            const unsigned n = rd_count(&r);
+            if (n > worst) {
+                worst = n;
+            }
+            rd_device_t d;
+            bool home = false;
+            for (unsigned i = 0; rd_at(&r, i, &d); i++) {
+                home = home || memcmp(d.mac, AP_TPLINK, 6) == 0;
+            }
+            checks++;
+            home_missing += home ? 0u : 1u;
+        }
+    }
+    /* Five in range, each lingering two minutes after it was last heard:
+     * thirty-five at the outside, plus home. A count that crept up over the
+     * hours would be the table failing to let go. */
+    CHECK(worst <= 40u, "the count is the room, not the day");
+    CHECK(worst >= 30u, "and the strangers were counted while they were here");
+    CHECK(checks > 4000u, "it was looked at throughout");
+    CHECK_EQ(home_missing, 0);
+    CHECK(r.n <= PR_ROSTER_MAX, "the table is intact");
+}
+
 void test_roster(void)
 {
+    test_roster_a_fixed_weakness_stops_being_reported();
+    test_roster_any_exposure_is_one_honest_pass();
+    test_roster_runs_for_hours_without_a_reset();
     test_roster_streaming_needs_a_continuous_run();
     test_roster_every_exposure_has_both_forms();
     test_roster_traffic_counts_as_hearing();

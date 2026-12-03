@@ -101,7 +101,7 @@ static void test_rival_spam_is_active(void)
     }
     prv_evaluate(&s, T0 + 1000000ull, &v);
 
-    CHECK(v.peak_adv_per_s >= 60, "the flood was counted (%u/s)", v.peak_adv_per_s);
+    CHECK(v.peak_new_per_s >= 60, "the flood was counted (%u/s)", v.peak_new_per_s);
     CHECK(v.notes & PRV_NOTE_SPAM, "and named as spam");
     CHECK(v.families & PRV_FAM_ACTIVE, "which is the ACTIVE family");
     CHECK_EQ(v.band, PRV_BAND_ACTIVE);
@@ -127,7 +127,7 @@ static void test_rival_busy_room_is_not_a_flood(void)
     prv_evaluate(&s, T0 + 6000000ull, &v);
 
     CHECK((v.notes & PRV_NOTE_SPAM) == 0, "not called spam (peak %u/s)",
-          v.peak_adv_per_s);
+          v.peak_new_per_s);
     CHECK((v.families & PRV_FAM_ACTIVE) == 0, "and not called active");
     CHECK_EQ(v.n_devices, 0); /* AirPods are not this lens' business */
 }
@@ -172,7 +172,7 @@ static void test_rival_a_cafe_is_not_in_use(void)
         }
     }
     CHECK(active_ticks == 0, "ACTIVE on %u of %u ticks (peak %u/s, notes 0x%x)",
-          active_ticks, ticks, v.peak_adv_per_s, v.notes);
+          active_ticks, ticks, v.peak_new_per_s, v.notes);
 
     /* ...and a flood that draws a fresh address per advertisement still is. */
     prv_reset(&s);
@@ -215,7 +215,7 @@ static void test_rival_rate_threshold_is_inclusive(void)
         }
         prv_evaluate(&s, T0 + 1000000ull, &v);
 
-        CHECK_EQ(v.peak_adv_per_s, 60u);
+        CHECK_EQ(v.peak_new_per_s, 60u);
         CHECK(v.cohere_addrs < PRV_COHERE_ADDRS,
               "the rate is the only evidence (%u coherent addresses)",
               v.cohere_addrs);
@@ -237,7 +237,7 @@ static void test_rival_rate_threshold_is_inclusive(void)
         }
         prv_evaluate(&s, T0 + 1000000ull, &v);
 
-        CHECK_EQ(v.peak_adv_per_s, 59u);
+        CHECK_EQ(v.peak_new_per_s, 59u);
         CHECK((v.notes & PRV_NOTE_SPAM) == 0, "fifty-nine is not a flood");
         CHECK((v.families & PRV_FAM_ACTIVE) == 0, "and nothing is being DONE");
         CHECK(v.band < PRV_BAND_ACTIVE, "so it does not alarm");
@@ -271,7 +271,7 @@ static void test_rival_rate_threshold_is_inclusive(void)
         prv_evaluate(&s, T0 + 1000000ull, &v);
 
         /* 59 advertisements, 55 distinct advertisers (the Flipper repeats). */
-        CHECK_EQ(v.peak_adv_per_s, 55u);
+        CHECK_EQ(v.peak_new_per_s, 55u);
         CHECK_EQ(v.n_devices, 1); /* so the early exit is NOT what answered */
         CHECK(v.families & PRV_FAM_PRESENT, "the Flipper is reported");
         CHECK((v.notes & PRV_NOTE_SPAM) == 0,
@@ -799,8 +799,8 @@ static void test_rival_single_payload_spam(void)
         prv_evaluate(&s, T0 + 2000000ull, &v);
         CHECK(v.pair_models < PRV_SPAM_MODELS,
               "diversity alone sees nothing (%u models)", v.pair_models);
-        CHECK(v.peak_adv_per_s < 60u, "and the raw-rate note does not fire (%u/s)",
-              v.peak_adv_per_s);
+        CHECK(v.peak_new_per_s < 60u, "and the raw-rate note does not fire (%u/s)",
+              v.peak_new_per_s);
         CHECK(v.pair_addrs >= PRV_SPAM_ADDRS,
               "but the addresses churn (%u)", v.pair_addrs);
         CHECK(v.notes & PRV_NOTE_PAIR_SPAM, "so it IS named as spam");
@@ -1557,24 +1557,824 @@ static void test_rival_spam_peak_expires(void)
 
     prv_verdict_t v;
     prv_evaluate(&s, t + 500000ull, &v);
-    const uint32_t during = v.peak_adv_per_s;
+    const uint32_t during = v.peak_new_per_s;
     CHECK(during >= 10u, "the burst itself should register, got %u", during);
 
     /* Now the room goes quiet. Nothing else arrives, so nothing advances the
      * ring - which is exactly the case that used to latch. */
     prv_evaluate(&s, t + 30ull * 1000000ull, &v);
-    CHECK(v.peak_adv_per_s == 0u,
+    CHECK(v.peak_new_per_s == 0u,
           "a burst 30s stale still read as %u advertisers a second",
-          v.peak_adv_per_s);
+          v.peak_new_per_s);
 
     /* And a reading from inside the window is still reported. */
     prv_evaluate(&s, t + 3ull * 1000000ull, &v);
-    CHECK(v.peak_adv_per_s >= 10u,
-          "a burst 3s old should still count, got %u", v.peak_adv_per_s);
+    CHECK(v.peak_new_per_s >= 10u,
+          "a burst 3s old should still count, got %u", v.peak_new_per_s);
+}
+
+/* ==== RIVAL OVERHEARING: A TENTH OF THE AIR, AND A TURN TO JUDGE ==========
+ *
+ * Everything above feeds the engine as if its own scan were running. Since
+ * the background observer, most of what Rival hears arrives through a scan
+ * that listens 10 ms in every 100 while another detector holds the radio.
+ * These tests put a scan GATE between the air and the engine - an
+ * advertisement is heard only if it lands in the window - and build the lens
+ * and the ring around it: a five-second turn every 65 s, and a turn handed
+ * over a second after the engine asks for one, at most once in 15 s.
+ *
+ * The rooms are written as what is transmitted, not what is heard. That is
+ * the point: the same room has to read the same through either scan. */
+static uint32_t g_sim_lcg;
+static uint32_t sim_rnd(void)
+{
+    g_sim_lcg = g_sim_lcg * 1103515245u + 12345u;
+    return g_sim_lcg >> 8;
+}
+
+/* The lens's own scan: 30 ms in every 60. The background: 10 in every 100. */
+static bool sim_heard(uint64_t t_us, bool own_scan)
+{
+    return own_scan ? (t_us % 60000ull) < 30000ull
+                    : (t_us % 100000ull) < 10000ull;
+}
+
+enum { SIM_ROTATE_MODELS, SIM_ONE_ADDRESS, SIM_ONE_MODEL, SIM_NAMES };
+
+typedef struct {
+    unsigned n_static;     /* accessories that stay in the room            */
+    uint32_t period_us;    /* ...and how often each advertises             */
+    unsigned flow_per_10s; /* strangers coming into range per ten seconds  */
+    unsigned flow_stay_s;  /* ...and how long each stays in range          */
+    unsigned spam_hz;      /* 0: nobody is doing anything                  */
+    int spam_kind;
+    unsigned spam_from_s, spam_to_s;
+    unsigned secs;
+    bool lens;             /* false: the engine alone, never told anything */
+    bool own_scan_only;    /* the engine alone, heard through its own scan */
+} sim_room_t;
+
+typedef struct {
+    unsigned ticks, alarm, spam_named, leads, grabs, turns;
+    unsigned first_alarm_ms, last_alarm_ms, gaps; /* gaps: alarm dropouts */
+} sim_out_t;
+
+#define SIM_DEV 96
+static void rival_sim(const sim_room_t *r, uint32_t seed, sim_out_t *o)
+{
+    typedef struct { uint64_t next, leave; uint32_t period_us; int8_t rssi;
+                     uint16_t id; uint8_t model; bool on; } dev_t;
+    static dev_t d[SIM_DEV];
+    static prv_state_t s; /* too large for the stack on some hosts */
+    prv_verdict_t v, shown;
+    memset(d, 0, sizeof d);
+    memset(o, 0, sizeof *o);
+    memset(&shown, 0, sizeof shown);
+    prv_reset(&s);
+    g_sim_lcg = seed;
+    uint16_t next_id = 1;
+    const uint64_t t0 = T0;
+    for (unsigned i = 0; i < r->n_static && i < SIM_DEV; i++) {
+        d[i].on = true;
+        d[i].leave = ~0ull;
+        d[i].period_us = r->period_us + sim_rnd() % (r->period_us / 4u + 1u);
+        d[i].next = t0 + sim_rnd() % d[i].period_us;
+        d[i].model = (uint8_t)(0x30 + (i % 3u)); /* a room has a few KINDS */
+        d[i].rssi = (int8_t)(-45 - (int)(sim_rnd() % 40u));
+        d[i].id = next_id++;
+    }
+    bool on_turn = false, was_alarm = false;
+    uint64_t turn_end = 0, next_regular = t0 + 20000000ull;
+    uint64_t grab_at = 0, last_grab = 0, flow_next = t0;
+    uint64_t spam_next = t0 + (uint64_t)r->spam_from_s * 1000000ull;
+    unsigned spam_i = 0;
+    if (r->lens) {
+        prv_turn_end(&s, t0, 200); /* boot: overhearing, a fifth of a scan */
+    }
+    const uint64_t end = t0 + (uint64_t)r->secs * 1000000ull;
+    for (uint64_t t = t0; t < end; t += 1000ull) {
+        if (r->lens) { /* the ring */
+            if (!on_turn && ((grab_at && t >= grab_at) || t >= next_regular)) {
+                if (grab_at && t >= grab_at) {
+                    o->grabs++;
+                    last_grab = t;
+                }
+                grab_at = 0;
+                if (t >= next_regular) {
+                    next_regular = t + 65000000ull;
+                }
+                prv_turn_begin(&s, t);
+                on_turn = true;
+                turn_end = t + 5000000ull;
+                o->turns++;
+            } else if (on_turn && t >= turn_end) {
+                prv_turn_end(&s, t, 200);
+                on_turn = false;
+            }
+        }
+        const bool own = r->lens ? on_turn : r->own_scan_only;
+        if (r->flow_per_10s && t >= flow_next) { /* a stranger walks in */
+            flow_next += 10000000ull / r->flow_per_10s;
+            for (unsigned i = 0; i < SIM_DEV; i++) {
+                if (!d[i].on) {
+                    d[i].on = true;
+                    d[i].leave = t + (uint64_t)r->flow_stay_s * 1000000ull;
+                    d[i].period_us = 150000u + sim_rnd() % 200000u;
+                    d[i].next = t + sim_rnd() % d[i].period_us;
+                    d[i].model = (uint8_t)(0x30 + sim_rnd() % 3u);
+                    d[i].rssi = (int8_t)(-55 - (int)(sim_rnd() % 40u));
+                    d[i].id = next_id++;
+                    break;
+                }
+            }
+        }
+        for (unsigned i = 0; i < SIM_DEV; i++) {
+            if (!d[i].on) {
+                continue;
+            }
+            if (t >= d[i].leave) {
+                d[i].on = false;
+                continue;
+            }
+            if (t >= d[i].next) {
+                if (sim_heard(t, own)) {
+                    uint8_t alen;
+                    const uint8_t a[6] = { 0x5C, 0x1B, 0xF4, 0xAA,
+                                           (uint8_t)(d[i].id >> 8), (uint8_t)d[i].id };
+                    const uint8_t *p = apple_pair(d[i].model, &alen);
+                    prv_observe_ble_adv(&s, a, NULL, p, alen,
+                                        (int8_t)(d[i].rssi + (int)(sim_rnd() % 5u) - 2), t);
+                }
+                d[i].next += d[i].period_us + sim_rnd() % 10000u; /* advDelay */
+            }
+        }
+        const uint64_t ts = t - t0;
+        if (r->spam_hz && ts >= (uint64_t)r->spam_from_s * 1000000ull &&
+            ts < (uint64_t)r->spam_to_s * 1000000ull && t >= spam_next) {
+            if (sim_heard(t, own)) {
+                uint8_t alen;
+                uint8_t a[6] = { 0x02, 0x77, 0, (uint8_t)(spam_i >> 16),
+                                 (uint8_t)(spam_i >> 8), (uint8_t)spam_i };
+                if (r->spam_kind == SIM_ONE_ADDRESS) {
+                    a[3] = a[4] = a[5] = 0;
+                }
+                const int8_t rs = (int8_t)(-40 + (int)(sim_rnd() % 4u) - 2);
+                if (r->spam_kind == SIM_NAMES) {
+                    static const char *const k_names[4] = { "Flipper", "AirPods",
+                                                            "Galaxy", "Tile" };
+                    prv_observe_ble(&s, a, k_names[spam_i % 4u], rs, t);
+                } else {
+                    const uint8_t m =
+                        r->spam_kind == SIM_ROTATE_MODELS ? (uint8_t)(1u + spam_i % 14u)
+                        : r->spam_kind == SIM_ONE_ADDRESS ? (uint8_t)(5u + spam_i % 3u)
+                                                          : 0x0Bu;
+                    const uint8_t *p = apple_pair(m, &alen);
+                    prv_observe_ble_adv(&s, a, NULL, p, alen, rs, t);
+                }
+            }
+            spam_i++;
+            spam_next += 1000000u / r->spam_hz + sim_rnd() % 3000u;
+        }
+        if ((t % 250000ull) == 0) { /* judged four times a second */
+            prv_evaluate(&s, t, &v);
+            if (r->lens) {
+                prv_settle(&s, &shown, t, &v);
+            }
+            shown = v;
+            o->ticks++;
+            if (v.notes & PRV_NOTE_LEAD) {
+                o->leads++;
+            }
+            if (v.notes & PRV_NOTE_PAIR_SPAM) {
+                o->spam_named++;
+            }
+            if (v.ask_turn && !grab_at && !on_turn &&
+                (!last_grab || t - last_grab >= 15000000ull)) {
+                grab_at = t + 1000000ull;
+            }
+            const bool alarm = (v.band == PRV_BAND_ACTIVE);
+            if (alarm) {
+                o->alarm++;
+                if (!o->first_alarm_ms) {
+                    o->first_alarm_ms = (unsigned)(ts / 1000ull);
+                }
+                o->last_alarm_ms = (unsigned)(ts / 1000ull);
+            } else if (was_alarm) {
+                o->gaps++;
+            }
+            was_alarm = alarm;
+        }
+    }
+}
+
+static void test_rival_hearing_clock(void)
+{
+    banner("rival: the hearing clock is the wall clock until it is told otherwise");
+    prv_state_t s;
+    prv_reset(&s);
+    CHECK(prv_heard_at(&s, 0) == 0ull, "zero is zero");
+    CHECK(prv_heard_at(&s, 123456789ull) == 123456789ull, "never told: t is t");
+    CHECK(prv_heard_at(&s, 0xFFFFFFFFFFull) == 0xFFFFFFFFFFull, "and stays so far out");
+
+    /* A fifth from the tenth second: ten more wall seconds are two heard. */
+    prv_hearing(&s, 200, 10000000ull);
+    CHECK(prv_heard_at(&s, 10000000ull) == 10000000ull, "nothing is lost at the change");
+    CHECK(prv_heard_at(&s, 20000000ull) == 12000000ull, "ten seconds overheard are two");
+    /* Back to its own scan at twenty: five more are five. */
+    prv_hearing(&s, PRV_HEAR_FULL, 20000000ull);
+    CHECK(prv_heard_at(&s, 25000000ull) == 17000000ull, "and a turn counts in full");
+    /* An event that was waiting in a ring when the rate changed. */
+    CHECK(prv_heard_at(&s, 19000000ull) == 11000000ull, "a moment before is before");
+    CHECK(prv_heard_at(&s, 20000000ull) >= prv_heard_at(&s, 19999999ull),
+          "the clock never runs backwards");
+
+    /* Never slower than a tenth: a typo on the bench cannot stop the clock,
+     * and a stopped clock is a finding that never ages. */
+    prv_hearing(&s, 1, 30000000ull);
+    const uint64_t a = prv_heard_at(&s, 30000000ull);
+    CHECK(prv_heard_at(&s, 40000000ull) - a == 1000000ull,
+          "clamped at PRV_HEAR_MIN (%llu us in ten seconds)",
+          (unsigned long long)(prv_heard_at(&s, 40000000ull) - a));
+}
+
+static void test_rival_overheard_spam_gets_a_turn(void)
+{
+    banner("rival: spam overheard through a tenth of the air is asked about, judged, and kept");
+
+    /* THE FAULT, REPRODUCED. Twenty rotating pairing payloads a second -
+     * what the common tools send - through the background scan, into an
+     * engine that counts them against wall-clock windows as it always did.
+     * It lands about eight in a four-second window that wants twenty. */
+    {
+        const sim_room_t r = { 3, 250000, 0, 0, 20, SIM_ROTATE_MODELS, 5, 65, 65,
+                               false, false };
+        sim_out_t o;
+        rival_sim(&r, 1u, &o);
+        CHECK(o.spam_named == 0,
+              "the old way never names it: %u of %u judgements", o.spam_named, o.ticks);
+    }
+
+    static const struct { const char *what; unsigned hz; int kind; } k[] = {
+        { "rotating addresses, cycling models, 20/s", 20, SIM_ROTATE_MODELS },
+        { "the same, 10/s", 10, SIM_ROTATE_MODELS },
+        { "one address hammering, 44/s", 44, SIM_ONE_ADDRESS },
+        { "one payload, rotating addresses, 20/s", 20, SIM_ONE_MODEL },
+        { "no payload at all, four names, 40/s", 40, SIM_NAMES },
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+        for (uint32_t seed = 1; seed <= 3; seed++) {
+            /* Starts at 30 s - between turns, which is the case that was
+             * lost - and runs two minutes, across two of Rival's own.
+             *
+             * The fifteen seconds below is this simulation's, not a promise
+             * about a room. Its spammer drifts steadily through the
+             * listening window, so it is heard at an even tenth. One with
+             * the random delay a real advertiser adds falls in and out of
+             * step for seconds at a time: half of those have a lead in 6 s
+             * and the slowest in 200 took 37 (test_range_pair_spam, which
+             * plays that advertiser, holds the honest figures). */
+            const sim_room_t r = { 3, 250000, 0, 0, k[i].hz, k[i].kind, 30, 150, 240,
+                                   true, false };
+            sim_out_t o;
+            rival_sim(&r, seed * 104729u, &o);
+            CHECK(o.first_alarm_ms >= 30000u && o.first_alarm_ms <= 45000u,
+                  "%s #%u: called %u ms after it began", k[i].what, (unsigned)seed,
+                  o.first_alarm_ms - 30000u);
+            CHECK(o.gaps <= 1u,
+                  "%s #%u: said steadily while it ran (%u dropouts)", k[i].what,
+                  (unsigned)seed, o.gaps);
+            CHECK(o.last_alarm_ms >= 148000u, "%s #%u: kept to the end (%u ms)",
+                  k[i].what, (unsigned)seed, o.last_alarm_ms);
+            CHECK(o.last_alarm_ms <= 150000u + 75000u,
+                  "%s #%u: and let go after it stopped (%u ms after)", k[i].what,
+                  (unsigned)seed, o.last_alarm_ms - 150000u);
+            CHECK(o.grabs >= 1u && o.grabs <= 2u,
+                  "%s #%u: one turn asked for, not a string of them (%u)",
+                  k[i].what, (unsigned)seed, o.grabs);
+        }
+    }
+}
+
+static void test_rival_a_lead_is_not_an_alarm(void)
+{
+    banner("rival: what is only overheard can ask for a turn and can never alarm");
+
+    /* NOBODY IS DOING ANYTHING IN ANY OF THESE. Fifteen minutes each. */
+    static const struct { const char *what; sim_room_t r; unsigned max_grabs; } k[] = {
+        { "three accessories", { 3, 250000, 0, 0, 0, 0, 0, 0, 900, true, false }, 0 },
+        { "twelve accessories", { 12, 250000, 0, 0, 0, 0, 0, 0, 900, true, false }, 0 },
+        { "sixteen chatty ones", { 16, 100000, 0, 0, 0, 0, 0, 0, 900, true, false }, 0 },
+        /* Slow advertisers are heard so rarely through a tenth of the air
+         * that a known one can look new: worth one look, never an alarm. */
+        { "sixteen slow ones", { 16, 1000000, 0, 0, 0, 0, 0, 0, 900, true, false }, 2 },
+        { "thirty accessories", { 30, 200000, 0, 0, 0, 0, 0, 0, 900, true, false }, 0 },
+        /* THE ONES TIME-STRETCHING ALONE GETS WRONG. Strangers walking
+         * through: the world keeps wall time, so twenty seconds of them fold
+         * into one four-second window of heard time, each heard once or
+         * twice and then gone - address churn, by every count this engine
+         * has. Measured before the turn was made the judge: an alarm on half
+         * of all judgements. */
+        { "a stranger a second", { 4, 250000, 10, 20, 0, 0, 0, 0, 900, true, false }, 3 },
+        { "a concourse: 2.5 a second", { 4, 250000, 25, 10, 0, 0, 0, 0, 900, true, false }, 3 },
+        { "a platform: 4 a second, 8 s each", { 4, 250000, 40, 8, 0, 0, 0, 0, 900, true, false }, 3 },
+        { "a train passing: 6 a second, 4 s each", { 4, 250000, 60, 4, 0, 0, 0, 0, 900, true, false }, 3 },
+    };
+    unsigned leads_seen = 0;
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+        for (uint32_t seed = 1; seed <= 3; seed++) {
+            sim_out_t o;
+            rival_sim(&k[i].r, seed * 7919u, &o);
+            CHECK(o.alarm == 0, "%s #%u: alarmed on %u of %u judgements", k[i].what,
+                  (unsigned)seed, o.alarm, o.ticks);
+            /* ...and the looks it costs are bounded: a lead that a turn does
+             * not bear out waits longer each time. */
+            CHECK(o.grabs <= k[i].max_grabs,
+                  "%s #%u: asked for the radio %u times in 15 minutes", k[i].what,
+                  (unsigned)seed, o.grabs);
+            leads_seen += o.leads;
+        }
+    }
+    /* The test above proves nothing unless the crowd DID look like churn. */
+    CHECK(leads_seen > 1000u, "the moving crowds did raise leads (%u)", leads_seen);
+}
+
+static void test_rival_a_room_is_not_churn_when_the_windows_start_empty(void)
+{
+    banner("rival: a room of accessories is not address churn in its first second");
+
+    /* The engine alone, on its own scan, started cold - which is what every
+     * turn used to be. Twelve pairs of earbuds were twelve fresh addresses
+     * with a sighting or two each. */
+    static const struct { const char *what; unsigned n; uint32_t period_us; } k[] = {
+        { "twelve at 250 ms", 12, 250000 },
+        { "sixteen at 100 ms", 16, 100000 },
+        { "thirty at 200 ms", 30, 200000 },
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+        for (uint32_t seed = 1; seed <= 5; seed++) {
+            const sim_room_t r = { k[i].n, k[i].period_us, 0, 0, 0, 0, 0, 0, 30,
+                                   false, true };
+            sim_out_t o;
+            rival_sim(&r, seed * 31337u, &o);
+            CHECK(o.alarm == 0 && o.spam_named == 0,
+                  "%s #%u: called spam on %u of %u judgements", k[i].what,
+                  (unsigned)seed, o.spam_named, o.ticks);
+        }
+    }
+}
+
+static void test_rival_lead_rules(void)
+{
+    banner("rival: a lead shows presence only, and waits longer each time it is wrong");
+    static prv_state_t s;
+    prv_verdict_t v;
+    uint8_t alen = 0;
+    uint8_t addr[6] = { 0x02, 0, 0, 0, 0, 0 };
+    prv_reset(&s);
+
+    /* A Flipper on the desk, then churn overheard: forty single-use
+     * addresses over what is, through a fifth of a scan, two heard seconds. */
+    uint64_t t = T0;
+    prv_turn_end(&s, t, 200);
+    for (int i = 0; i < 12; i++) {
+        prv_observe_ble(&s, A1, "Flipper Abc", -50, t + (uint64_t)i * 400000ull);
+    }
+    t += 5000000ull;
+    for (int i = 0; i < 40; i++) {
+        addr[4] = (uint8_t)(i >> 8);
+        addr[5] = (uint8_t)i;
+        const uint8_t *a = apple_pair(0x0B, &alen);
+        prv_observe_ble_adv(&s, addr, NULL, a, alen, -45, t + (uint64_t)i * 250000ull);
+    }
+    t += 16000000ull;
+    prv_observe_ble(&s, A1, "Flipper Abc", -50, t);
+    prv_evaluate(&s, t, &v);
+    CHECK(v.families & PRV_FAM_ACTIVE, "the windows themselves say spam (the fixture is live)");
+    const uint8_t presence = v.presence_score;
+    CHECK(presence > 0 && presence <= PRV_CAP_PRESENCE_ONLY,
+          "and there is hardware in view (%u)", presence);
+    prv_settle(&s, NULL, t, &v);
+    CHECK(v.notes & PRV_NOTE_LEAD, "overheard and unjudged: a lead");
+    CHECK(!(v.families & PRV_FAM_ACTIVE), "which is not something being done");
+    CHECK(!(v.notes & PRV_NOTE_PAIR_SPAM), "and is not named as spam");
+    CHECK_EQ(v.score, presence);
+    CHECK(v.band < PRV_BAND_ACTIVE, "so it cannot alarm");
+    CHECK(v.ask_turn, "but it asks for a turn at once");
+
+    /* The turn looks for a whole window and sees nothing. */
+    prv_turn_begin(&s, t + 1000000ull);
+    prv_evaluate(&s, t + 5500000ull, &v);
+    prv_settle(&s, NULL, t + 5500000ull, &v);
+    CHECK(!(v.families & PRV_FAM_ACTIVE),
+          "what was overheard is not this turn's evidence");
+    prv_turn_end(&s, t + 6000000ull, 200);
+
+    /* The same thing overheard again: a lead again, and now it waits. */
+    uint64_t t2 = t + 6000000ull;
+    for (int i = 0; i < 40; i++) {
+        addr[3] = 1;
+        addr[5] = (uint8_t)i;
+        const uint8_t *a = apple_pair(0x0B, &alen);
+        prv_observe_ble_adv(&s, addr, NULL, a, alen, -45, t2 + (uint64_t)i * 250000ull);
+    }
+    prv_evaluate(&s, t2 + 16000000ull, &v);
+    prv_settle(&s, NULL, t2 + 16000000ull, &v);
+    CHECK(v.notes & PRV_NOTE_LEAD, "a lead again");
+    CHECK(!v.ask_turn, "but 16 s after a turn that found nothing, it does not ask");
+    prv_evaluate(&s, t2 + 19000000ull, &v);
+    prv_settle(&s, NULL, t2 + 19000000ull, &v);
+    CHECK((v.notes & PRV_NOTE_LEAD) && !v.ask_turn, "nor at 19 s");
+    for (int i = 0; i < 80; i++) { /* it goes on */
+        addr[3] = 2;
+        addr[5] = (uint8_t)i;
+        const uint8_t *a = apple_pair(0x0B, &alen);
+        prv_observe_ble_adv(&s, addr, NULL, a, alen, -45,
+                            t2 + 10000000ull + (uint64_t)i * 250000ull);
+    }
+    prv_evaluate(&s, t2 + 31000000ull, &v);
+    prv_settle(&s, NULL, t2 + 31000000ull, &v);
+    CHECK((v.notes & PRV_NOTE_LEAD) && v.ask_turn, "it asks again after thirty");
+
+    /* An engine never given a turn is not judged this way at all. */
+    static prv_state_t plain;
+    prv_reset(&plain);
+    for (int i = 0; i < 40; i++) {
+        addr[5] = (uint8_t)i;
+        const uint8_t *a = apple_pair(0x0B, &alen);
+        prv_observe_ble_adv(&plain, addr, NULL, a, alen, -45, T0 + (uint64_t)i * 50000ull);
+    }
+    prv_evaluate(&plain, T0 + 2000000ull, &v);
+    const prv_verdict_t before = v;
+    prv_settle(&plain, NULL, T0 + 2000000ull, &v);
+    CHECK(memcmp(&before, &v, sizeof v) == 0, "settle leaves a turnless engine's verdict alone");
+    CHECK(v.notes & PRV_NOTE_PAIR_SPAM, "which is still spam, as it always was");
+}
+
+/* ==== A CROWD IS NOT A FLOOD ============================================
+ *
+ * A full room, written as what it transmits: `n` devices that keep their
+ * addresses, levels spread across forty dB, nothing in the payload. */
+#define CROWD_MAX 256
+static uint64_t g_crowd_next[CROWD_MAX];
+static uint32_t g_crowd_per[CROWD_MAX];
+static int8_t g_crowd_lvl[CROWD_MAX];
+static uint32_t g_crowd_sec[CROWD_MAX];
+
+static void crowd_init(unsigned n, uint32_t period_us, uint64_t t0, uint32_t seed)
+{
+    g_sim_lcg = seed;
+    for (unsigned i = 0; i < n; i++) {
+        g_crowd_per[i] = period_us + sim_rnd() % (period_us / 4u);
+        g_crowd_next[i] = t0 + sim_rnd() % g_crowd_per[i];
+        g_crowd_lvl[i] = (int8_t)(-45 - (int)(sim_rnd() % 40u));
+        g_crowd_sec[i] = 0;
+    }
+}
+
+/* One millisecond of the room. Returns how many devices were heard for the
+ * first time IN THIS WALL SECOND - the number the engine used to judge. */
+static unsigned crowd_step(prv_state_t *s, unsigned n, uint64_t t, bool own_scan)
+{
+    unsigned first_this_sec = 0;
+    const uint32_t sec = (uint32_t)(t / 1000000ull);
+    for (unsigned i = 0; i < n; i++) {
+        if (t < g_crowd_next[i]) {
+            continue;
+        }
+        if (sim_heard(t, own_scan)) {
+            const uint8_t a[6] = { 0x5C, 0x1B, 0xF4, 0xAA, (uint8_t)(i >> 8), (uint8_t)i };
+            prv_observe_ble(s, a, NULL,
+                            (int8_t)(g_crowd_lvl[i] + (int)(sim_rnd() % 5u) - 2), t);
+            if (g_crowd_sec[i] != sec) {
+                g_crowd_sec[i] = sec;
+                first_this_sec++;
+            }
+        }
+        g_crowd_next[i] += g_crowd_per[i] + sim_rnd() % 10000u;
+    }
+    return first_this_sec;
+}
+
+static void test_rival_a_crowd_is_not_a_flood(void)
+{
+    banner("rival: a full room is the same addresses again, and a flood never is");
+    static prv_state_t s;
+    prv_verdict_t v;
+
+    /* Two rooms the released engine called a flood for as long as it
+     * listened: 150 devices at one advertisement a second, and 70 at three
+     * (where the thirty-third address of a second and every repeat after it
+     * used to be counted as another advertiser). Its own scan, no turns. */
+    const struct { unsigned n; uint32_t period_us; } room[2] = {
+        { 150u, 1000000u }, { 70u, 300000u },
+    };
+    for (unsigned r = 0; r < 2u; r++) {
+        prv_reset(&s);
+        prv_new_room(&s, T0);
+        crowd_init(room[r].n, room[r].period_us, T0, 4242u + r);
+        unsigned active = 0, ticks = 0, late_peak = 0, in_sec = 0, busiest = 0;
+        uint32_t sec = 0;
+        for (uint64_t t = T0; t < T0 + 60000000ull; t += 1000ull) {
+            if ((uint32_t)(t / 1000000ull) != sec) {
+                sec = (uint32_t)(t / 1000000ull);
+                in_sec = 0;
+            }
+            in_sec += crowd_step(&s, room[r].n, t, true);
+            if (in_sec > busiest) {
+                busiest = in_sec;
+            }
+            if ((t - T0) % 250000ull == 0) {
+                prv_evaluate(&s, t, &v);
+                ticks++;
+                if (v.families & PRV_FAM_ACTIVE) {
+                    active++;
+                }
+                if (t >= T0 + 20000000ull && v.peak_new_per_s > late_peak) {
+                    late_peak = v.peak_new_per_s;
+                }
+            }
+        }
+        CHECK(busiest >= 60u,
+              "the room is one that used to be called a flood (%u devices heard in its busiest second)",
+              busiest);
+        CHECK(active == 0, "%u devices: something being DONE on %u of %u judgements",
+              room[r].n, active, ticks);
+        CHECK(late_peak < 20u, "and once it is known, almost nobody is new (%u a second)",
+              late_peak);
+
+        /* THE FLOOD STILL IS ONE, in the same room: 150 advertisements a
+         * second, each from an address nobody has heard, at every level so
+         * that the rate is the only thing that can say so. */
+        unsigned named = 0, first_ms = 0;
+        unsigned k = 0;
+        const uint64_t f0 = T0 + 60000000ull;
+        uint64_t f_next = f0;
+        for (uint64_t t = f0; t < f0 + 4000000ull; t += 1000ull) {
+            (void)crowd_step(&s, room[r].n, t, true);
+            if (t >= f_next) {
+                f_next += 6667ull;
+                if (sim_heard(t, true)) {
+                    const uint8_t a[6] = { 0x02, 0x7E, (uint8_t)r, (uint8_t)(k >> 8),
+                                           (uint8_t)k, 0x01 };
+                    prv_observe_ble(&s, a, NULL, (int8_t)(-40 - (int)(k % 37u)), t);
+                }
+                k++;
+            }
+            if ((t - f0) % 250000ull == 0) {
+                prv_evaluate(&s, t, &v);
+                if (v.notes & PRV_NOTE_SPAM) {
+                    if (!named) {
+                        first_ms = (unsigned)((t - f0) / 1000ull);
+                    }
+                    named++;
+                }
+            }
+        }
+        CHECK(named > 0 && first_ms <= 2000u,
+              "a flood in that room is named inside two seconds (first at %u ms, %u judgements)",
+              first_ms, named);
+    }
+
+    /* THE ROOM IS NOT FORGOTTEN WHEN A TURN BEGINS. Overheard for a minute,
+     * then the lens's own scan: the windows start empty and the people in
+     * the room must not all be new in its first second. */
+    prv_reset(&s);
+    prv_turn_end(&s, T0, 200);
+    prv_new_room(&s, T0);
+    crowd_init(150u, 1000000u, T0, 99u);
+    prv_verdict_t shown;
+    memset(&shown, 0, sizeof shown);
+    unsigned active = 0, leads = 0, turn_peak = 0;
+    bool on_turn = false;
+    for (uint64_t t = T0; t < T0 + 75000000ull; t += 1000ull) {
+        if (!on_turn && t == T0 + 60000000ull) {
+            prv_turn_begin(&s, t);
+            on_turn = true;
+        } else if (on_turn && t == T0 + 65000000ull) {
+            prv_turn_end(&s, t, 200);
+            on_turn = false;
+        }
+        (void)crowd_step(&s, 150u, t, on_turn);
+        if ((t - T0) % 250000ull == 0) {
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, &shown, t, &v);
+            shown = v;
+            if (v.band == PRV_BAND_ACTIVE) active++;
+            if (v.notes & PRV_NOTE_LEAD) leads++;
+            if (on_turn && v.peak_new_per_s > turn_peak) turn_peak = v.peak_new_per_s;
+        }
+    }
+    CHECK(active == 0 && leads == 0,
+          "overheard and then judged on a turn: %u alarms, %u leads", active, leads);
+    CHECK(turn_peak < 30u, "the turn did not meet the room afresh (%u new in a second)",
+          turn_peak);
+}
+
+static void test_rival_new_addresses_are_what_is_counted(void)
+{
+    banner("rival: the rate is addresses never heard before - learned, kept, and let go");
+    static prv_state_t s;
+    prv_verdict_t v;
+    uint8_t addr[6] = { 0x02, 0, 0, 0, 0, 0 };
+
+    /* Sixty addresses in a second are sixty. The same sixty again are none. */
+    prv_reset(&s);
+    for (int i = 0; i < 60; i++) {
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)), T0 + (uint64_t)i * 15000ull);
+    }
+    prv_evaluate(&s, T0 + 1000000ull, &v);
+    CHECK_EQ(v.peak_new_per_s, 60u);
+    for (int i = 0; i < 60; i++) {
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)),
+                        T0 + 10000000ull + (uint64_t)i * 15000ull);
+    }
+    prv_evaluate(&s, T0 + 11000000ull, &v);
+    CHECK_EQ(v.peak_new_per_s, 0u);
+    CHECK((v.notes & PRV_NOTE_SPAM) == 0, "the same sixty, ten seconds on, are a room");
+
+    /* ...for as long as they go on being heard, and not for ever: an
+     * address nobody has heard for two generations is new when it returns.
+     * (Anything remembered for ever is a table a flood can fill.) */
+    const uint64_t later = T0 + 10000000ull + 2ull * PRV_KNOWN_GEN_US + 1000000ull;
+    for (int i = 0; i < 60; i++) {
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)), later + (uint64_t)i * 15000ull);
+    }
+    prv_evaluate(&s, later + 1000000ull, &v);
+    CHECK_EQ(v.peak_new_per_s, 60u);
+
+    /* Heard once in every generation, they stay known across many. */
+    prv_reset(&s);
+    unsigned worst = 0;
+    for (unsigned round = 0; round < 12u; round++) {
+        const uint64_t at = T0 + (uint64_t)round * (PRV_KNOWN_GEN_US - 1000000ull);
+        for (int i = 0; i < 60; i++) {
+            addr[5] = (uint8_t)i;
+            prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)), at + (uint64_t)i * 15000ull);
+        }
+        prv_evaluate(&s, at + 1000000ull, &v);
+        if (round && v.peak_new_per_s > worst) {
+            worst = v.peak_new_per_s;
+        }
+    }
+    CHECK_EQ(worst, 0u);
+
+    /* A ROOM IT HAS ONLY JUST STARTED HEARING is learned, not judged. */
+    prv_reset(&s);
+    prv_new_room(&s, T0);
+    for (int i = 0; i < 120; i++) { /* everybody in it, in its first second */
+        addr[4] = 1;
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)), T0 + (uint64_t)i * 7000ull);
+    }
+    prv_evaluate(&s, T0 + 1000000ull, &v);
+    CHECK_EQ(v.peak_new_per_s, 0u);
+    CHECK((v.families & PRV_FAM_ACTIVE) == 0, "a full room at power-on is not a flood");
+    for (int i = 0; i < 60; i++) { /* still learning, just */
+        addr[4] = 2;
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)),
+                        T0 + PRV_NEW_ROOM_US - 950000ull + (uint64_t)i * 15000ull);
+    }
+    prv_evaluate(&s, T0 + PRV_NEW_ROOM_US, &v);
+    CHECK_EQ(v.peak_new_per_s, 0u);
+    for (int i = 0; i < 60; i++) { /* and now it is not */
+        addr[4] = 3;
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)),
+                        T0 + PRV_NEW_ROOM_US + 1000000ull + (uint64_t)i * 15000ull);
+    }
+    prv_evaluate(&s, T0 + PRV_NEW_ROOM_US + 2000000ull, &v);
+    CHECK_EQ(v.peak_new_per_s, 60u);
+    CHECK(v.notes & PRV_NOTE_SPAM, "sixty strangers in a second, once the room is known, is a flood");
+}
+
+/* ==== ONE JUDGEMENT WITH THE WINDOWS EMPTY IS NOT THE END OF IT ==========
+ *
+ * On the board, mid-attack: IN USE, then CAPABLE for one judgement, then a
+ * lead, then the radio taken a second time - for something a turn had
+ * already called and that had not stopped. A tenth of the air arrives in
+ * bursts, and between two of them the windows were empty for a moment. */
+static void test_rival_a_gap_in_hearing_is_not_the_end(void)
+{
+    banner("rival: a finding outlives a gap in what is overheard, and not a silence");
+    static prv_state_t s, fork;
+    prv_verdict_t v, shown;
+    uint8_t alen = 0;
+    unsigned n = 0;
+    memset(&shown, 0, sizeof shown);
+    prv_reset(&s);
+    prv_turn_end(&s, T0, 200);
+
+#define SPAM_ONE(state, at) do { \
+        const uint8_t a_[6] = { 0x02, 0x51, 0, (uint8_t)(n >> 8), (uint8_t)n, 0x09 }; \
+        const uint8_t *p_ = apple_pair((uint8_t)(1u + n % 14u), &alen); \
+        prv_observe_ble_adv((state), a_, NULL, p_, alen, -42, (at)); \
+        n++; \
+    } while (0)
+
+    /* A turn hears it in full and calls it. */
+    uint64_t t = T0 + 1000000ull;
+    prv_turn_begin(&s, t);
+    for (; t < T0 + 6000000ull; t += 1000ull) {
+        if (t % 50000ull == 0) SPAM_ONE(&s, t);
+        if (t % 250000ull == 0) {
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, &shown, t, &v);
+            shown = v;
+        }
+    }
+    CHECK_EQ(v.band, PRV_BAND_ACTIVE);
+    prv_turn_end(&s, t, 200);
+
+    /* Twenty seconds of it overheard, two prompts a second: kept. */
+    unsigned not_active = 0;
+    for (; t < T0 + 26000000ull; t += 1000ull) {
+        if (t % 500000ull == 0) SPAM_ONE(&s, t);
+        if (t % 250000ull == 0) {
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, &shown, t, &v);
+            shown = v;
+            if (v.band != PRV_BAND_ACTIVE) not_active++;
+        }
+    }
+    CHECK(not_active == 0 && (v.notes & PRV_NOTE_SUSTAINED),
+          "overheard between turns it stands (%u judgements without it)", not_active);
+
+    /* Then nothing is heard. The windows drain; find the judgement where
+     * they last showed it. */
+    uint64_t raw_at = 0;
+    for (; t < T0 + 60000000ull; t += 250000ull) {
+        prv_evaluate(&s, t, &v);
+        const bool raw = (v.families & PRV_FAM_ACTIVE) != 0;
+        if (!raw) {
+            break;
+        }
+        raw_at = t;
+        prv_settle(&s, &shown, t, &v);
+        shown = v;
+    }
+    CHECK(raw_at && t < T0 + 60000000ull, "the windows do drain (the fixture is live)");
+    fork = s; /* the same moment, two futures */
+    const prv_verdict_t fork_shown = shown;
+    const uint64_t gap0 = t;
+
+    /* FUTURE ONE: it was a gap. Five seconds on, the prompts are heard
+     * again. Never a lead, never a request for the radio, never CAPABLE. */
+    unsigned wobble = 0, asked = 0;
+    for (; t < gap0 + 12000000ull; t += 1000ull) {
+        if (t >= gap0 + 5000000ull && t % 100000ull == 0) SPAM_ONE(&s, t);
+        if (t % 250000ull == 0) {
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, &shown, t, &v);
+            shown = v;
+            if (v.band != PRV_BAND_ACTIVE || (v.notes & PRV_NOTE_LEAD)) wobble++;
+            if (v.ask_turn) asked++;
+        }
+    }
+    CHECK(wobble == 0, "a five-second gap: the finding wavered on %u judgements", wobble);
+    CHECK(asked == 0, "and the radio was asked for %u times, for what it already knew", asked);
+    CHECK(v.notes & PRV_NOTE_SUSTAINED, "it is standing on what is overheard again");
+
+    /* FUTURE TWO: it had stopped. The finding stands for the grace - two
+     * seconds heard, ten of the wall clock through a fifth of a scan - and
+     * then it is over. */
+    shown = fork_shown;
+    unsigned early_end = 0, late = 0;
+    for (t = gap0; t < gap0 + 14000000ull; t += 250000ull) {
+        prv_evaluate(&fork, t, &v);
+        prv_settle(&fork, &shown, t, &v);
+        shown = v;
+        const uint64_t since = t - raw_at;
+        if (since <= 9500000ull && v.band != PRV_BAND_ACTIVE) early_end++;
+        if (since >= 10500000ull && v.band == PRV_BAND_ACTIVE) late++;
+    }
+    CHECK(early_end == 0, "inside the grace it stood (%u judgements without it)", early_end);
+    CHECK(late == 0, "past it, it did not (%u judgements still alarming)", late);
+
+    /* And what is overheard after that is a lead again, not a finding. */
+    for (uint64_t u = t; u < t + 12000000ull; u += 100000ull) {
+        SPAM_ONE(&fork, u);
+    }
+    prv_evaluate(&fork, t + 12000000ull, &v);
+    prv_settle(&fork, &shown, t + 12000000ull, &v);
+    CHECK((v.notes & PRV_NOTE_LEAD) && v.ask_turn && v.band < PRV_BAND_ACTIVE,
+          "the next thing overheard has to earn its turn");
+#undef SPAM_ONE
 }
 
 void test_rival(void)
 {
+    test_rival_hearing_clock();
+    test_rival_a_crowd_is_not_a_flood();
+    test_rival_new_addresses_are_what_is_counted();
+    test_rival_a_gap_in_hearing_is_not_the_end();
+    test_rival_overheard_spam_gets_a_turn();
+    test_rival_a_lead_is_not_an_alarm();
+    test_rival_a_room_is_not_churn_when_the_windows_start_empty();
+    test_rival_lead_rules();
     test_rival_a_cafe_is_not_in_use();
     test_rival_spam_peak_expires();
     test_rival_a_crowd_is_not_an_attack();

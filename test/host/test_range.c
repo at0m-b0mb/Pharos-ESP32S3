@@ -11,6 +11,7 @@
 #include "pharos_flood.h"
 #include "pharos_karma.h"
 #include "pharos_probe.h"
+#include "pharos_rival.h"
 #include "pharos_range.h"
 #include "pharos_twin.h"
 #include "pharos_watch.h"
@@ -324,6 +325,176 @@ void test_range_karma(void)
     CHECK(v.answered_ssids >= 6u, "it answered for all six names (%u)", v.answered_ssids);
     CHECK(v.families & PK_FAM_ECHO, "the prompt answers fired");
     CHECK(v.families & PK_FAM_IMPOSTOR, "answering for the real AP's name fired");
+}
+
+/* The pairing-spam scenario, heard two ways.
+ *
+ * The generator produces every advertisement that was "sent"; a scanner hears
+ * the ones that land in its window. Played in full it must be called outright.
+ * Played through the background observer's window (10 ms in every 100) it
+ * must NOT be called from what was overheard - that is only a lead - and it
+ * must be called once the watch is given its turn, which is the whole design
+ * (see pharos_rival.h). */
+static bool pair_gate(uint64_t t_us, bool own_scan)
+{
+    return own_scan ? pr_scan_hears(t_us, 30, 60) : pr_scan_hears(t_us, 10, 100);
+}
+
+void test_range_pair_spam(void)
+{
+    banner("range: the pairing-spam scenario - a lead overheard, an alarm on the turn");
+    pr_range_t r;
+    pr_config_t c = cfg(PR_SCENARIO_PAIR_SPAM, 1000, 0);
+    pharos_event_t ev;
+
+    /* The script itself: what it claims to be. */
+    pr_range_init(&r, &c);
+    unsigned n = 0, honest = 0, prompts = 0, models = 0;
+    uint64_t t0 = 0, t_storm = 0, t_last = 0;
+    bool seen[256] = { false };
+    bool ordered = true, shaped = true;
+    while (pr_range_next(&r, &ev)) {
+        shaped = shaped && ev.type == PHAROS_EV_BLE_ADV && ev.u.ble.data_len == 12u &&
+                 ev.u.ble.data[5] == 0x4C && ev.u.ble.data[7] == 0x0F;
+        ordered = ordered && ev.t_us > t_last;
+        t_last = ev.t_us;
+        if (!n) {
+            t0 = ev.t_us;
+        }
+        if (ev.u.ble.addr[0] == 0x5C) {
+            honest++;
+        } else {
+            if (!prompts) {
+                t_storm = ev.t_us;
+            }
+            prompts++;
+            if (!seen[ev.u.ble.data[9]]) {
+                seen[ev.u.ble.data[9]] = true;
+                models++;
+            }
+        }
+        n++;
+    }
+    CHECK_EQ(n, PR_PAIR_SPAM_CALM_EVENTS + PR_PAIR_SPAM_STORM_EVENTS);
+    CHECK(shaped, "every event is a Bluetooth pairing-shaped advertisement");
+    CHECK(ordered, "in time order");
+    CHECK_EQ(models, PR_PAIR_SPAM_MODELS);
+    CHECK(t_storm - t0 >= 4500000ull && t_storm - t0 <= 5500000ull,
+          "about five calm seconds first (%u ms)", (unsigned)((t_storm - t0) / 1000ull));
+    {
+        const unsigned per_s = (unsigned)((uint64_t)prompts * 1000000ull / (t_last - t_storm));
+        CHECK(per_s >= 19u && per_s <= 21u, "then twenty prompts a second (%u)", per_s);
+        CHECK(t_last - t_storm >= 45000000ull, "for the best part of a minute");
+        CHECK(honest >= PR_PAIR_SPAM_CALM_EVENTS + 200u, "and the real accessories never stop");
+    }
+
+    CHECK(!pr_scan_hears(5000ull, 0, 100) && !pr_scan_hears(5000ull, 10, 0),
+          "a scanner that is not running hears nothing");
+    CHECK(pr_scan_hears(100000ull, 10, 100) && pr_scan_hears(109999ull, 10, 100) &&
+          !pr_scan_hears(110000ull, 10, 100) && !pr_scan_hears(199999ull, 10, 100),
+          "and one that is hears exactly its window");
+
+    /* Heard in full: called outright, and not during the calm. */
+    static prv_state_t s;
+    prv_verdict_t v;
+    prv_reset(&s);
+    pr_range_init(&r, &c);
+    bool calm_alarm = false, called = false;
+    uint64_t next_eval = 0;
+    while (pr_range_next(&r, &ev)) {
+        if (pair_gate(ev.t_us, true)) {
+            prv_observe_ble_adv(&s, ev.u.ble.addr, NULL, ev.u.ble.data,
+                                ev.u.ble.data_len, ev.u.ble.rssi, ev.t_us);
+        }
+        if (ev.t_us >= next_eval) {
+            next_eval = ev.t_us + 250000ull;
+            prv_evaluate(&s, ev.t_us, &v);
+            if (ev.u.ble.addr[0] == 0x5C && ev.t_us < t_storm) {
+                calm_alarm = calm_alarm || v.band == PRV_BAND_ACTIVE;
+            }
+            called = called || ((v.notes & PRV_NOTE_PAIR_SPAM) && v.band == PRV_BAND_ACTIVE);
+        }
+    }
+    CHECK(!calm_alarm, "three earbuds are not an attack");
+    CHECK(called, "heard in full, the storm is called");
+
+    /* Overheard: a lead, never an alarm, until the turn it asks for. Twelve
+     * different drills - the seed moves every advertiser's timing, and the
+     * drill on the device seeds itself from the clock.
+     *
+     * HOW LONG A LEAD TAKES IS LUCK, AND THE BOUNDS SAY SO. A window of 10 ms
+     * in every 100 and a spammer near 50 ms drift through each other slowly:
+     * for seconds at a time every other prompt is heard, then for seconds
+     * none. Measured over 200 drills: half have a lead in 6 s, four in five
+     * in 12 s, all but one in 24 s. So: every drill must get there well
+     * inside the storm, and most must get there quickly. */
+    unsigned quick = 0;
+    for (uint32_t seed = 1; seed <= 12u; seed++) {
+    c.seed = seed * 2654435761u;
+    prv_reset(&s);
+    pr_range_init(&r, &c);
+    prv_verdict_t shown;
+    memset(&shown, 0, sizeof shown);
+    bool first = true, on_turn = false, alarm_overheard = false, lead = false;
+    bool alarm_on_turn = false, sustained = false;
+    uint64_t turn_at = 0, turn_end = 0, lead_us = 0, alarm_us = 0;
+    next_eval = 0;
+    t_storm = 0; /* this seed's own storm */
+    while (pr_range_next(&r, &ev)) {
+        const uint64_t t = ev.t_us;
+        if (!t_storm && ev.u.ble.addr[0] != 0x5C) {
+            t_storm = t;
+        }
+        if (first) {
+            prv_turn_end(&s, t, 200); /* armed, and overhearing from the start */
+            first = false;
+        }
+        if (!on_turn && turn_at && t >= turn_at) {
+            prv_turn_begin(&s, t);
+            on_turn = true;
+            turn_at = 0;
+            turn_end = t + 5000000ull;
+        } else if (on_turn && t >= turn_end) {
+            prv_turn_end(&s, t, 200);
+            on_turn = false;
+        }
+        if (pair_gate(t, on_turn)) {
+            prv_observe_ble_adv(&s, ev.u.ble.addr, NULL, ev.u.ble.data,
+                                ev.u.ble.data_len, ev.u.ble.rssi, t);
+        }
+        if (t >= next_eval) {
+            next_eval = t + 250000ull;
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, &shown, t, &v);
+            shown = v;
+            const bool active = v.band == PRV_BAND_ACTIVE;
+            if ((v.notes & PRV_NOTE_LEAD) && !lead) {
+                lead = true;
+                lead_us = t;
+            }
+            if (active && !alarm_us) {
+                alarm_us = t;
+                alarm_on_turn = on_turn;
+            }
+            alarm_overheard = alarm_overheard || (active && !on_turn && !alarm_on_turn);
+            sustained = sustained || (active && !on_turn && (v.notes & PRV_NOTE_SUSTAINED));
+            if (v.ask_turn && !on_turn && !turn_at) {
+                turn_at = t + 1000000ull; /* the ring hands over within a second */
+            }
+        }
+    }
+    CHECK(lead, "overheard, the storm raises a lead");
+    CHECK(lead_us >= t_storm && lead_us - t_storm <= 30000000ull,
+          "well inside the storm (%u ms)", (unsigned)((lead_us - t_storm) / 1000ull));
+    quick += (lead_us - t_storm <= 12000000ull) ? 1u : 0u;
+    CHECK(!alarm_overheard, "a lead alone never alarms");
+    CHECK(alarm_us && alarm_on_turn, "the alarm comes on the watch's own turn");
+    CHECK(alarm_us >= lead_us && alarm_us - lead_us <= 5000000ull,
+          "within five seconds of the lead: one hand-over and a count (%u ms)",
+          (unsigned)((alarm_us - lead_us) / 1000ull));
+    CHECK(sustained, "and what is overheard afterwards keeps it up between turns");
+    }
+    CHECK(quick >= 7u, "most drills have their lead inside twelve seconds (%u of 12)", quick);
 }
 
 void test_range_vocabulary(void)

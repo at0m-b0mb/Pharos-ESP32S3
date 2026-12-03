@@ -183,6 +183,18 @@ unsigned pharos_ui_pump(void)
     }
     /* The drill's frames, if one is playing: the same fan-out as a frame
      * off the air, to the lens holding the radio and to every listener. */
+    /* The background Bluetooth observer's ring: for the detectors that asked
+     * to overhear Bluetooth, and nobody else. No "active" lens here - a lens
+     * scanning for itself has its own ring (drained above) and the observer
+     * is silent while it does, so nothing is delivered twice. */
+    {
+        pharos_bus_t *bg = pharos_radio_ble_background_bus();
+        pharos_event_t ev;
+        while (bg && n < 256 && pharos_bus_pop(bg, &ev)) {
+            pharos_fan_deliver(&ev, NULL, &s_fan);
+            n++;
+        }
+    }
     if (s_drill_ready) {
         pharos_event_t ev;
         const pharos_lens_t *act = (lens && lens->on_event) ? lens : NULL;

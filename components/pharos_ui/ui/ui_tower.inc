@@ -198,7 +198,10 @@ static void tower_arm_all(void)
         { "wifi.watch",   1, true  }, /* deauthentication - the headliner  */
         { "wifi.twin",    1, true  }, /* evil twin / rogue AP              */
         { "wifi.mirage",  1, true  }, /* beacon and SSID floods            */
-        { "rf.rival",     1, true  }, /* Flippers and pentest hardware     */
+        /* Rival and Vigil hear Bluetooth all the time now (the background
+         * observer), so their own turn - a faster scan that costs Wi-Fi half
+         * its frames while it lasts - comes less often than it used to. */
+        { "rf.rival",     2, true  }, /* Flippers and pentest hardware     */
         { "net.roster",   1, true  }, /* every device here - and the cameras
                                        * the catalogue names out of it     */
         /* On, now that it listens under every other watch: the hearing
@@ -210,7 +213,7 @@ static void tower_arm_all(void)
 
         /* Standing facts: every other lap is plenty. */
         { "wifi.census",  2, true  }, /* how safe the neighbours are       */
-        { "ble.vigil",    2, true  }, /* is a tracker travelling with you  */
+        { "ble.vigil",    3, true  }, /* is a tracker travelling with you  */
         { "wifi.probe",   2, false }, /* what devices leak by asking       */
         { "wifi.squall",  2, false }, /* busy, broken, or jammed           */
         { "mic.whisper",  2, false }, /* ultrasonic beacons in the room    */
@@ -331,6 +334,21 @@ static void tower_sync_listeners(void)
         xSemaphoreGive(s_lens_mtx);
     }
     ESP_LOGI(TAG, "watchtower: %u watch%s hear every frame", n, n == 1u ? "" : "es");
+    /* Bluetooth all the time, for the armed watches that asked for it - and
+     * off again when the last of them is disarmed. The radio refuses unless
+     * such a watch exists, so this cannot switch the observer on for
+     * nobody. */
+    bool ble = false;
+    for (unsigned i = 0; i < s_tower.n; i++) {
+        const pharos_lens_t *l = pharos_lens_find(s_tower.w[i].id);
+        if (l && s_tower.w[i].armed && (l->wants & PHAROS_WANT_BLE) &&
+            pharos_lens_is_listening(l)) {
+            ble = true;
+        }
+    }
+    if (ble != pharos_radio_ble_background_on()) {
+        (void)pharos_radio_ble_background(ble);
+    }
 }
 
 static void ring_save(void)
@@ -628,6 +646,11 @@ static void tower_rotate(void)
                 const pharos_lens_t *l = ls[i];
                 if (l == live || !l->on_judge || !l->display) {
                     continue;
+                }
+                /* This is the UI task: let it file what it found by name
+                 * (see pharos_lens_t.on_notes). */
+                if (l->on_notes) {
+                    l->on_notes();
                 }
                 struct pharos_lens_display d;
                 memset(&d, 0, sizeof(d));

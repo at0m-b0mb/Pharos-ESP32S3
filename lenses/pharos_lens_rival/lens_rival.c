@@ -123,18 +123,115 @@ unsigned pharos_lens_rival_raw(unsigned index, uint8_t addr[6], char *name,
 
 uint32_t pharos_lens_rival_raw_total(void) { return s_raw_total; }
 
-static bool rival_mount(void)
+/* ---- LISTENING ALL THE TIME --------------------------------------------
+ *
+ * Rival was reset every time it was given the radio and heard Bluetooth
+ * only for those five seconds a lap. A Flipper switched on for half a
+ * minute between its turns was never seen; a pairing-spam burst shorter
+ * than a lap was heard only if it happened to land on Rival's turn.
+ *
+ * It now overhears every advertisement the background observer hears and
+ * every beacon the Wi-Fi receiver hears, whichever detector holds the
+ * radio, and is judged in the background:
+ *   - the engine is primed ONCE and never wiped by a mount (it ages its
+ *     own devices out - PRV_STALE_US - so it does not need wiping);
+ *   - the listen clock advances all the time, because the receivers are
+ *     on all the time now (see rival_evaluate);
+ *   - on_event takes the lock for real (one tick): it runs while the UI
+ *     may be reading the table under another lens.
+ * Filing what it finds in the survey happens in display(), which the ring
+ * calls on the UI task for a listening lens - so nothing here touches the
+ * survey from the analytics task. */
+static uint16_t rival_overhears(void); /* with the turn edges, below */
+
+static bool rival_arm(void)
 {
-    prv_reset(&s_engine);
-    memset(&s_verdict, 0, sizeof(s_verdict));
-    memset(s_raw, 0, sizeof(s_raw));
-    s_raw_n = 0;
-    s_raw_total = 0;
-    s_last_band = PRV_BAND_CLEAR;
+    static bool s_primed;
     if (!s_lock) {
         s_lock = xSemaphoreCreateMutex();
     }
-    return s_lock && pharos_bus_init(&s_bus, s_slots, RIVAL_RING) &&
+    if (!s_primed && s_lock) {
+        prv_reset(&s_engine);
+        memset(&s_verdict, 0, sizeof(s_verdict));
+        memset(s_raw, 0, sizeof(s_raw));
+        s_raw_n = 0;
+        s_raw_total = 0;
+        s_last_band = PRV_BAND_CLEAR;
+        /* From its first advertisement this engine is one that is given
+         * turns: until the first, everything it hears is overheard. */
+        prv_turn_end(&s_engine, (uint64_t)esp_timer_get_time(), rival_overhears());
+        /* And it has never heard this room. Everybody in it is a new
+         * address in the first second, which is what a flood is made of. */
+        prv_new_room(&s_engine, (uint64_t)esp_timer_get_time());
+        s_primed = true;
+    }
+    return s_lock != NULL;
+}
+
+/* ---- THE TURN IS THE JUDGE ----------------------------------------------
+ *
+ * What Rival overhears comes through a tenth of the air, and the engine
+ * treats it accordingly: it can ask for a turn and it can keep a finding a
+ * turn has made, and it can never alarm by itself (pharos_rival.h,
+ * PRV_NOTE_LEAD). For that the engine has to be told when a turn begins and
+ * ends, and how much it hears in between.
+ *
+ * start() and stop() run on the UI task and the engine belongs to whoever
+ * holds s_lock, so they only COUNT the edges; the next judgement, which has
+ * the lock, applies them - within a tick of a start, a quarter of a second
+ * of a stop. */
+static volatile uint32_t s_turn_begins, s_turn_ends;
+static volatile uint64_t s_turn_begin_us, s_turn_end_us;
+
+/* How much Bluetooth this lens is overhearing right now, in thousandths of
+ * its own scan (30 ms in every 60: half the time).
+ *
+ * WHATEVER SCAN IS ACTUALLY RUNNING, not "the background observer's duty".
+ * The observer's default 10 in 100 is a fifth - but while Roster or Vigil
+ * holds the radio the observer steps aside, their own 30-in-60 scan is what
+ * is handed on, and for those five seconds this lens hears everything. Told
+ * "a fifth" then, the engine stretched five seconds of an ordinary room over
+ * one second of its windows: one pair of earbuds read as an address
+ * hammering, a lead, and a hand-over spent finding out it was nothing -
+ * once a lap, for as long as the earbuds were in the room.
+ *
+ * With nothing scanning at all nothing is overheard, and the engine's
+ * windows simply age on the wall clock, as they always did. */
+static uint16_t rival_overhears(void)
+{
+    uint16_t w = 0, i = 0;
+    pharos_radio_ble_scan_now(&w, &i);
+    if (!w || !i) {
+        return (uint16_t)PRV_HEAR_FULL;
+    }
+    const uint32_t permil = ((uint32_t)w * 2000u) / i;
+    return (uint16_t)(permil > PRV_HEAR_FULL ? PRV_HEAR_FULL
+                      : permil < PRV_HEAR_MIN ? PRV_HEAR_MIN : permil);
+}
+
+/* Caller holds s_lock. */
+static void rival_turn_edges(bool active)
+{
+    static uint32_t s_begun, s_ended;
+    const uint32_t b = s_turn_begins, e = s_turn_ends;
+    const bool begin = (b != s_begun), end = (e != s_ended);
+    s_begun = b;
+    s_ended = e;
+    if (end && (!begin || active)) {
+        prv_turn_end(&s_engine, s_turn_end_us, rival_overhears());
+    }
+    if (begin) {
+        prv_turn_begin(&s_engine, s_turn_begin_us);
+    }
+    if (end && begin && !active) {
+        /* A whole turn came and went between two judgements. */
+        prv_turn_end(&s_engine, s_turn_end_us, rival_overhears());
+    }
+}
+
+static bool rival_mount(void)
+{
+    return rival_arm() && pharos_bus_init(&s_bus, s_slots, RIVAL_RING) &&
            pharos_bus_init(&s_ble_bus, s_ble_slots, RIVAL_RING);
 }
 
@@ -155,6 +252,8 @@ static bool rival_start(void)
         pharos_radio_rx_stop();
         return false;
     }
+    s_turn_begin_us = (uint64_t)esp_timer_get_time();
+    s_turn_begins++;
     return true;
 }
 
@@ -162,12 +261,15 @@ static void rival_stop(void)
 {
     pharos_radio_ble_scan_stop();
     pharos_radio_rx_stop();
+    s_turn_end_us = (uint64_t)esp_timer_get_time();
+    s_turn_ends++;
 }
 
 /* Analytics core. */
 /* The shared activity ribbon: one call per event in, one call per repaint
  * out. Before this, every lens but Watch drew an empty timeline. */
 static pharos_pulse_t s_pulse;
+static void rival_observe(const pharos_event_t *ev);
 
 static void rival_event(const pharos_event_t *ev)
 {
@@ -176,6 +278,19 @@ static void rival_event(const pharos_event_t *ev)
     }
 
     pharos_pulse_note(&s_pulse, ev->t_us);
+    if (ev->type != PHAROS_EV_BLE_ADV && ev->type != PHAROS_EV_DOT11) {
+        return;
+    }
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
+        return;
+    }
+    rival_observe(ev);
+    xSemaphoreGive(s_lock);
+}
+
+/* Caller holds s_lock. */
+static void rival_observe(const pharos_event_t *ev)
+{
     if (ev->type == PHAROS_EV_BLE_ADV) {
         /* Pull the local name out of the advertisement, if it carries one.
          * AD structures are [len][type][payload]; 0x08 is a shortened local
@@ -244,28 +359,89 @@ static void rival_event(const pharos_event_t *ev)
                           open_network, f->rssi, ev->t_us);
 }
 
+/* One judgement, shared by the turn (active) and the background. Caller
+ * holds s_lock.
+ *
+ * THE LISTEN CLOCK. Staleness is measured on time spent actually listening,
+ * not on wall time - feeding wall time is what once made a Flipper on the
+ * desk vanish during somebody else's turn on the ring, because nothing was
+ * listening for it then. Something is listening for it all the time now
+ * (the background observer for Bluetooth, the fan-out for beacons), so the
+ * clock advances on every judgement, in the background as on its turn. If
+ * the observer is ever off, the clock stops with it. */
+static void rival_evaluate(uint64_t now, uint32_t dt_ms, bool active)
+{
+    rival_turn_edges(active);
+    if (!active) {
+        /* Costs nothing when unchanged; follows `listen duty` and the
+         * observer going off and on. */
+        prv_hearing(&s_engine, rival_overhears(), now);
+    }
+    if (active || pharos_radio_ble_background_on()) {
+        prv_listen(&s_engine, (uint64_t)dt_ms * 1000ull);
+    }
+    prv_verdict_t v;
+    prv_evaluate(&s_engine, now, &v);
+    /* What is overheard asks; the turn judges; see rival_turn_edges. */
+    const bool was_lead = (s_verdict.notes & PRV_NOTE_LEAD) != 0;
+    prv_settle(&s_engine, &s_verdict, now, &v);
+    if ((v.notes & PRV_NOTE_LEAD) && !was_lead) {
+        ESP_LOGI(TAG, "overheard: models=%u advs=%u addrs=%u busiest=%u new=%u/s "
+                      "one-level=%u - a lead, %s",
+                 (unsigned)v.pair_models, (unsigned)v.pair_advs, (unsigned)v.pair_addrs,
+                 (unsigned)v.pair_worst_addr, (unsigned)v.peak_new_per_s,
+                 (unsigned)v.cohere_addrs,
+                 v.ask_turn ? "asking for a turn" : "waiting before asking again");
+    }
+    if (v.band != s_last_band) {
+        ESP_LOGI(TAG, "%s score=%u devices=%u flipper=%u wifi=%u new=%u/s \"%s\" %s",
+                 prv_band_name(v.band), v.score, v.n_devices, v.n_flipper,
+                 v.n_wifi_tools, (unsigned)v.peak_new_per_s,
+                 v.worst_name[0] ? v.worst_name : "-",
+                 active ? "on its turn"
+                        : (v.notes & PRV_NOTE_SUSTAINED) ? "kept by what is overheard"
+                                                         : "overheard");
+        /* WHY, WHEN A FINDING IS LET GO. "CAPABLE ... overheard" after "IN
+         * USE" says that it ended and nothing about what ended it; these are
+         * the numbers the decision was made on, and how much of the air the
+         * engine believed it was hearing when it made it. */
+        if (s_last_band == PRV_BAND_ACTIVE && v.band != PRV_BAND_ACTIVE) {
+            ESP_LOGI(TAG, "let go: models=%u advs=%u addrs=%u busiest=%u new=%u/s "
+                          "one-level=%u hearing=%u/1000 %s",
+                     (unsigned)v.pair_models, (unsigned)v.pair_advs,
+                     (unsigned)v.pair_addrs, (unsigned)v.pair_worst_addr,
+                     (unsigned)v.peak_new_per_s, (unsigned)v.cohere_addrs,
+                     (unsigned)v.hear_permil, active ? "on its turn" : "overhearing");
+        }
+        s_last_band = v.band;
+    }
+    s_verdict = v;
+}
+
 static void rival_tick(uint32_t dt_ms)
 {
     if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
         return;
     }
-    /* THE ONLY PLACE THAT KNOWS WE ARE ACTUALLY LISTENING.
-     *
-     * on_tick runs while this lens holds the radio and does not run while
-     * another watch has it, so this is exactly the clock staleness should be
-     * measured on. Feeding wall time instead is what made a Flipper sitting
-     * on the desk vanish during somebody else's turn on the ring. */
-    prv_listen(&s_engine, (uint64_t)dt_ms * 1000ull);
-    prv_verdict_t v;
-    prv_evaluate(&s_engine, (uint64_t)esp_timer_get_time(), &v);
-    if (v.band != s_last_band) {
-        ESP_LOGI(TAG, "%s score=%u devices=%u flipper=%u wifi=%u adv=%u/s \"%s\"",
-                 prv_band_name(v.band), v.score, v.n_devices, v.n_flipper,
-                 v.n_wifi_tools, (unsigned)v.peak_adv_per_s,
-                 v.worst_name[0] ? v.worst_name : "-");
-        s_last_band = v.band;
+    rival_evaluate((uint64_t)esp_timer_get_time(), dt_ms, true);
+    xSemaphoreGive(s_lock);
+}
+
+/* Judged while NOT holding the radio: on the analytics task, a few times a
+ * second, with the wall time that really passed since the last judgement. */
+static void rival_judge(uint64_t now_us)
+{
+    static uint64_t s_judged_us;
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
+        return;
     }
-    s_verdict = v;
+    uint32_t dt = 250u;
+    if (s_judged_us && now_us > s_judged_us) {
+        const uint64_t d = (now_us - s_judged_us) / 1000ull;
+        dt = (d > 1000ull) ? 1000u : (uint32_t)d;
+    }
+    s_judged_us = now_us;
+    rival_evaluate(now_us, dt, false);
     xSemaphoreGive(s_lock);
 }
 
@@ -336,7 +512,11 @@ static bool k_rival_display(struct pharos_lens_display *o)
         }
     } else if (v.notes & PRV_NOTE_SPAM) {
         snprintf(o->why, sizeof(o->why), "advertisement flood %u/s",
-                 (unsigned)v.peak_adv_per_s);
+                 (unsigned)v.peak_new_per_s);
+    } else if (v.notes & PRV_NOTE_LEAD) {
+        /* Not a finding: something overheard that a turn has yet to judge.
+         * Said, so a closer listen out of turn is not a mystery. */
+        snprintf(o->why, sizeof(o->why), "overheard something - checking");
     } else if (v.worst_kind != PRV_KIND_NONE) {
         /* What the most capable thing in the room can actually DO. This used
          * to be a second row per device in the list, where it was miscounted
@@ -380,6 +560,10 @@ static bool k_rival_display(struct pharos_lens_display *o)
     o->alert = (v.band >= PRV_BAND_ACTIVE)  ? 2u
              : (v.band >= PRV_BAND_CAPABLE) ? 1u
                                             : 0u;
+    /* A lead asks the ring for the radio (within its hand-over budget), so
+     * this lens's own scan can judge it. Never set on its own turn: only an
+     * alarm keeps the radio, and that is the ring's rule, not this one. */
+    o->hold = v.ask_turn;
 
     /* FEED THE SESSION SURVEY.
      *
@@ -429,8 +613,8 @@ static bool k_rival_row(unsigned index, struct pharos_lens_row *out)
      * be read as "there is nothing here". */
     switch (index) {
     case 0:
-        snprintf(out->left, sizeof(out->left), "advertisers/sec");
-        snprintf(out->right, sizeof(out->right), "%u", (unsigned)v.peak_adv_per_s);
+        snprintf(out->left, sizeof(out->left), "new addresses/sec");
+        snprintf(out->right, sizeof(out->right), "%u", (unsigned)v.peak_new_per_s);
         out->tone = (v.notes & PRV_NOTE_SPAM) ? PHAROS_TONE_BAD : PHAROS_TONE_DIM;
         return true;
     case 4:
@@ -608,6 +792,11 @@ static const pharos_lens_t k_rival = {
     .on_stop = rival_stop,
     .on_tick = rival_tick,
     .on_event = rival_event,
+    /* Every Bluetooth advertisement (Flippers, pairing spam) and every
+     * beacon (Wi-Fi attack tools), whichever detector holds the radio. */
+    .wants = PHAROS_WANT_BLE | PHAROS_WANT_BEACON,
+    .on_arm = rival_arm,
+    .on_judge = rival_judge,
     .ingest = rival_ingest,
     .ingest_aux = rival_ingest_ble,
     .display = k_rival_display,

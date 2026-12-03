@@ -163,7 +163,46 @@ typedef enum {
  * room with accessories in it. */
 #define PRV_SPAM_ADDRS    8
 #define PRV_PAIR_ADDR_SLOTS 64 /* a cafe fits; evicting a crowd made it all "fresh" */
-#define PRV_ADV_DISTINCT_SLOTS 32 /* addresses remembered per second */
+
+/* ---- A CROWD IS NOT A FLOOD --------------------------------------------
+ *
+ * The raw-rate test counted DISTINCT ADVERTISERS PER SECOND and called sixty
+ * a flood. A hundred and twenty people's phones, watches and earbuds, each
+ * advertising once a second into a scan that is open half the time, are
+ * sixty distinct advertisers a second, every second, for as long as the
+ * lecture lasts. Replayed at a desk the released engine called that an
+ * advertisement flood on 180 of 240 judgements - and sixty devices that
+ * advertise three times a second did the same, because the per-second list
+ * of addresses already counted held thirty-two and every repeat after the
+ * thirty-second was counted as another advertiser.
+ *
+ * What separates the two is not how many addresses a second holds but how
+ * many of them were NEVER HEARD BEFORE. The crowd is the same hundred and
+ * twenty addresses again and again; a flood draws a new one for every
+ * advertisement, because that is the only way it gets past a phone that has
+ * already dismissed it. So the engine remembers the addresses it has heard
+ * - as two generations of a hashed bit set, never the addresses themselves -
+ * and the rate that is judged is addresses HEARD FOR THE FIRST TIME, per
+ * second heard. A room it has listened to for a few seconds reads close to
+ * nought however full it is; a flood reads what it always read.
+ *
+ * An address stays known for one to two PRV_KNOWN_GEN_US after it was last
+ * heard, on the hearing clock. The set is NOT emptied when a turn begins:
+ * the people in the room did not arrive with the turn.
+ *
+ * What this does not solve, said plainly: sixty addresses nobody has heard
+ * arriving inside one second is still called a flood, and walking into a
+ * full hall can be that for the second it takes to hear them. It is a single
+ * reading that ages out with the window, where it used to be the standing
+ * verdict of every busy room. */
+#define PRV_KNOWN_BITS   16384u        /* per generation; two hashes each   */
+#define PRV_KNOWN_GEN_US 16000000ull   /* how long a generation is filled   */
+/* A ROOM IT HAS ONLY JUST STARTED HEARING. At power-on nothing is known, so
+ * every address in the room is "new" in the same second and a full room is
+ * a flood - the false alarm this firmware has made, and fixed, in three
+ * other engines. prv_new_room() says so: for this much heard time the
+ * addresses are learned and none is counted. */
+#define PRV_NEW_ROOM_US  4000000ull
 
 /* ---- AND THE SPAM THAT VARIES NEITHER PAYLOAD NOR ADDRESS -------------
  *
@@ -196,6 +235,104 @@ typedef enum {
  * three accessories. So the number that matters is the busiest SINGLE
  * address: thirty in the cafe, eighty-eight in the measured attack. */
 #define PRV_SPAM_PAIR_RATE 60  /* pairing payloads from ONE address */
+
+/* ---- LISTENING A FIFTH AS MUCH, FOR FIVE TIMES AS LONG -----------------
+ *
+ * Every spam test in this file is a count inside a window - twenty pairing
+ * payloads in four seconds, sixty new addresses in one, fourteen addresses
+ * at one signal level in six - and every one of those numbers was measured
+ * with this lens holding the radio and its own scan running (30 ms in every
+ * 60). Rival now also overhears Bluetooth while other detectors hold the
+ * radio, through an observer that listens 10 ms in every 100: a fifth as
+ * much. Counted against the same wall-clock windows, a flood has to be five
+ * times faster to be called - twenty rotating pairing payloads a second,
+ * which is what the common tools send, lands four in the window instead of
+ * twenty and was scored CLEAR.
+ *
+ * Dividing the thresholds by five is the wrong repair. Four advertisements
+ * are not twenty: the diversity tests (six models, eight fresh addresses)
+ * exist to separate a spammer from a room of real accessories, and at a
+ * fifth of the sample a cafe and an attack overlap. A threshold that had to
+ * be earned in a cafe would be given away.
+ *
+ * So the thresholds stay and the CLOCK changes. The spam windows are
+ * measured in time actually heard: one second of the lens's own scan is one
+ * second, one second of the background observer is a fifth of one. Four
+ * seconds of evidence is still four seconds of evidence - it takes twenty on
+ * the wall to collect in the background and four on Rival's turn, and a
+ * window that began under one and ends under the other is the same window.
+ * In heard time the stream of advertisements is statistically the one every
+ * number above was tuned on, so nothing has to be re-tuned and no fixture
+ * that holds on a turn can fail in the background.
+ *
+ * What it costs is said plainly: in the background a slow flood is called
+ * within about twenty seconds instead of four, and is let go about as much
+ * later. The lens tells the engine how much it is hearing (prv_hearing); an
+ * engine that is never told runs on the wall clock exactly as before.
+ *
+ * The clock never runs slower than PRV_HEAR_MIN: below that the windows
+ * would be minutes long and a finding would outlive its cause. A thinner
+ * duty than that is simply heard less - a miss, never a false alarm. */
+#define PRV_HEAR_FULL 1000u /* the lens's own scan: what the numbers mean */
+#define PRV_HEAR_MIN   100u /* never slower than a tenth                  */
+
+/* ---- AND WHAT IS OVERHEARD IS A LEAD: THE TURN IS THE JUDGE -------------
+ *
+ * Heard time makes a still room read the same through either scan. It does
+ * not make a MOVING one read the same, because the world keeps wall time.
+ * Walk through a concourse and new headphones come into range every second;
+ * through the lens's own scan each is heard a dozen times in its first
+ * second and is plainly a device, but through a tenth of the air twenty
+ * seconds of strangers fold into one four-second window, each heard once
+ * or twice - which is exactly what address churn looks like. Every
+ * diversity test here (models, fresh addresses, addresses at one level) is
+ * open to that, and no threshold separates it.
+ *
+ * So evidence gathered while only overhearing can do two things and no
+ * more:
+ *
+ *   ASK    Unconfirmed, it is a lead (PRV_NOTE_LEAD): the verdict shows
+ *          only what is present, and `ask_turn` asks the ring for the
+ *          radio. The turn starts its spam windows EMPTY and judges on its
+ *          own scan alone - the numbers above, measured the way they were
+ *          tuned.
+ *   KEEP   Once a turn has called it, what is overheard keeps the finding
+ *          standing between turns (PRV_NOTE_SUSTAINED) for as long as it
+ *          goes on being heard, and every later turn judges it again. A
+ *          full turn that does not see it ends it. So does
+ *          PRV_SUSTAIN_GRACE_US of heard time with the windows empty - and
+ *          not one judgement with them empty, which is what it was at
+ *          first: a tenth of the air is heard in bursts, and on the board a
+ *          steady attack lost its finding for a moment, became a lead
+ *          again, and took the radio a second time to be told what it had
+ *          already been told.
+ *
+ * The first lead is acted on at once. One that a turn does not bear out
+ * makes the next wait - PRV_LEAD_GAP_US after that turn, doubling each time
+ * to PRV_LEAD_GAP_MAX_US - so a crowd costs a five-second look every few
+ * minutes and never an alarm.
+ *
+ * An engine never given a turn (prv_turn_begin) is not judged this way at
+ * all: its verdict is what the windows say, exactly as before. */
+#define PRV_NOTE_LEAD      (1u << 9)  /* overheard; not yet judged on a turn */
+#define PRV_NOTE_SUSTAINED (1u << 10) /* judged on a turn, kept by overhearing */
+#define PRV_SUSTAIN_GRACE_US  2000000ull /* heard time, not wall time */
+#define PRV_LEAD_GAP_US      30000000ull
+#define PRV_LEAD_GAP_MAX_US 600000000ull
+
+/* A CHURNED ADDRESS IS ONE THAT WAS DROPPED, NOT ONE THAT IS NEW.
+ *
+ * "First heard inside the window and heard at most three times" is also
+ * every real accessory in a room for the first second after the windows
+ * start empty: twelve pairs of earbuds were twelve fresh addresses with one
+ * or two sightings each, and that read as address-churn spam for about a
+ * second at the start of every turn (measured in a fixture: four of the
+ * first eight judgements). What a spammer's addresses have that theirs do
+ * not is SILENCE: a real device is heard again within a fraction of a
+ * second, a spam address never is. So an address only counts as churned
+ * once it has also been quiet this long. It costs a real flood one second
+ * of delay and nothing else. */
+#define PRV_CHURN_QUIET_US 1000000ull
 
 /* ---- THE SPAM THAT CARRIES NO PAYLOAD WE RECOGNISE -------------------
  *
@@ -383,13 +520,17 @@ typedef struct {
      * as a burst of DISTINCT addresses in a very short window. Counted per
      * second so a busy room and a spam burst can be told apart. */
     uint32_t adv_sec;
-    uint32_t adv_distinct[8]; /* rolling per-second distinct-address counts */
-    /* The addresses behind each second's count, so the count is DISTINCT as
-     * the name says: the radio delivers every repeat, and a room of 26
-     * phones, buds and watches at their own rates was 60-90 "distinct" a
-     * second - a spam flood on 99% of ticks, with no tool in it. */
-    uint32_t adv_addr_h[8][PRV_ADV_DISTINCT_SLOTS];
-    uint8_t adv_addr_n[8];
+    uint32_t adv_distinct[8]; /* per second heard: addresses never heard before */
+    /* The addresses already heard, so a repeat is not another advertiser
+     * and neither is anybody who was in the room a second ago - see
+     * PRV_KNOWN_BITS. Two generations of a hashed bit set; `known_gen` is
+     * the one being filled, since `known_gen_us` on the hearing clock. */
+    uint32_t known[2][PRV_KNOWN_BITS / 32u];
+    uint8_t known_gen;
+    uint64_t known_gen_us;
+    /* Until this instant on the hearing clock the room is being learned,
+     * and nothing in it is counted as new. Zero: never asked to. */
+    uint64_t new_room_until_us;
     /* WHICH SECOND EACH SLOT BELONGS TO.
      *
      * Without this the ring only ever cleared the slot it was moving INTO, and
@@ -435,6 +576,13 @@ typedef struct {
      * that tumbles reads 1 right after the boundary; a rate does not, and
      * it is what "sixty in four seconds" was always asking. */
     uint16_t pair_addr_rate[PRV_PAIR_ADDR_SLOTS];
+    /* The count in the window BEFORE this one, so the two together slide.
+     * Used only while hearing is reduced: the running rate above is an
+     * average of 1/interval, and thinning a stream to a fifth stretches its
+     * intervals unevenly - the average of their reciprocals then reads
+     * nearly twice the true rate, which would put one pair of earbuds over
+     * the line. A count is not bent by thinning. */
+    uint16_t pair_addr_prev[PRV_PAIR_ADDR_SLOTS];
     uint8_t pair_n_addrs;
 
     /* Payload-independent spam: addresses bucketed by the signal level they
@@ -457,6 +605,30 @@ typedef struct {
     /* Time spent actually receiving, advanced by the lens. Staleness is
      * measured on this, never on the wall clock. */
     uint64_t listen_us;
+
+    /* THE HEARING CLOCK - see PRV_HEAR_FULL. `hear_us` is time actually
+     * heard up to the wall time `hear_wall_us`, and advances from there at
+     * `hear_permil` thousandths of a second per second. All three zero is
+     * an engine that was never told: the clock is then the wall clock. */
+    uint64_t hear_us;
+    uint64_t hear_wall_us;
+    uint16_t hear_permil;
+
+    /* THE TURN IS THE JUDGE - see PRV_NOTE_LEAD. Wall-clock stamps. */
+    bool turns;      /* this engine is given turns (prv_turn_begin)      */
+    bool on_turn;    /* the lens holds the radio right now               */
+    bool turn_saw;   /* ...and this turn has seen something being done   */
+    bool turn_led;   /* this turn was asked for by a lead                */
+    bool confirmed;  /* a turn called it; nothing has said otherwise yet */
+    uint64_t raw_us; /* hearing clock: when the windows last showed it   */
+    uint64_t turn_us;     /* when this turn began, or the last one ended */
+    uint64_t lead_us;     /* when a lead was last in view                */
+    uint64_t lead_gap_us; /* how long after a turn before asking again   */
+    /* An address is only "fresh" if it was first heard after this instant
+     * on the hearing clock: the start of the current turn. The addresses a
+     * turn inherits are KEPT (a device it already knows is not new when it
+     * is heard again) but none of them may be counted as churn it saw. */
+    uint64_t pair_floor_us;
 
     uint64_t first_us, last_us;
 } prv_state_t;
@@ -489,7 +661,20 @@ typedef struct {
     uint8_t worst_addr[6];
     char worst_name[PR_NAME_MAX + 1];
     int8_t worst_rssi;
-    uint32_t peak_adv_per_s;
+    /* Addresses heard for the first time, in the busiest second heard.
+     * Not advertisements and not advertisers: see PRV_KNOWN_BITS. */
+    uint32_t peak_new_per_s;
+    /* How much of the air the spam figures were heard through, in
+     * thousandths of the lens's own scan. Under PRV_HEAR_FULL they are per
+     * second HEARD, and took proportionally longer to collect. */
+    uint16_t hear_permil;
+    /* What the score would be from presence alone - the hardware in view
+     * and nothing about what is being done with it. A lead is shown as
+     * this. */
+    uint8_t presence_score;
+    /* Set by prv_settle: this is a lead, and it is time to ask the ring
+     * for a turn to judge it. */
+    bool ask_turn;
     uint8_t pair_models;   /* distinct pairing model/action codes seen   */
     uint32_t pair_advs;    /* pairing-popup advertisements in the window */
     uint8_t pair_addrs;    /* distinct addresses those came from         */
@@ -585,6 +770,39 @@ bool prv_is_stale(const prv_device_t *d, uint64_t now_us);
 /* Advance the listening clock by dt_us. The lens calls this only while the
  * receiver is actually on this lens' band; see PRV_SILENCE_MULTIPLE. */
 void prv_listen(prv_state_t *s, uint64_t dt_us);
+
+/* Tell the engine how much it is hearing from `now_us` on, in thousandths
+ * of the lens's own scan: PRV_HEAR_FULL on its turn, less while it only
+ * overhears the background observer. Clamped to PRV_HEAR_MIN..PRV_HEAR_FULL.
+ * The spam windows are measured on the clock this sets; see PRV_HEAR_FULL. */
+void prv_hearing(prv_state_t *s, uint16_t permil, uint64_t now_us);
+
+/* A wall-clock instant on the hearing clock. Exposed for the host tests. */
+uint64_t prv_heard_at(const prv_state_t *s, uint64_t t_us);
+
+/* The engine has just started listening in a room it has never heard:
+ * learn who is in it before calling anybody new. See PRV_NEW_ROOM_US. Call
+ * it after prv_hearing / prv_turn_end has said how much is being heard. */
+void prv_new_room(prv_state_t *s, uint64_t now_us);
+
+/* The lens has been given the radio: hearing is full, and the spam windows
+ * start empty so this turn judges on its own scan alone. Devices are kept. */
+void prv_turn_begin(prv_state_t *s, uint64_t now_us);
+
+/* The lens has given the radio back. `permil_after` is what it will hear
+ * from now on (the background observer's share of its own scan, or
+ * PRV_HEAR_FULL if nothing is listening for it - the windows then age on
+ * the wall clock). A turn that ran a whole spam window and saw nothing
+ * ends a standing finding. */
+void prv_turn_end(prv_state_t *s, uint64_t now_us, uint16_t permil_after);
+
+/* Apply the rule in PRV_NOTE_LEAD to a verdict prv_evaluate just produced.
+ * `shown` is the verdict currently on display (or NULL): on a turn that has
+ * not yet rebuilt its own evidence, a standing finding stays as it was
+ * shown rather than blinking off. Does nothing for an engine never given a
+ * turn. */
+void prv_settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
+                prv_verdict_t *v);
 
 void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out);
 
