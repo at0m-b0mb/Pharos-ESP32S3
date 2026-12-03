@@ -160,6 +160,9 @@ static bool rival_arm(void)
         /* From its first advertisement this engine is one that is given
          * turns: until the first, everything it hears is overheard. */
         prv_turn_end(&s_engine, (uint64_t)esp_timer_get_time(), rival_overhears());
+        /* And it has never heard this room. Everybody in it is a new
+         * address in the first second, which is what a flood is made of. */
+        prv_new_room(&s_engine, (uint64_t)esp_timer_get_time());
         s_primed = true;
     }
     return s_lock != NULL;
@@ -383,17 +386,17 @@ static void rival_evaluate(uint64_t now, uint32_t dt_ms, bool active)
     const bool was_lead = (s_verdict.notes & PRV_NOTE_LEAD) != 0;
     prv_settle(&s_engine, &s_verdict, now, &v);
     if ((v.notes & PRV_NOTE_LEAD) && !was_lead) {
-        ESP_LOGI(TAG, "overheard: models=%u advs=%u addrs=%u busiest=%u adv=%u/s "
+        ESP_LOGI(TAG, "overheard: models=%u advs=%u addrs=%u busiest=%u new=%u/s "
                       "one-level=%u - a lead, %s",
                  (unsigned)v.pair_models, (unsigned)v.pair_advs, (unsigned)v.pair_addrs,
-                 (unsigned)v.pair_worst_addr, (unsigned)v.peak_adv_per_s,
+                 (unsigned)v.pair_worst_addr, (unsigned)v.peak_new_per_s,
                  (unsigned)v.cohere_addrs,
                  v.ask_turn ? "asking for a turn" : "waiting before asking again");
     }
     if (v.band != s_last_band) {
-        ESP_LOGI(TAG, "%s score=%u devices=%u flipper=%u wifi=%u adv=%u/s \"%s\" %s",
+        ESP_LOGI(TAG, "%s score=%u devices=%u flipper=%u wifi=%u new=%u/s \"%s\" %s",
                  prv_band_name(v.band), v.score, v.n_devices, v.n_flipper,
-                 v.n_wifi_tools, (unsigned)v.peak_adv_per_s,
+                 v.n_wifi_tools, (unsigned)v.peak_new_per_s,
                  v.worst_name[0] ? v.worst_name : "-",
                  active ? "on its turn"
                         : (v.notes & PRV_NOTE_SUSTAINED) ? "kept by what is overheard"
@@ -403,11 +406,11 @@ static void rival_evaluate(uint64_t now, uint32_t dt_ms, bool active)
          * the numbers the decision was made on, and how much of the air the
          * engine believed it was hearing when it made it. */
         if (s_last_band == PRV_BAND_ACTIVE && v.band != PRV_BAND_ACTIVE) {
-            ESP_LOGI(TAG, "let go: models=%u advs=%u addrs=%u busiest=%u adv=%u/s "
+            ESP_LOGI(TAG, "let go: models=%u advs=%u addrs=%u busiest=%u new=%u/s "
                           "one-level=%u hearing=%u/1000 %s",
                      (unsigned)v.pair_models, (unsigned)v.pair_advs,
                      (unsigned)v.pair_addrs, (unsigned)v.pair_worst_addr,
-                     (unsigned)v.peak_adv_per_s, (unsigned)v.cohere_addrs,
+                     (unsigned)v.peak_new_per_s, (unsigned)v.cohere_addrs,
                      (unsigned)v.hear_permil, active ? "on its turn" : "overhearing");
         }
         s_last_band = v.band;
@@ -509,7 +512,7 @@ static bool k_rival_display(struct pharos_lens_display *o)
         }
     } else if (v.notes & PRV_NOTE_SPAM) {
         snprintf(o->why, sizeof(o->why), "advertisement flood %u/s",
-                 (unsigned)v.peak_adv_per_s);
+                 (unsigned)v.peak_new_per_s);
     } else if (v.notes & PRV_NOTE_LEAD) {
         /* Not a finding: something overheard that a turn has yet to judge.
          * Said, so a closer listen out of turn is not a mystery. */
@@ -610,8 +613,8 @@ static bool k_rival_row(unsigned index, struct pharos_lens_row *out)
      * be read as "there is nothing here". */
     switch (index) {
     case 0:
-        snprintf(out->left, sizeof(out->left), "advertisers/sec");
-        snprintf(out->right, sizeof(out->right), "%u", (unsigned)v.peak_adv_per_s);
+        snprintf(out->left, sizeof(out->left), "new addresses/sec");
+        snprintf(out->right, sizeof(out->right), "%u", (unsigned)v.peak_new_per_s);
         out->tone = (v.notes & PRV_NOTE_SPAM) ? PHAROS_TONE_BAD : PHAROS_TONE_DIM;
         return true;
     case 4:

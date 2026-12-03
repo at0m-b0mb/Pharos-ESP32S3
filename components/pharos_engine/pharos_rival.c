@@ -444,6 +444,13 @@ void prv_hearing(prv_state_t *s, uint16_t permil, uint64_t now_us)
     s->hear_permil = permil;
 }
 
+void prv_new_room(prv_state_t *s, uint64_t now_us)
+{
+    if (s) {
+        s->new_room_until_us = prv_heard_at(s, now_us) + PRV_NEW_ROOM_US;
+    }
+}
+
 /* ---- the turn is the judge; see PRV_NOTE_LEAD in the header ------------ */
 void prv_turn_begin(prv_state_t *s, uint64_t now_us)
 {
@@ -457,8 +464,10 @@ void prv_turn_begin(prv_state_t *s, uint64_t now_us)
     s->adv_sec = 0;
     s->adv_slot = 0;
     memset(s->adv_distinct, 0, sizeof(s->adv_distinct));
-    memset(s->adv_addr_n, 0, sizeof(s->adv_addr_n));
     memset(s->adv_slot_sec, 0, sizeof(s->adv_slot_sec));
+    /* Who has been heard is NOT emptied, for the reason the address table
+     * below is not: the room did not arrive with the turn. A flood does not
+     * need the help - every address it sends is one nobody has heard. */
     s->pair_n_models = 0;
     memset(s->pair_adv_cnt, 0, sizeof(s->pair_adv_cnt));
     memset(s->pair_adv_sec, 0, sizeof(s->pair_adv_sec));
@@ -604,6 +613,34 @@ static uint32_t fnv_bytes(const uint8_t *p, unsigned n)
 static uint32_t addr_hash(const uint8_t addr[6])
 {
     return fnv_bytes(addr, 6);
+}
+
+/* Has this address been heard before? Remembers it either way. See
+ * PRV_KNOWN_BITS. `h_us` is the hearing clock. */
+static bool known_before(prv_state_t *s, uint32_t h, uint64_t h_us)
+{
+    if (h_us >= s->known_gen_us && (h_us - s->known_gen_us) >= PRV_KNOWN_GEN_US) {
+        if ((h_us - s->known_gen_us) >= 2ull * PRV_KNOWN_GEN_US) {
+            memset(s->known, 0, sizeof(s->known)); /* nobody heard for that long */
+        } else {
+            s->known_gen = (uint8_t)(1u - (s->known_gen & 1u));
+            memset(s->known[s->known_gen], 0, sizeof(s->known[0]));
+        }
+        s->known_gen_us = h_us;
+    }
+    const uint32_t a = h % PRV_KNOWN_BITS;
+    const uint32_t b = ((h * 2654435761u) >> 7) % PRV_KNOWN_BITS;
+    bool known = false;
+    for (unsigned g = 0; g < 2u; g++) {
+        if ((s->known[g][a / 32u] & (1u << (a % 32u))) &&
+            (s->known[g][b / 32u] & (1u << (b % 32u)))) {
+            known = true;
+        }
+    }
+    uint32_t *cur = s->known[s->known_gen & 1u];
+    cur[a / 32u] |= 1u << (a % 32u);
+    cur[b / 32u] |= 1u << (b % 32u);
+    return known;
 }
 
 static uint32_t str_hash(const char *s)
@@ -807,33 +844,18 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
 
     /* Advertisement-rate bookkeeping, for the spam test. Counted per second
      * heard across ALL advertisers, because BLE spam is characterised by a
-     * flood of distinct short-lived addresses rather than by one loud one. */
+     * flood of short-lived addresses rather than by one loud one - and
+     * counted as addresses NEVER HEARD BEFORE, because that is what tells a
+     * flood from a full room. See PRV_KNOWN_BITS. */
     const uint32_t sec = (uint32_t)(h_us / 1000000ull);
     if (sec != s->adv_sec) {
         s->adv_sec = sec;
         s->adv_slot = (uint8_t)((s->adv_slot + 1u) % 8u);
         s->adv_distinct[s->adv_slot] = 0;
-        s->adv_addr_n[s->adv_slot] = 0;
     }
-    {
-        /* Distinct, as promised: a repeat of an address already counted
-         * this second is not another advertiser. Past the slots the count
-         * keeps rising - a flood draws a new address per frame and is far
-         * past them anyway. */
-        const uint32_t h = addr_hash(addr);
-        bool counted = false;
-        for (uint8_t k = 0; k < s->adv_addr_n[s->adv_slot]; k++) {
-            if (s->adv_addr_h[s->adv_slot][k] == h) {
-                counted = true;
-                break;
-            }
-        }
-        if (!counted) {
-            if (s->adv_addr_n[s->adv_slot] < PRV_ADV_DISTINCT_SLOTS) {
-                s->adv_addr_h[s->adv_slot][s->adv_addr_n[s->adv_slot]++] = h;
-            }
-            s->adv_distinct[s->adv_slot]++;
-        }
+    if (!known_before(s, addr_hash(addr), h_us) &&
+        !(s->new_room_until_us && h_us < s->new_room_until_us)) {
+        s->adv_distinct[s->adv_slot]++;
     }
     s->adv_slot_sec[s->adv_slot] = sec; /* so a stale slot can be told apart */
 
@@ -1387,8 +1409,9 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
     }
 
     /* The advertisement flood. A Flipper running BLE spam produces a burst of
-     * distinct advertisers no ordinary room does; a busy cafe sits far below
-     * this. Taken as the peak second so a short burst is not averaged away. */
+     * addresses nobody has heard before, which no room does once it has been
+     * listened to, however full - see PRV_KNOWN_BITS. Taken as the peak
+     * second so a short burst is not averaged away. */
     {
         /* ONLY SLOTS STILL INSIDE THE WINDOW. The ring clears the slot it moves
          * into, and it only moves when an advertisement arrives - so when BLE
@@ -1402,8 +1425,8 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
             if (now_sec - s->adv_slot_sec[i] >= 8u) {
                 continue; /* older than the ring is wide */
             }
-            if (s->adv_distinct[i] > out->peak_adv_per_s) {
-                out->peak_adv_per_s = s->adv_distinct[i];
+            if (s->adv_distinct[i] > out->peak_new_per_s) {
+                out->peak_new_per_s = s->adv_distinct[i];
             }
         }
     }
@@ -1510,7 +1533,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
      *
      * The coherence test is a fourth way, and it has to be consulted HERE
      * rather than fifty lines further down where it used to sit. */
-    if (out->n_devices == 0 && out->peak_adv_per_s < 60u && !pair_spam &&
+    if (out->n_devices == 0 && out->peak_new_per_s < 60u && !pair_spam &&
         !flood_in_view) {
         return;
     }
@@ -1540,7 +1563,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
             score = 70u;
         }
     }
-    if (out->peak_adv_per_s >= 60u) {
+    if (out->peak_new_per_s >= 60u) {
         out->notes |= PRV_NOTE_SPAM;
         out->families |= PRV_FAM_ACTIVE;
         score += 30u;

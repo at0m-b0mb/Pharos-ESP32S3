@@ -163,7 +163,46 @@ typedef enum {
  * room with accessories in it. */
 #define PRV_SPAM_ADDRS    8
 #define PRV_PAIR_ADDR_SLOTS 64 /* a cafe fits; evicting a crowd made it all "fresh" */
-#define PRV_ADV_DISTINCT_SLOTS 32 /* addresses remembered per second */
+
+/* ---- A CROWD IS NOT A FLOOD --------------------------------------------
+ *
+ * The raw-rate test counted DISTINCT ADVERTISERS PER SECOND and called sixty
+ * a flood. A hundred and twenty people's phones, watches and earbuds, each
+ * advertising once a second into a scan that is open half the time, are
+ * sixty distinct advertisers a second, every second, for as long as the
+ * lecture lasts. Replayed at a desk the released engine called that an
+ * advertisement flood on 180 of 240 judgements - and sixty devices that
+ * advertise three times a second did the same, because the per-second list
+ * of addresses already counted held thirty-two and every repeat after the
+ * thirty-second was counted as another advertiser.
+ *
+ * What separates the two is not how many addresses a second holds but how
+ * many of them were NEVER HEARD BEFORE. The crowd is the same hundred and
+ * twenty addresses again and again; a flood draws a new one for every
+ * advertisement, because that is the only way it gets past a phone that has
+ * already dismissed it. So the engine remembers the addresses it has heard
+ * - as two generations of a hashed bit set, never the addresses themselves -
+ * and the rate that is judged is addresses HEARD FOR THE FIRST TIME, per
+ * second heard. A room it has listened to for a few seconds reads close to
+ * nought however full it is; a flood reads what it always read.
+ *
+ * An address stays known for one to two PRV_KNOWN_GEN_US after it was last
+ * heard, on the hearing clock. The set is NOT emptied when a turn begins:
+ * the people in the room did not arrive with the turn.
+ *
+ * What this does not solve, said plainly: sixty addresses nobody has heard
+ * arriving inside one second is still called a flood, and walking into a
+ * full hall can be that for the second it takes to hear them. It is a single
+ * reading that ages out with the window, where it used to be the standing
+ * verdict of every busy room. */
+#define PRV_KNOWN_BITS   16384u        /* per generation; two hashes each   */
+#define PRV_KNOWN_GEN_US 16000000ull   /* how long a generation is filled   */
+/* A ROOM IT HAS ONLY JUST STARTED HEARING. At power-on nothing is known, so
+ * every address in the room is "new" in the same second and a full room is
+ * a flood - the false alarm this firmware has made, and fixed, in three
+ * other engines. prv_new_room() says so: for this much heard time the
+ * addresses are learned and none is counted. */
+#define PRV_NEW_ROOM_US  4000000ull
 
 /* ---- AND THE SPAM THAT VARIES NEITHER PAYLOAD NOR ADDRESS -------------
  *
@@ -481,13 +520,17 @@ typedef struct {
      * as a burst of DISTINCT addresses in a very short window. Counted per
      * second so a busy room and a spam burst can be told apart. */
     uint32_t adv_sec;
-    uint32_t adv_distinct[8]; /* rolling per-second distinct-address counts */
-    /* The addresses behind each second's count, so the count is DISTINCT as
-     * the name says: the radio delivers every repeat, and a room of 26
-     * phones, buds and watches at their own rates was 60-90 "distinct" a
-     * second - a spam flood on 99% of ticks, with no tool in it. */
-    uint32_t adv_addr_h[8][PRV_ADV_DISTINCT_SLOTS];
-    uint8_t adv_addr_n[8];
+    uint32_t adv_distinct[8]; /* per second heard: addresses never heard before */
+    /* The addresses already heard, so a repeat is not another advertiser
+     * and neither is anybody who was in the room a second ago - see
+     * PRV_KNOWN_BITS. Two generations of a hashed bit set; `known_gen` is
+     * the one being filled, since `known_gen_us` on the hearing clock. */
+    uint32_t known[2][PRV_KNOWN_BITS / 32u];
+    uint8_t known_gen;
+    uint64_t known_gen_us;
+    /* Until this instant on the hearing clock the room is being learned,
+     * and nothing in it is counted as new. Zero: never asked to. */
+    uint64_t new_room_until_us;
     /* WHICH SECOND EACH SLOT BELONGS TO.
      *
      * Without this the ring only ever cleared the slot it was moving INTO, and
@@ -618,7 +661,9 @@ typedef struct {
     uint8_t worst_addr[6];
     char worst_name[PR_NAME_MAX + 1];
     int8_t worst_rssi;
-    uint32_t peak_adv_per_s;
+    /* Addresses heard for the first time, in the busiest second heard.
+     * Not advertisements and not advertisers: see PRV_KNOWN_BITS. */
+    uint32_t peak_new_per_s;
     /* How much of the air the spam figures were heard through, in
      * thousandths of the lens's own scan. Under PRV_HEAR_FULL they are per
      * second HEARD, and took proportionally longer to collect. */
@@ -734,6 +779,11 @@ void prv_hearing(prv_state_t *s, uint16_t permil, uint64_t now_us);
 
 /* A wall-clock instant on the hearing clock. Exposed for the host tests. */
 uint64_t prv_heard_at(const prv_state_t *s, uint64_t t_us);
+
+/* The engine has just started listening in a room it has never heard:
+ * learn who is in it before calling anybody new. See PRV_NEW_ROOM_US. Call
+ * it after prv_hearing / prv_turn_end has said how much is being heard. */
+void prv_new_room(prv_state_t *s, uint64_t now_us);
 
 /* The lens has been given the radio: hearing is full, and the spam windows
  * start empty so this turn judges on its own scan alone. Devices are kept. */

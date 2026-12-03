@@ -101,7 +101,7 @@ static void test_rival_spam_is_active(void)
     }
     prv_evaluate(&s, T0 + 1000000ull, &v);
 
-    CHECK(v.peak_adv_per_s >= 60, "the flood was counted (%u/s)", v.peak_adv_per_s);
+    CHECK(v.peak_new_per_s >= 60, "the flood was counted (%u/s)", v.peak_new_per_s);
     CHECK(v.notes & PRV_NOTE_SPAM, "and named as spam");
     CHECK(v.families & PRV_FAM_ACTIVE, "which is the ACTIVE family");
     CHECK_EQ(v.band, PRV_BAND_ACTIVE);
@@ -127,7 +127,7 @@ static void test_rival_busy_room_is_not_a_flood(void)
     prv_evaluate(&s, T0 + 6000000ull, &v);
 
     CHECK((v.notes & PRV_NOTE_SPAM) == 0, "not called spam (peak %u/s)",
-          v.peak_adv_per_s);
+          v.peak_new_per_s);
     CHECK((v.families & PRV_FAM_ACTIVE) == 0, "and not called active");
     CHECK_EQ(v.n_devices, 0); /* AirPods are not this lens' business */
 }
@@ -172,7 +172,7 @@ static void test_rival_a_cafe_is_not_in_use(void)
         }
     }
     CHECK(active_ticks == 0, "ACTIVE on %u of %u ticks (peak %u/s, notes 0x%x)",
-          active_ticks, ticks, v.peak_adv_per_s, v.notes);
+          active_ticks, ticks, v.peak_new_per_s, v.notes);
 
     /* ...and a flood that draws a fresh address per advertisement still is. */
     prv_reset(&s);
@@ -215,7 +215,7 @@ static void test_rival_rate_threshold_is_inclusive(void)
         }
         prv_evaluate(&s, T0 + 1000000ull, &v);
 
-        CHECK_EQ(v.peak_adv_per_s, 60u);
+        CHECK_EQ(v.peak_new_per_s, 60u);
         CHECK(v.cohere_addrs < PRV_COHERE_ADDRS,
               "the rate is the only evidence (%u coherent addresses)",
               v.cohere_addrs);
@@ -237,7 +237,7 @@ static void test_rival_rate_threshold_is_inclusive(void)
         }
         prv_evaluate(&s, T0 + 1000000ull, &v);
 
-        CHECK_EQ(v.peak_adv_per_s, 59u);
+        CHECK_EQ(v.peak_new_per_s, 59u);
         CHECK((v.notes & PRV_NOTE_SPAM) == 0, "fifty-nine is not a flood");
         CHECK((v.families & PRV_FAM_ACTIVE) == 0, "and nothing is being DONE");
         CHECK(v.band < PRV_BAND_ACTIVE, "so it does not alarm");
@@ -271,7 +271,7 @@ static void test_rival_rate_threshold_is_inclusive(void)
         prv_evaluate(&s, T0 + 1000000ull, &v);
 
         /* 59 advertisements, 55 distinct advertisers (the Flipper repeats). */
-        CHECK_EQ(v.peak_adv_per_s, 55u);
+        CHECK_EQ(v.peak_new_per_s, 55u);
         CHECK_EQ(v.n_devices, 1); /* so the early exit is NOT what answered */
         CHECK(v.families & PRV_FAM_PRESENT, "the Flipper is reported");
         CHECK((v.notes & PRV_NOTE_SPAM) == 0,
@@ -799,8 +799,8 @@ static void test_rival_single_payload_spam(void)
         prv_evaluate(&s, T0 + 2000000ull, &v);
         CHECK(v.pair_models < PRV_SPAM_MODELS,
               "diversity alone sees nothing (%u models)", v.pair_models);
-        CHECK(v.peak_adv_per_s < 60u, "and the raw-rate note does not fire (%u/s)",
-              v.peak_adv_per_s);
+        CHECK(v.peak_new_per_s < 60u, "and the raw-rate note does not fire (%u/s)",
+              v.peak_new_per_s);
         CHECK(v.pair_addrs >= PRV_SPAM_ADDRS,
               "but the addresses churn (%u)", v.pair_addrs);
         CHECK(v.notes & PRV_NOTE_PAIR_SPAM, "so it IS named as spam");
@@ -1557,20 +1557,20 @@ static void test_rival_spam_peak_expires(void)
 
     prv_verdict_t v;
     prv_evaluate(&s, t + 500000ull, &v);
-    const uint32_t during = v.peak_adv_per_s;
+    const uint32_t during = v.peak_new_per_s;
     CHECK(during >= 10u, "the burst itself should register, got %u", during);
 
     /* Now the room goes quiet. Nothing else arrives, so nothing advances the
      * ring - which is exactly the case that used to latch. */
     prv_evaluate(&s, t + 30ull * 1000000ull, &v);
-    CHECK(v.peak_adv_per_s == 0u,
+    CHECK(v.peak_new_per_s == 0u,
           "a burst 30s stale still read as %u advertisers a second",
-          v.peak_adv_per_s);
+          v.peak_new_per_s);
 
     /* And a reading from inside the window is still reported. */
     prv_evaluate(&s, t + 3ull * 1000000ull, &v);
-    CHECK(v.peak_adv_per_s >= 10u,
-          "a burst 3s old should still count, got %u", v.peak_adv_per_s);
+    CHECK(v.peak_new_per_s >= 10u,
+          "a burst 3s old should still count, got %u", v.peak_new_per_s);
 }
 
 /* ==== RIVAL OVERHEARING: A TENTH OF THE AIR, AND A TURN TO JUDGE ==========
@@ -2010,6 +2010,247 @@ static void test_rival_lead_rules(void)
     CHECK(v.notes & PRV_NOTE_PAIR_SPAM, "which is still spam, as it always was");
 }
 
+/* ==== A CROWD IS NOT A FLOOD ============================================
+ *
+ * A full room, written as what it transmits: `n` devices that keep their
+ * addresses, levels spread across forty dB, nothing in the payload. */
+#define CROWD_MAX 256
+static uint64_t g_crowd_next[CROWD_MAX];
+static uint32_t g_crowd_per[CROWD_MAX];
+static int8_t g_crowd_lvl[CROWD_MAX];
+static uint32_t g_crowd_sec[CROWD_MAX];
+
+static void crowd_init(unsigned n, uint32_t period_us, uint64_t t0, uint32_t seed)
+{
+    g_sim_lcg = seed;
+    for (unsigned i = 0; i < n; i++) {
+        g_crowd_per[i] = period_us + sim_rnd() % (period_us / 4u);
+        g_crowd_next[i] = t0 + sim_rnd() % g_crowd_per[i];
+        g_crowd_lvl[i] = (int8_t)(-45 - (int)(sim_rnd() % 40u));
+        g_crowd_sec[i] = 0;
+    }
+}
+
+/* One millisecond of the room. Returns how many devices were heard for the
+ * first time IN THIS WALL SECOND - the number the engine used to judge. */
+static unsigned crowd_step(prv_state_t *s, unsigned n, uint64_t t, bool own_scan)
+{
+    unsigned first_this_sec = 0;
+    const uint32_t sec = (uint32_t)(t / 1000000ull);
+    for (unsigned i = 0; i < n; i++) {
+        if (t < g_crowd_next[i]) {
+            continue;
+        }
+        if (sim_heard(t, own_scan)) {
+            const uint8_t a[6] = { 0x5C, 0x1B, 0xF4, 0xAA, (uint8_t)(i >> 8), (uint8_t)i };
+            prv_observe_ble(s, a, NULL,
+                            (int8_t)(g_crowd_lvl[i] + (int)(sim_rnd() % 5u) - 2), t);
+            if (g_crowd_sec[i] != sec) {
+                g_crowd_sec[i] = sec;
+                first_this_sec++;
+            }
+        }
+        g_crowd_next[i] += g_crowd_per[i] + sim_rnd() % 10000u;
+    }
+    return first_this_sec;
+}
+
+static void test_rival_a_crowd_is_not_a_flood(void)
+{
+    banner("rival: a full room is the same addresses again, and a flood never is");
+    static prv_state_t s;
+    prv_verdict_t v;
+
+    /* Two rooms the released engine called a flood for as long as it
+     * listened: 150 devices at one advertisement a second, and 70 at three
+     * (where the thirty-third address of a second and every repeat after it
+     * used to be counted as another advertiser). Its own scan, no turns. */
+    const struct { unsigned n; uint32_t period_us; } room[2] = {
+        { 150u, 1000000u }, { 70u, 300000u },
+    };
+    for (unsigned r = 0; r < 2u; r++) {
+        prv_reset(&s);
+        prv_new_room(&s, T0);
+        crowd_init(room[r].n, room[r].period_us, T0, 4242u + r);
+        unsigned active = 0, ticks = 0, late_peak = 0, in_sec = 0, busiest = 0;
+        uint32_t sec = 0;
+        for (uint64_t t = T0; t < T0 + 60000000ull; t += 1000ull) {
+            if ((uint32_t)(t / 1000000ull) != sec) {
+                sec = (uint32_t)(t / 1000000ull);
+                in_sec = 0;
+            }
+            in_sec += crowd_step(&s, room[r].n, t, true);
+            if (in_sec > busiest) {
+                busiest = in_sec;
+            }
+            if ((t - T0) % 250000ull == 0) {
+                prv_evaluate(&s, t, &v);
+                ticks++;
+                if (v.families & PRV_FAM_ACTIVE) {
+                    active++;
+                }
+                if (t >= T0 + 20000000ull && v.peak_new_per_s > late_peak) {
+                    late_peak = v.peak_new_per_s;
+                }
+            }
+        }
+        CHECK(busiest >= 60u,
+              "the room is one that used to be called a flood (%u devices heard in its busiest second)",
+              busiest);
+        CHECK(active == 0, "%u devices: something being DONE on %u of %u judgements",
+              room[r].n, active, ticks);
+        CHECK(late_peak < 20u, "and once it is known, almost nobody is new (%u a second)",
+              late_peak);
+
+        /* THE FLOOD STILL IS ONE, in the same room: 150 advertisements a
+         * second, each from an address nobody has heard, at every level so
+         * that the rate is the only thing that can say so. */
+        unsigned named = 0, first_ms = 0;
+        unsigned k = 0;
+        const uint64_t f0 = T0 + 60000000ull;
+        uint64_t f_next = f0;
+        for (uint64_t t = f0; t < f0 + 4000000ull; t += 1000ull) {
+            (void)crowd_step(&s, room[r].n, t, true);
+            if (t >= f_next) {
+                f_next += 6667ull;
+                if (sim_heard(t, true)) {
+                    const uint8_t a[6] = { 0x02, 0x7E, (uint8_t)r, (uint8_t)(k >> 8),
+                                           (uint8_t)k, 0x01 };
+                    prv_observe_ble(&s, a, NULL, (int8_t)(-40 - (int)(k % 37u)), t);
+                }
+                k++;
+            }
+            if ((t - f0) % 250000ull == 0) {
+                prv_evaluate(&s, t, &v);
+                if (v.notes & PRV_NOTE_SPAM) {
+                    if (!named) {
+                        first_ms = (unsigned)((t - f0) / 1000ull);
+                    }
+                    named++;
+                }
+            }
+        }
+        CHECK(named > 0 && first_ms <= 2000u,
+              "a flood in that room is named inside two seconds (first at %u ms, %u judgements)",
+              first_ms, named);
+    }
+
+    /* THE ROOM IS NOT FORGOTTEN WHEN A TURN BEGINS. Overheard for a minute,
+     * then the lens's own scan: the windows start empty and the people in
+     * the room must not all be new in its first second. */
+    prv_reset(&s);
+    prv_turn_end(&s, T0, 200);
+    prv_new_room(&s, T0);
+    crowd_init(150u, 1000000u, T0, 99u);
+    prv_verdict_t shown;
+    memset(&shown, 0, sizeof shown);
+    unsigned active = 0, leads = 0, turn_peak = 0;
+    bool on_turn = false;
+    for (uint64_t t = T0; t < T0 + 75000000ull; t += 1000ull) {
+        if (!on_turn && t == T0 + 60000000ull) {
+            prv_turn_begin(&s, t);
+            on_turn = true;
+        } else if (on_turn && t == T0 + 65000000ull) {
+            prv_turn_end(&s, t, 200);
+            on_turn = false;
+        }
+        (void)crowd_step(&s, 150u, t, on_turn);
+        if ((t - T0) % 250000ull == 0) {
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, &shown, t, &v);
+            shown = v;
+            if (v.band == PRV_BAND_ACTIVE) active++;
+            if (v.notes & PRV_NOTE_LEAD) leads++;
+            if (on_turn && v.peak_new_per_s > turn_peak) turn_peak = v.peak_new_per_s;
+        }
+    }
+    CHECK(active == 0 && leads == 0,
+          "overheard and then judged on a turn: %u alarms, %u leads", active, leads);
+    CHECK(turn_peak < 30u, "the turn did not meet the room afresh (%u new in a second)",
+          turn_peak);
+}
+
+static void test_rival_new_addresses_are_what_is_counted(void)
+{
+    banner("rival: the rate is addresses never heard before - learned, kept, and let go");
+    static prv_state_t s;
+    prv_verdict_t v;
+    uint8_t addr[6] = { 0x02, 0, 0, 0, 0, 0 };
+
+    /* Sixty addresses in a second are sixty. The same sixty again are none. */
+    prv_reset(&s);
+    for (int i = 0; i < 60; i++) {
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)), T0 + (uint64_t)i * 15000ull);
+    }
+    prv_evaluate(&s, T0 + 1000000ull, &v);
+    CHECK_EQ(v.peak_new_per_s, 60u);
+    for (int i = 0; i < 60; i++) {
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)),
+                        T0 + 10000000ull + (uint64_t)i * 15000ull);
+    }
+    prv_evaluate(&s, T0 + 11000000ull, &v);
+    CHECK_EQ(v.peak_new_per_s, 0u);
+    CHECK((v.notes & PRV_NOTE_SPAM) == 0, "the same sixty, ten seconds on, are a room");
+
+    /* ...for as long as they go on being heard, and not for ever: an
+     * address nobody has heard for two generations is new when it returns.
+     * (Anything remembered for ever is a table a flood can fill.) */
+    const uint64_t later = T0 + 10000000ull + 2ull * PRV_KNOWN_GEN_US + 1000000ull;
+    for (int i = 0; i < 60; i++) {
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)), later + (uint64_t)i * 15000ull);
+    }
+    prv_evaluate(&s, later + 1000000ull, &v);
+    CHECK_EQ(v.peak_new_per_s, 60u);
+
+    /* Heard once in every generation, they stay known across many. */
+    prv_reset(&s);
+    unsigned worst = 0;
+    for (unsigned round = 0; round < 12u; round++) {
+        const uint64_t at = T0 + (uint64_t)round * (PRV_KNOWN_GEN_US - 1000000ull);
+        for (int i = 0; i < 60; i++) {
+            addr[5] = (uint8_t)i;
+            prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)), at + (uint64_t)i * 15000ull);
+        }
+        prv_evaluate(&s, at + 1000000ull, &v);
+        if (round && v.peak_new_per_s > worst) {
+            worst = v.peak_new_per_s;
+        }
+    }
+    CHECK_EQ(worst, 0u);
+
+    /* A ROOM IT HAS ONLY JUST STARTED HEARING is learned, not judged. */
+    prv_reset(&s);
+    prv_new_room(&s, T0);
+    for (int i = 0; i < 120; i++) { /* everybody in it, in its first second */
+        addr[4] = 1;
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)), T0 + (uint64_t)i * 7000ull);
+    }
+    prv_evaluate(&s, T0 + 1000000ull, &v);
+    CHECK_EQ(v.peak_new_per_s, 0u);
+    CHECK((v.families & PRV_FAM_ACTIVE) == 0, "a full room at power-on is not a flood");
+    for (int i = 0; i < 60; i++) { /* still learning, just */
+        addr[4] = 2;
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)),
+                        T0 + PRV_NEW_ROOM_US - 950000ull + (uint64_t)i * 15000ull);
+    }
+    prv_evaluate(&s, T0 + PRV_NEW_ROOM_US, &v);
+    CHECK_EQ(v.peak_new_per_s, 0u);
+    for (int i = 0; i < 60; i++) { /* and now it is not */
+        addr[4] = 3;
+        addr[5] = (uint8_t)i;
+        prv_observe_ble(&s, addr, NULL, (int8_t)(-40 - (i % 30)),
+                        T0 + PRV_NEW_ROOM_US + 1000000ull + (uint64_t)i * 15000ull);
+    }
+    prv_evaluate(&s, T0 + PRV_NEW_ROOM_US + 2000000ull, &v);
+    CHECK_EQ(v.peak_new_per_s, 60u);
+    CHECK(v.notes & PRV_NOTE_SPAM, "sixty strangers in a second, once the room is known, is a flood");
+}
+
 /* ==== ONE JUDGEMENT WITH THE WINDOWS EMPTY IS NOT THE END OF IT ==========
  *
  * On the board, mid-attack: IN USE, then CAPABLE for one judgement, then a
@@ -2127,6 +2368,8 @@ static void test_rival_a_gap_in_hearing_is_not_the_end(void)
 void test_rival(void)
 {
     test_rival_hearing_clock();
+    test_rival_a_crowd_is_not_a_flood();
+    test_rival_new_addresses_are_what_is_counted();
     test_rival_a_gap_in_hearing_is_not_the_end();
     test_rival_overheard_spam_gets_a_turn();
     test_rival_a_lead_is_not_an_alarm();
