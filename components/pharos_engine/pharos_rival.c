@@ -395,6 +395,198 @@ static void note_time(prv_state_t *s, uint64_t t_us)
     s->last_us = t_us;
 }
 
+/* ---- the hearing clock; see PRV_HEAR_FULL in the header ---------------- */
+static uint16_t hear_rate(const prv_state_t *s)
+{
+    if (s->hear_permil == 0u || s->hear_permil > PRV_HEAR_FULL) {
+        return (uint16_t)PRV_HEAR_FULL; /* never told: the wall clock */
+    }
+    return s->hear_permil < PRV_HEAR_MIN ? (uint16_t)PRV_HEAR_MIN : s->hear_permil;
+}
+
+uint64_t prv_heard_at(const prv_state_t *s, uint64_t t_us)
+{
+    if (!s) {
+        return t_us;
+    }
+    const uint64_t r = hear_rate(s);
+    if (t_us >= s->hear_wall_us) {
+        /* Never told: 0 + (t - 0) * 1000 / 1000, which is t exactly. */
+        return s->hear_us + ((t_us - s->hear_wall_us) * r) / PRV_HEAR_FULL;
+    }
+    /* An event stamped just before the rate last changed (it was waiting
+     * in a ring). Read backwards at today's rate and never below zero. */
+    const uint64_t back = ((s->hear_wall_us - t_us) * r) / PRV_HEAR_FULL;
+    return back < s->hear_us ? s->hear_us - back : 0ull;
+}
+
+void prv_hearing(prv_state_t *s, uint16_t permil, uint64_t now_us)
+{
+    if (!s) {
+        return;
+    }
+    if (permil < PRV_HEAR_MIN) {
+        permil = (uint16_t)PRV_HEAR_MIN;
+    }
+    if (permil > PRV_HEAR_FULL) {
+        permil = (uint16_t)PRV_HEAR_FULL;
+    }
+    if (permil == hear_rate(s)) {
+        return;
+    }
+    /* Bring the clock up to now at the OLD rate, then change the rate: what
+     * was heard before this instant keeps the age it earned. */
+    const uint64_t at = prv_heard_at(s, now_us);
+    if (now_us >= s->hear_wall_us) {
+        s->hear_us = at;
+        s->hear_wall_us = now_us;
+    }
+    s->hear_permil = permil;
+}
+
+/* ---- the turn is the judge; see PRV_NOTE_LEAD in the header ------------ */
+void prv_turn_begin(prv_state_t *s, uint64_t now_us)
+{
+    if (!s) {
+        return;
+    }
+    prv_hearing(s, (uint16_t)PRV_HEAR_FULL, now_us);
+    /* The spam windows, emptied: whatever was overheard got this turn
+     * asked for, and may not also be the evidence it is judged on. The
+     * hardware table is kept - a Flipper on the desk is still on the desk. */
+    s->adv_sec = 0;
+    s->adv_slot = 0;
+    memset(s->adv_distinct, 0, sizeof(s->adv_distinct));
+    memset(s->adv_addr_n, 0, sizeof(s->adv_addr_n));
+    memset(s->adv_slot_sec, 0, sizeof(s->adv_slot_sec));
+    s->pair_n_models = 0;
+    memset(s->pair_adv_cnt, 0, sizeof(s->pair_adv_cnt));
+    memset(s->pair_adv_sec, 0, sizeof(s->pair_adv_sec));
+    /* The address table is NOT emptied. Emptying it made every accessory
+     * in the room a new address again at the start of every turn, and a
+     * room of slow advertisers then read as churn for the first seconds of
+     * each one (measured in a fixture: sixteen of them, an alarm on most
+     * turns). They stay known; only what is first heard from here on can
+     * be fresh. */
+    s->pair_floor_us = prv_heard_at(s, now_us);
+    s->coh_n = 0;
+    s->coh_n_names = 0;
+    s->coh_flood_us = 0;
+
+    s->turn_led = !s->confirmed && s->lead_us && now_us >= s->lead_us &&
+                  (now_us - s->lead_us) < 2000000ull;
+    s->turns = true;
+    s->on_turn = true;
+    s->turn_saw = false;
+    s->turn_us = now_us;
+}
+
+void prv_turn_end(prv_state_t *s, uint64_t now_us, uint16_t permil_after)
+{
+    if (!s) {
+        return;
+    }
+    if (s->on_turn) {
+        const bool whole = now_us >= s->turn_us &&
+                           (now_us - s->turn_us) >= PRV_SPAM_WINDOW_US;
+        if (s->turn_saw) {
+            s->lead_gap_us = 0;
+        } else {
+            if (whole) {
+                /* It listened for a whole window with its own scan and did
+                 * not see it. Whatever was standing, is not. */
+                s->confirmed = false;
+            }
+            if (s->turn_led) {
+                /* A lead that was not borne out waits longer next time. */
+                const uint64_t g = s->lead_gap_us * 2ull;
+                s->lead_gap_us = !g ? PRV_LEAD_GAP_US
+                               : (g > PRV_LEAD_GAP_MAX_US) ? PRV_LEAD_GAP_MAX_US : g;
+            }
+        }
+    }
+    s->turns = true;
+    s->on_turn = false;
+    s->turn_led = false;
+    s->turn_us = now_us;
+    prv_hearing(s, permil_after, now_us);
+}
+
+static prv_band_t band_of(uint8_t score)
+{
+    if (score >= 60) return PRV_BAND_ACTIVE;
+    if (score >= 40) return PRV_BAND_CAPABLE;
+    if (score >= 20) return PRV_BAND_NOTED;
+    return PRV_BAND_CLEAR;
+}
+
+void prv_settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
+                prv_verdict_t *v)
+{
+    if (!s || !v || !s->turns) {
+        return;
+    }
+    v->ask_turn = false;
+    const bool raw = (v->families & PRV_FAM_ACTIVE) != 0;
+    const uint16_t doing = PRV_NOTE_PAIR_SPAM | PRV_NOTE_SPAM | PRV_NOTE_COHERENT |
+                           PRV_NOTE_MANY_NAMES | PRV_NOTE_NAMES_FORGED;
+
+    const uint64_t h_now = prv_heard_at(s, now_us);
+    if (raw) {
+        s->raw_us = h_now;
+    }
+
+    if (s->on_turn) {
+        if (raw) {
+            /* Its own scan, its own windows: this is the judgement. */
+            s->turn_saw = true;
+            s->confirmed = true;
+        } else if (s->confirmed && shown && (shown->families & PRV_FAM_ACTIVE)) {
+            /* The windows were emptied a moment ago and the turn has not
+             * finished judging. What was being said stays said until it has
+             * (prv_turn_end) - a finding that blinks off at the start of
+             * every turn is one its operator stops believing. */
+            *v = *shown;
+            v->ask_turn = false;
+            v->notes = (uint16_t)((v->notes | PRV_NOTE_SUSTAINED) & ~PRV_NOTE_LEAD);
+        }
+        return;
+    }
+
+    /* Only overhearing. */
+    if (!raw) {
+        if (s->confirmed && shown && (shown->families & PRV_FAM_ACTIVE) &&
+            h_now >= s->raw_us && (h_now - s->raw_us) < PRV_SUSTAIN_GRACE_US) {
+            /* One judgement with the windows empty is not the end of it.
+             * See PRV_SUSTAIN_GRACE_US. */
+            *v = *shown;
+            v->ask_turn = false;
+            v->notes = (uint16_t)((v->notes | PRV_NOTE_SUSTAINED) & ~PRV_NOTE_LEAD);
+            return;
+        }
+        s->confirmed = false;
+        return;
+    }
+    if (s->confirmed) {
+        v->notes |= PRV_NOTE_SUSTAINED;
+        return;
+    }
+    /* A lead. Shown as presence and nothing more. */
+    if (!s->lead_us || now_us < s->lead_us ||
+        (now_us - s->lead_us) > PRV_LEAD_GAP_MAX_US) {
+        s->lead_gap_us = 0; /* the first in a long while: no waiting */
+    }
+    s->lead_us = now_us;
+    v->families = (uint8_t)(v->families & ~(PRV_FAM_ACTIVE | PRV_FAM_ONE_RADIO));
+    v->notes = (uint16_t)((v->notes & ~doing) | PRV_NOTE_LEAD);
+    v->score = v->presence_score;
+    v->raw_score = v->presence_score;
+    v->band = band_of(v->score);
+    v->headline = prv_band_advice(v->band);
+    v->ask_turn = (now_us >= s->turn_us) &&
+                  (now_us - s->turn_us) >= s->lead_gap_us;
+}
+
 /* FNV-1a. Both spam tests answer only "how many DIFFERENT ones", never
  * "which", so addresses and names are stored as hashes - keeping the values
  * would be retaining identifying material for no purpose. Zero is reserved to
@@ -606,10 +798,17 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
     }
     note_time(s, t_us);
 
-    /* Advertisement-rate bookkeeping, for the spam test. Counted per wall
-     * second across ALL advertisers, because BLE spam is characterised by a
+    /* EVERYTHING BELOW, DOWN TO THE CLASSIFIER, IS STAMPED ON THE HEARING
+     * CLOCK: `h_us`, not `t_us`. These are the spam windows, and a window of
+     * evidence is measured in time heard - see PRV_HEAR_FULL. An engine that
+     * was never told how much it hears has h_us == t_us. */
+    const uint64_t h_us = prv_heard_at(s, t_us);
+    const bool hear_full = (hear_rate(s) == PRV_HEAR_FULL);
+
+    /* Advertisement-rate bookkeeping, for the spam test. Counted per second
+     * heard across ALL advertisers, because BLE spam is characterised by a
      * flood of distinct short-lived addresses rather than by one loud one. */
-    const uint32_t sec = (uint32_t)(t_us / 1000000ull);
+    const uint32_t sec = (uint32_t)(h_us / 1000000ull);
     if (sec != s->adv_sec) {
         s->adv_sec = sec;
         s->adv_slot = (uint8_t)((s->adv_slot + 1u) % 8u);
@@ -639,7 +838,7 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
     s->adv_slot_sec[s->adv_slot] = sec; /* so a stale slot can be told apart */
 
     /* Every advertisement feeds the coherence test, whatever it carries. */
-    cohere_note(s, addr, name, rssi, t_us);
+    cohere_note(s, addr, name, rssi, h_us);
 
     /* Pairing-popup spam, into a window that slides. Each model carries its
      * own last-seen stamp and the advertisements go into per-second buckets;
@@ -664,21 +863,32 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                 bool known = false;
                 for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
                     if (s->pair_addr_h[k] == h) {
-                        if (t_us > s->pair_addr_us[k]) {
-                            const uint64_t dt = t_us - s->pair_addr_us[k];
+                        /* The running rate is kept only from the lens's own
+                         * scan: see pair_addr_prev for what thinning does to
+                         * it. While only overhearing, the count below is
+                         * what is judged. */
+                        if (hear_full && h_us > s->pair_addr_us[k]) {
+                            const uint64_t dt = h_us - s->pair_addr_us[k];
                             /* tenths per second, capped at fifty a second */
                             uint32_t inst = (dt < 20000ull) ? 500u
                                           : (uint32_t)(10000000ull / dt);
                             s->pair_addr_rate[k] =
                                 (uint16_t)((s->pair_addr_rate[k] * 7u + inst) / 8u);
                         }
-                        s->pair_addr_us[k] = t_us;
+                        s->pair_addr_us[k] = h_us;
                         /* Counted over the window the rate is judged on.
                          * A lifetime count compared against a 4 s rate put
                          * one pair of earbuds over the line in 20 s. */
-                        if (t_us < s->pair_addr_win_us[k] ||
-                            t_us - s->pair_addr_win_us[k] > PRV_SPAM_WINDOW_US) {
-                            s->pair_addr_win_us[k] = t_us;
+                        if (h_us < s->pair_addr_win_us[k] ||
+                            h_us - s->pair_addr_win_us[k] > PRV_SPAM_WINDOW_US) {
+                            /* The window that just closed, kept only if this
+                             * one follows straight on from it. */
+                            s->pair_addr_prev[k] =
+                                (h_us >= s->pair_addr_win_us[k] &&
+                                 h_us - s->pair_addr_win_us[k] <=
+                                     2ull * PRV_SPAM_WINDOW_US)
+                                    ? s->pair_addr_cnt[k] : 0u;
+                            s->pair_addr_win_us[k] = h_us;
                             s->pair_addr_cnt[k] = 0;
                         }
                         if (s->pair_addr_cnt[k] < 0xFFFFu) {
@@ -691,10 +901,11 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                 if (!known) {
                     if (s->pair_n_addrs < PRV_PAIR_ADDR_SLOTS) {
                         s->pair_addr_cnt[s->pair_n_addrs] = 1;
+                        s->pair_addr_prev[s->pair_n_addrs] = 0;
                         s->pair_addr_h[s->pair_n_addrs] = h;
-                        s->pair_addr_us[s->pair_n_addrs] = t_us;
-                        s->pair_addr_first_us[s->pair_n_addrs] = t_us;
-                        s->pair_addr_win_us[s->pair_n_addrs] = t_us;
+                        s->pair_addr_us[s->pair_n_addrs] = h_us;
+                        s->pair_addr_first_us[s->pair_n_addrs] = h_us;
+                        s->pair_addr_win_us[s->pair_n_addrs] = h_us;
                         s->pair_addr_rate[s->pair_n_addrs] = 0;
                         s->pair_n_addrs++;
                     } else {
@@ -708,10 +919,11 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                             }
                         }
                         s->pair_addr_cnt[oldest] = 1;
+                        s->pair_addr_prev[oldest] = 0;
                         s->pair_addr_h[oldest] = h;
-                        s->pair_addr_us[oldest] = t_us;
-                        s->pair_addr_first_us[oldest] = t_us;
-                        s->pair_addr_win_us[oldest] = t_us;
+                        s->pair_addr_us[oldest] = h_us;
+                        s->pair_addr_first_us[oldest] = h_us;
+                        s->pair_addr_win_us[oldest] = h_us;
                         s->pair_addr_rate[oldest] = 0;
                     }
                 }
@@ -720,7 +932,7 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
             bool seen = false;
             for (uint8_t k = 0; k < s->pair_n_models; k++) {
                 if (s->pair_models[k] == code) {
-                    s->pair_model_us[k] = t_us;
+                    s->pair_model_us[k] = h_us;
                     seen = true;
                     break;
                 }
@@ -728,7 +940,7 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
             if (!seen) {
                 if (s->pair_n_models < (uint8_t)(sizeof(s->pair_models))) {
                     s->pair_models[s->pair_n_models] = code;
-                    s->pair_model_us[s->pair_n_models] = t_us;
+                    s->pair_model_us[s->pair_n_models] = h_us;
                     s->pair_n_models++;
                 } else {
                     /* Full: evict the stalest. A spammer cycles through more
@@ -742,7 +954,7 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                         }
                     }
                     s->pair_models[oldest] = code;
-                    s->pair_model_us[oldest] = t_us;
+                    s->pair_model_us[oldest] = h_us;
                 }
             }
         }
@@ -1075,11 +1287,15 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
     int8_t coh_at = 0;
     unsigned coh_tight = 0;
     bool flood_in_view = false;
+    /* The spam windows are read on the clock they were written on: time
+     * heard, not wall time. See PRV_HEAR_FULL. Device ages below stay on
+     * the wall clock - how long ago something was heard is a wall fact. */
+    const uint64_t h_now = s ? prv_heard_at(s, now_us) : now_us;
     if (s) {
-        coh_tight = cohere_peak(s, now_us, &coh_at);
+        coh_tight = cohere_peak(s, h_now, &coh_at);
         flood_in_view = s->coh_flood_us &&
-                        (now_us >= s->coh_flood_us) &&
-                        (now_us - s->coh_flood_us) < PRV_FLOOD_HOLD_US;
+                        (h_now >= s->coh_flood_us) &&
+                        (h_now - s->coh_flood_us) < PRV_FLOOD_HOLD_US;
     }
 
     if (!out) {
@@ -1097,6 +1313,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
     if (s->full) {
         out->notes |= PRV_NOTE_FULL;
     }
+    out->hear_permil = hear_rate(s);
 
     uint8_t best = 0;
     /* Count KINDS, and separately how many addresses they were heard from.
@@ -1177,7 +1394,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
          * into, and it only moves when an advertisement arrives - so when BLE
          * goes quiet the rest of the ring keeps whatever filled it. Read
          * without this check, one burst latched a spam alarm permanently. */
-        const uint32_t now_sec = (uint32_t)(now_us / 1000000ull);
+        const uint32_t now_sec = (uint32_t)(h_now / 1000000ull);
         for (unsigned i = 0; i < 8; i++) {
             if (s->adv_distinct[i] == 0u || s->adv_slot_sec[i] > now_sec) {
                 continue; /* never used, or a clock that went backwards */
@@ -1193,10 +1410,10 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
     /* Count only what is still INSIDE the window. Expiring per model rather
      * than clearing the table is what stops the reading oscillating. */
     {
-        const uint32_t now_sec = (uint32_t)(now_us / 1000000ull);
+        const uint32_t now_sec = (uint32_t)(h_now / 1000000ull);
         for (uint8_t k = 0; k < s->pair_n_models; k++) {
-            if (now_us >= s->pair_model_us[k] &&
-                now_us - s->pair_model_us[k] <= PRV_SPAM_WINDOW_US) {
+            if (h_now >= s->pair_model_us[k] &&
+                h_now - s->pair_model_us[k] <= PRV_SPAM_WINDOW_US) {
                 out->pair_models++;
             }
         }
@@ -1212,8 +1429,12 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
          * (At the engine's start every device in a cafe is first heard at
          * once; this is what keeps that from reading as churn.) */
         for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
-            if (s->pair_addr_h[k] && now_us >= s->pair_addr_first_us[k] &&
-                now_us - s->pair_addr_first_us[k] <= PRV_SPAM_WINDOW_US &&
+            /* ...and DROPPED: quiet for a second. See PRV_CHURN_QUIET_US. */
+            if (s->pair_addr_h[k] && h_now >= s->pair_addr_first_us[k] &&
+                h_now - s->pair_addr_first_us[k] <= PRV_SPAM_WINDOW_US &&
+                s->pair_addr_first_us[k] >= s->pair_floor_us &&
+                h_now >= s->pair_addr_us[k] &&
+                h_now - s->pair_addr_us[k] >= PRV_CHURN_QUIET_US &&
                 s->pair_addr_cnt[k] <= 3u) {
                 out->pair_addrs++;
             }
@@ -1239,11 +1460,29 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
      * second. */
     /* The busiest single address inside the window. */
     for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
-        if (now_us >= s->pair_addr_us[k] &&
-            now_us - s->pair_addr_us[k] <= PRV_SPAM_WINDOW_US) {
+        if (h_now >= s->pair_addr_us[k] &&
+            h_now - s->pair_addr_us[k] <= PRV_SPAM_WINDOW_US) {
             /* Its rate, expressed over the window the threshold names. */
-            const uint32_t per_win = ((uint32_t)s->pair_addr_rate[k] *
-                                      (uint32_t)(PRV_SPAM_WINDOW_US / 1000000ull)) / 10u;
+            uint32_t per_win = ((uint32_t)s->pair_addr_rate[k] *
+                                (uint32_t)(PRV_SPAM_WINDOW_US / 1000000ull)) / 10u;
+            if (out->hear_permil < PRV_HEAR_FULL) {
+                /* Only overhearing: the count, slid across this window and
+                 * the one before it. See pair_addr_prev. */
+                const uint64_t age = (h_now >= s->pair_addr_win_us[k])
+                                         ? h_now - s->pair_addr_win_us[k] : 0ull;
+                if (age < PRV_SPAM_WINDOW_US) {
+                    per_win = s->pair_addr_cnt[k] +
+                              (uint32_t)(((uint64_t)s->pair_addr_prev[k] *
+                                          (PRV_SPAM_WINDOW_US - age)) /
+                                         PRV_SPAM_WINDOW_US);
+                } else if (age < 2ull * PRV_SPAM_WINDOW_US) {
+                    per_win = (uint32_t)(((uint64_t)s->pair_addr_cnt[k] *
+                                          (2ull * PRV_SPAM_WINDOW_US - age)) /
+                                         PRV_SPAM_WINDOW_US);
+                } else {
+                    per_win = 0;
+                }
+            }
             if (per_win > out->pair_worst_addr) {
                 out->pair_worst_addr = (uint16_t)(per_win > 0xFFFFu ? 0xFFFFu : per_win);
             }
@@ -1286,6 +1525,8 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
     if (best >= 34u) {
         out->families |= PRV_FAM_CAPABLE;
     }
+    out->presence_score = (uint8_t)(score > PRV_CAP_PRESENCE_ONLY
+                                        ? PRV_CAP_PRESENCE_ONLY : score);
 
     /* ACTIVE is the only family that justifies raising a voice, because it is
      * the only one that is about something being DONE. */
@@ -1331,12 +1572,12 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
     {
         const unsigned tight = coh_tight;
         out->cohere_addrs = (uint8_t)(tight > 255u ? 255u : tight);
-        out->cohere_names = (uint8_t)cohere_live_names(s, now_us);
+        out->cohere_names = (uint8_t)cohere_live_names(s, h_now);
         out->cohere_rssi = coh_at;
 
         /* Large enough AND a large enough share of the room. See
          * PRV_COHERE_SHARE: the count alone fires on a crowd. */
-        const unsigned tracked = s ? cohere_live(s, now_us) : 0u;
+        const unsigned tracked = s ? cohere_live(s, h_now) : 0u;
         const bool concentrated =
             tracked && (tight * 100u >= tracked * PRV_COHERE_SHARE);
 
@@ -1430,6 +1671,9 @@ bool prv_device_at_now(const prv_state_t *s, unsigned index, uint64_t now_us,
     /* Walk kinds in capability order so the list leads with the most capable
      * thing present, and pick out the index-th kind that is actually here. */
     unsigned seen_kinds = 0;
+    /* The flood latch is stamped on the hearing clock. Zero stays zero: a
+     * caller with no clock to offer suppresses nothing, as before. */
+    const uint64_t h_now = now_us ? prv_heard_at(s, now_us) : 0ull;
     for (int rank = PRV_KIND_COUNT - 1; rank > PRV_KIND_NONE; rank--) {
         bool present = false;
         prv_device_t agg;
@@ -1455,8 +1699,8 @@ bool prv_device_at_now(const prv_state_t *s, unsigned index, uint64_t now_us,
              * has to decide which line to believe and nothing tells them
              * which. One suppression rule, applied in both places - exactly
              * as the staleness rule above already is. */
-            if (s->coh_flood_us && now_us >= s->coh_flood_us &&
-                (now_us - s->coh_flood_us) < PRV_FLOOD_HOLD_US &&
+            if (s->coh_flood_us && h_now >= s->coh_flood_us &&
+                (h_now - s->coh_flood_us) < PRV_FLOOD_HOLD_US &&
                 d->addresses >= PRV_COHERE_NAMES &&
                 (uint32_t)d->sightings * PRV_STEADY_DEN <
                     (uint32_t)d->addresses * PRV_STEADY_NUM) {
