@@ -13,21 +13,36 @@
 
 /* ---- payload builders ------------------------------------------------- */
 
-/* Apple Find My. `separated` sets the status bit that means the owner is not
- * nearby - the state a planted tracker is always in. */
+/* Apple Find My, as the two advertisements really are.
+ *
+ * Near its owner a tag sends the short one: type 0x12, length 2, a status
+ * byte and a hint. Away from its owner it sends the long one: length 0x19,
+ * a status byte, 22 bytes of public key, two key bits and a hint - 31 bytes
+ * on the air, the most one advertisement holds. The LENGTH is what says
+ * which. The nearby one is built here with status 0x04, "the owner connected
+ * in the last fifteen minutes", because that bit is what this engine used to
+ * read as "separated". */
 static uint8_t g_buf[32];
 
 static uint8_t mk_findmy(bool separated)
 {
     uint8_t i = 0;
-    g_buf[i++] = 0x07;       /* length of this AD structure */
+    g_buf[i++] = separated ? 0x1E : 0x07; /* length of this AD structure */
     g_buf[i++] = 0xFF;       /* manufacturer specific       */
     g_buf[i++] = 0x4C;       /* Apple, little-endian        */
     g_buf[i++] = 0x00;
     g_buf[i++] = 0x12;       /* Find My                     */
-    g_buf[i++] = 0x19;       /* payload length              */
-    g_buf[i++] = separated ? 0x04 : 0x00; /* status         */
-    g_buf[i++] = 0x00;
+    if (!separated) {
+        g_buf[i++] = 0x02;   /* payload length: nearby      */
+        g_buf[i++] = 0x04;   /* status: owner seen lately   */
+        g_buf[i++] = 0x00;
+        return i;
+    }
+    g_buf[i++] = 0x19;       /* payload length: separated   */
+    g_buf[i++] = 0x10;       /* status: battery, no owner   */
+    for (unsigned k = 0; k < 24u; k++) {
+        g_buf[i++] = (uint8_t)(0xA0u + k); /* key, bits, hint */
+    }
     return i;
 }
 
@@ -700,35 +715,247 @@ static void test_vigil_a_recognised_decoy_cannot_hide_a_tracker(void)
     }
 }
 
-/* THE SEPARATED VERDICT MAY ONLY COME FROM THE STATUS BYTE.
+/* SEPARATED IS THE LENGTH OF THE MESSAGE, AND ALL OF IT MUST BE THERE.
  *
- * In a Find My element the status is at p[4]: company (2), type 0x12 (1),
- * payload length (1), status. An element too short to hold it was read at
- * p[plen - 1] instead - the LENGTH byte - so six bytes anyone can transmit
- * classified as SEPARATED. That is remembered permanently and adds to the
- * stalking score. */
+ * Two faults have lived here. The first read the status from p[plen - 1]
+ * when the element was too short to have one, so six bytes anyone can send
+ * classified as SEPARATED. The second, found on 2026-12-03 against Apple's
+ * own accessory specification, was the rule itself: it tested bit 2 of the
+ * status byte, which means "the owner connected within the last fifteen
+ * minutes". Tags beside their owners were called lost, remembered that way
+ * and scored up; an AirTag planted on somebody, whose bit 2 is clear, was
+ * called ordinary. What says separated is the 0x19 length. */
 static void test_vigil_short_findmy_is_not_separated(void)
 {
-    banner("vigil: a Find My element too short for a status is not separated");
+    banner("vigil: Find My is separated by its length, with every byte present");
 
-    /* plen == 4: company, 0x12, and a length byte whose value looks like a
-     * set separated bit. There is no status field in this element. */
+    /* The two real advertisements. */
+    CHECK_EQ(pv_classify(g_buf, mk_findmy(false)), PV_KIND_FINDMY);
+    CHECK_EQ(pv_classify(g_buf, mk_findmy(true)), PV_KIND_FINDMY_LOST);
+
+    /* THE OLD RULE, BOTH WAYS ROUND. The short message with the "owner seen
+     * lately" bit set is a tag beside its owner... */
+    const uint8_t beside[] = { 0x07, 0xFF, 0x4C, 0x00, 0x12, 0x02, 0x04, 0x00 };
+    CHECK(pv_classify(beside, sizeof(beside)) == PV_KIND_FINDMY,
+          "a tag whose owner connected minutes ago was called %s",
+          pv_kind_name(pv_classify(beside, sizeof(beside))));
+    /* ...and the long message is separated whatever its status byte says,
+     * for every value of it. */
+    for (unsigned st = 0; st < 256u; st++) {
+        uint8_t n = mk_findmy(true);
+        g_buf[6] = (uint8_t)st;
+        CHECK(pv_classify(g_buf, n) == PV_KIND_FINDMY_LOST,
+              "a separated tag with status %02X was called %s", st,
+              pv_kind_name(pv_classify(g_buf, n)));
+        n = mk_findmy(false);
+        g_buf[6] = (uint8_t)st;
+        CHECK(pv_classify(g_buf, n) == PV_KIND_FINDMY,
+              "a nearby tag with status %02X was called %s", st,
+              pv_kind_name(pv_classify(g_buf, n)));
+    }
+
+    /* A LENGTH BYTE IS NOT A PAYLOAD. Every element that claims 0x19 and
+     * holds fewer than 25 bytes after it - from none at all up to one short -
+     * is Find My, and is not separated. */
+    for (uint8_t have = 0; have < PV_FINDMY_SEPARATED_LEN; have++) {
+        uint8_t cut[32];
+        const uint8_t n = mk_findmy(true);
+        memcpy(cut, g_buf, n);
+        const uint8_t total = (uint8_t)(6u + have);
+        cut[0] = (uint8_t)(total - 1u); /* an honest AD length for what is left */
+        CHECK(pv_classify(cut, total) == PV_KIND_FINDMY,
+              "0x19 with only %u of its 25 bytes was called %s", (unsigned)have,
+              pv_kind_name(pv_classify(cut, total)));
+    }
+    /* The six bytes from the first fault, and the lone type byte. */
     const uint8_t no_status[] = { 0x05, 0xFF, 0x4C, 0x00, 0x12, 0x04 };
-    CHECK(pv_classify(no_status, sizeof(no_status)) != PV_KIND_FINDMY_LOST,
-          "a status byte that does not exist was read as separated");
     CHECK(pv_classify(no_status, sizeof(no_status)) == PV_KIND_FINDMY,
-          "and the honest reading is Find My, got %s",
+          "a message with no payload reads %s",
           pv_kind_name(pv_classify(no_status, sizeof(no_status))));
+    const uint8_t bare[] = { 0x04, 0xFF, 0x4C, 0x00, 0x12 };
+    CHECK(pv_classify(bare, sizeof(bare)) == PV_KIND_FINDMY,
+          "a bare Find My type reads %s", pv_kind_name(pv_classify(bare, sizeof(bare))));
+    /* Any other length is not the separated message either. */
+    for (unsigned l = 0; l < 256u; l++) {
+        if (l == PV_FINDMY_SEPARATED_LEN) continue;
+        uint8_t n = mk_findmy(true);
+        g_buf[5] = (uint8_t)l;
+        CHECK(pv_classify(g_buf, n) != PV_KIND_FINDMY_LOST,
+              "length %02X was read as separated", l);
+    }
 
-    /* With a real status byte it must still work, both ways. */
-    const uint8_t sep[]  = { 0x06, 0xFF, 0x4C, 0x00, 0x12, 0x02, 0x04 };
-    const uint8_t near[] = { 0x06, 0xFF, 0x4C, 0x00, 0x12, 0x02, 0x00 };
-    CHECK(pv_classify(sep, sizeof(sep)) == PV_KIND_FINDMY_LOST,
-          "a genuine separated status is still read, got %s",
-          pv_kind_name(pv_classify(sep, sizeof(sep))));
-    CHECK(pv_classify(near, sizeof(near)) == PV_KIND_FINDMY,
-          "and an owner-nearby status is still read, got %s",
-          pv_kind_name(pv_classify(near, sizeof(near))));
+    /* FIND MY IS NOT ALWAYS THE FIRST MESSAGE IN THE ELEMENT. Earbuds send
+     * their pairing message (type 0x07) in front of it; the walk has to get
+     * past that, and past any message it does not know. */
+    {
+        const uint8_t behind[] = { 0x0C, 0xFF, 0x4C, 0x00,
+                                   0x07, 0x03, 0x01, 0x0E, 0x20, /* pairing */
+                                   0x12, 0x02, 0x00, 0x00 };     /* Find My */
+        CHECK(pv_classify(behind, sizeof(behind)) == PV_KIND_FINDMY,
+              "Find My behind another Apple message reads %s",
+              pv_kind_name(pv_classify(behind, sizeof(behind))));
+        /* The same with the long message behind: 2 + 5 + 27 = 34 bytes will
+         * not fit one advertisement, so a short pairing stub. */
+        uint8_t lost[32];
+        uint8_t i = 0;
+        lost[i++] = 0x1F - 1; lost[i++] = 0xFF; lost[i++] = 0x4C; lost[i++] = 0x00;
+        lost[i++] = 0x10; lost[i++] = 0x00;              /* an empty message */
+        lost[i++] = 0x12; lost[i++] = 0x19;
+        while (i < 31u) lost[i++] = 0x55;
+        /* 4 + 2 + 2 + 23 = 31: two bytes short of the 25. Not separated. */
+        CHECK(pv_classify(lost, 31) == PV_KIND_FINDMY,
+              "a long message pushed off the end reads %s",
+              pv_kind_name(pv_classify(lost, 31)));
+        /* A message in front whose length lies ends the walk: nothing after
+         * it is believed, so nothing is named. */
+        const uint8_t liar[] = { 0x08, 0xFF, 0x4C, 0x00, 0x07, 0x40,
+                                 0x12, 0x02, 0x00 };
+        CHECK(pv_classify(liar, sizeof(liar)) == PV_KIND_UNKNOWN,
+              "a message read through a lying length was called %s",
+              pv_kind_name(pv_classify(liar, sizeof(liar))));
+        /* And an Apple element that is not Find My at all is nothing. */
+        const uint8_t phone[] = { 0x0A, 0xFF, 0x4C, 0x00, 0x10, 0x05,
+                                  0x01, 0x18, 0x00, 0x00, 0x00 };
+        CHECK(pv_classify(phone, sizeof(phone)) == PV_KIND_UNKNOWN,
+              "an iPhone's own message was called %s",
+              pv_kind_name(pv_classify(phone, sizeof(phone))));
+    }
+}
+
+/* THE OTHER NETWORKS' OWN WORD FOR "AWAY FROM ITS OWNER", AND THE TAGS THAT
+ * ONLY LIST A SERVICE. */
+static void test_vigil_other_networks_say_separated_too(void)
+{
+    banner("vigil: Google and the cross-vendor standard say separated too");
+
+    /* Google: frame 0x40 is the tag, 0x41 the tag in unwanted-tracking mode. */
+    const uint8_t fmdn[] = { 0x07, 0x16, 0xAA, 0xFE, 0x40, 0x11, 0x22, 0x33 };
+    const uint8_t utp[]  = { 0x07, 0x16, 0xAA, 0xFE, 0x41, 0x11, 0x22, 0x33 };
+    CHECK_EQ(pv_classify(fmdn, sizeof(fmdn)), PV_KIND_FINDMY_GOOGLE);
+    CHECK_EQ(pv_classify(utp, sizeof(utp)), PV_KIND_FINDMY_GOOGLE_LOST);
+    /* The frame byte has to be there. */
+    const uint8_t no_frame[] = { 0x03, 0x16, 0xAA, 0xFE };
+    CHECK(pv_classify(no_frame, sizeof(no_frame)) == PV_KIND_EDDYSTONE,
+          "0xFEAA with no frame byte reads %s",
+          pv_kind_name(pv_classify(no_frame, sizeof(no_frame))));
+    /* The four beacon frames are still beacons, never trackers. */
+    for (unsigned f = 0; f <= 0x30u; f += 0x10u) {
+        const uint8_t b[] = { 0x05, 0x16, 0xAA, 0xFE, (uint8_t)f, 0x00 };
+        CHECK(pv_classify(b, sizeof(b)) == PV_KIND_EDDYSTONE,
+              "beacon frame %02X reads %s", f, pv_kind_name(pv_classify(b, sizeof(b))));
+    }
+
+    /* DULT, 0xFCB2: network, then the owner bit (1 = near, 0 = separated). */
+    struct { uint8_t net, flags; pv_kind_t want; } const d[] = {
+        { 0x01, 0x01, PV_KIND_FINDMY },
+        { 0x01, 0x00, PV_KIND_FINDMY_LOST },
+        { 0x02, 0x01, PV_KIND_FINDMY_GOOGLE },
+        { 0x02, 0x00, PV_KIND_FINDMY_GOOGLE_LOST },
+        { 0x03, 0x01, PV_KIND_GENERIC },
+        { 0x03, 0x00, PV_KIND_GENERIC_LOST },
+        { 0x7F, 0xFF, PV_KIND_GENERIC },       /* only the low bit is read */
+        { 0x7F, 0xFE, PV_KIND_GENERIC_LOST },
+        { 0x00, 0x00, PV_KIND_GENERIC_LOST },
+    };
+    for (unsigned i = 0; i < sizeof(d) / sizeof(d[0]); i++) {
+        const uint8_t a[] = { 0x05, 0x16, 0xB2, 0xFC, d[i].net, d[i].flags };
+        CHECK(pv_classify(a, sizeof(a)) == d[i].want,
+              "DULT network %02X flags %02X reads %s, want %s", d[i].net, d[i].flags,
+              pv_kind_name(pv_classify(a, sizeof(a))), pv_kind_name(d[i].want));
+    }
+    /* Cut short: with no owner byte the tag is named and NOT called
+     * separated; with no network byte it is a tracker of no known network. */
+    const uint8_t no_flags[] = { 0x04, 0x16, 0xB2, 0xFC, 0x01 };
+    CHECK(pv_classify(no_flags, sizeof(no_flags)) == PV_KIND_FINDMY,
+          "DULT with no owner byte reads %s",
+          pv_kind_name(pv_classify(no_flags, sizeof(no_flags))));
+    const uint8_t no_net[] = { 0x03, 0x16, 0xB2, 0xFC };
+    CHECK(pv_classify(no_net, sizeof(no_net)) == PV_KIND_GENERIC,
+          "DULT with nothing after the UUID reads %s",
+          pv_kind_name(pv_classify(no_net, sizeof(no_net))));
+    /* 0xFCB2 merely LISTED is not the advertisement. */
+    const uint8_t listed_dult[] = { 0x03, 0x03, 0xB2, 0xFC };
+    CHECK(pv_classify(listed_dult, sizeof(listed_dult)) == PV_KIND_UNKNOWN,
+          "a listed 0xFCB2 reads %s",
+          pv_kind_name(pv_classify(listed_dult, sizeof(listed_dult))));
+
+    /* A maker's own element beats the cross-vendor one for the NAME, and a
+     * separated state from either is kept. */
+    {
+        const uint8_t both[] = { 0x05, 0x16, 0xB2, 0xFC, 0x03, 0x01,
+                                 0x03, 0x16, 0xED, 0xFE };
+        CHECK(pv_classify(both, sizeof(both)) == PV_KIND_TILE,
+              "a Tile that also sends DULT reads %s",
+              pv_kind_name(pv_classify(both, sizeof(both))));
+        const uint8_t both_away[] = { 0x05, 0x16, 0xB2, 0xFC, 0x03, 0x00,
+                                      0x03, 0x16, 0xED, 0xFE };
+        CHECK(pv_kind_is_separated(pv_classify(both_away, sizeof(both_away))),
+              "a separated DULT tag lost its state to its maker's name: %s",
+              pv_kind_name(pv_classify(both_away, sizeof(both_away))));
+    }
+
+    /* SERVICES LISTED WITH NO DATA. Types 0x02 and 0x03, any position in
+     * the list; and 0x14, which this used to read and which is a different
+     * thing (services a device is looking for), names nothing. */
+    struct { uint16_t uuid; pv_kind_t want; } const u[] = {
+        { 0xFEED, PV_KIND_TILE }, { 0xFEEC, PV_KIND_TILE }, { 0xFD84, PV_KIND_TILE },
+        { 0xFD5A, PV_KIND_SMARTTAG },
+        { 0xFE33, PV_KIND_CHIPOLO }, { 0xFE65, PV_KIND_CHIPOLO },
+        { 0xFEAA, PV_KIND_UNKNOWN },  /* every shop beacon lists this */
+        { 0x180F, PV_KIND_UNKNOWN },  /* battery service */
+        { 0xFE2C, PV_KIND_UNKNOWN },  /* Fast Pair: earbuds */
+    };
+    for (unsigned i = 0; i < sizeof(u) / sizeof(u[0]); i++) {
+        for (unsigned type = 2; type <= 3u; type++) {
+            const uint8_t one[] = { 0x03, (uint8_t)type,
+                                    (uint8_t)(u[i].uuid & 0xFF), (uint8_t)(u[i].uuid >> 8) };
+            CHECK(pv_classify(one, sizeof(one)) == u[i].want,
+                  "listed %04X (type %u) reads %s", u[i].uuid, type,
+                  pv_kind_name(pv_classify(one, sizeof(one))));
+            const uint8_t third[] = { 0x07, (uint8_t)type, 0x0F, 0x18, 0x0A, 0x18,
+                                      (uint8_t)(u[i].uuid & 0xFF), (uint8_t)(u[i].uuid >> 8) };
+            CHECK(pv_classify(third, sizeof(third)) == u[i].want,
+                  "%04X third in a list reads %s", u[i].uuid,
+                  pv_kind_name(pv_classify(third, sizeof(third))));
+        }
+        const uint8_t wanted[] = { 0x03, 0x14,
+                                   (uint8_t)(u[i].uuid & 0xFF), (uint8_t)(u[i].uuid >> 8) };
+        CHECK(pv_classify(wanted, sizeof(wanted)) == PV_KIND_UNKNOWN,
+              "a device LOOKING for %04X was called %s", u[i].uuid,
+              pv_kind_name(pv_classify(wanted, sizeof(wanted))));
+    }
+    /* An odd byte on the end of a list is not half a UUID. */
+    const uint8_t odd[] = { 0x04, 0x03, 0x0F, 0x18, 0xED };
+    CHECK(pv_classify(odd, sizeof(odd)) == PV_KIND_UNKNOWN,
+          "half a UUID was read as %s", pv_kind_name(pv_classify(odd, sizeof(odd))));
+    const uint8_t odd2[] = { 0x04, 0x03, 0xED, 0xFE, 0x33 };
+    CHECK(pv_classify(odd2, sizeof(odd2)) == PV_KIND_TILE,
+          "a whole UUID before a stray byte reads %s",
+          pv_kind_name(pv_classify(odd2, sizeof(odd2))));
+
+    /* THE STATE STICKS AND SCORES, for every network's separated kind and
+     * for none of the others. */
+    for (int k = 0; k < PV_KIND_COUNT; k++) {
+        const bool sep = (k == PV_KIND_FINDMY_LOST || k == PV_KIND_FINDMY_GOOGLE_LOST ||
+                          k == PV_KIND_GENERIC_LOST);
+        CHECK(pv_kind_is_separated((pv_kind_t)k) == sep,
+              "%s separated=%d", pv_kind_name((pv_kind_t)k), (int)!sep);
+        CHECK(pv_kind_name((pv_kind_t)k)[0] != '\0', "kind %d has no name", k);
+    }
+    {
+        /* A Google tag seen once in unwanted-tracking mode and then in its
+         * ordinary frame is still remembered as separated. */
+        pv_state_t s;
+        pv_reset(&s);
+        const uint8_t addr[6] = { 0xC0, 0x11, 0x22, 0x33, 0x44, 0x55 };
+        pv_observe_adv(&s, addr, 1, -60, utp, sizeof(utp), 1000000);
+        pv_observe_adv(&s, addr, 1, -60, fmdn, sizeof(fmdn), 2000000);
+        pv_tag_t tv;
+        uint32_t mins = 0;
+        CHECK(pv_tag_at(&s, 0, 3000000, &tv, &mins), "the tag is in the table");
+        CHECK(tv.kind == PV_KIND_FINDMY_GOOGLE_LOST,
+              "a tag once separated is now %s", pv_kind_name(tv.kind));
+    }
 }
 
 /* A TAG THAT ARRIVES IN A CROWDED ROOM MUST STILL COUNT ITS PLACES.
@@ -863,6 +1090,7 @@ void test_vigil(void)
     test_vigil_tag_list();
     test_vigil_a_camped_receiver_has_not_moved();
     test_vigil_classify_extended();
+    test_vigil_other_networks_say_separated_too();
     banner("vigil: classification");
 
     CHECK_EQ(pv_classify(g_buf, mk_findmy(false)), PV_KIND_FINDMY);

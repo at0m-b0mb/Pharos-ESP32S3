@@ -112,9 +112,50 @@ typedef enum {
     PV_KIND_EDDYSTONE,
     PV_KIND_FLIPPER,      /* a Flipper Zero advertising its presence */
     PV_KIND_SERIAL,       /* a bare BLE serial bridge - see below    */
-    PV_KIND_GENERIC,      /* a persistent advertiser we cannot name  */
+    /* A TRACKER THAT SAYS IT IS ONE, ON A NETWORK THIS DEVICE DOES NOT KNOW.
+     *
+     * The cross-vendor unwanted-tracking standard (IETF DULT, begun by Apple
+     * and Google) has every compliant tag advertise service data under
+     * 0xFCB2: a network number, then one bit for "near its owner" or not.
+     * Network 1 is Apple and 2 is Google and those are named as such; any
+     * other number is a tag that has announced itself as a location tracker
+     * without this table knowing whose. This kind was declared for years and
+     * never assigned. */
+    PV_KIND_GENERIC,
+    /* Appended, so every number above keeps its meaning. The two below are
+     * the SEPARATED states of their networks; see pv_kind_is_separated(). */
+    PV_KIND_FINDMY_GOOGLE_LOST, /* Find My Device, unwanted-tracking mode  */
+    PV_KIND_GENERIC_LOST,       /* a DULT tag of another network, away from
+                                 * its owner                               */
     PV_KIND_COUNT,
 } pv_kind_t;
+
+/* WHAT "SEPARATED" IS READ FROM, PER NETWORK. Each is the network's own
+ * published statement, never an inference:
+ *
+ *   Apple Find My   the payload LENGTH after type 0x12. 0x19 (a 25-byte
+ *                   payload carrying the public key) is the separated
+ *                   advertisement; 0x02 is the short one sent while the owner
+ *                   is near. Not a status bit: bit 2 of the status byte means
+ *                   "the owner connected in the last fifteen minutes", which
+ *                   is the opposite, and this engine read it as "separated"
+ *                   until 2026-12-03 - calling tags beside their owners lost
+ *                   and a planted AirTag ordinary.
+ *   Google FMDN     frame type 0x41 under 0xFEAA (0x40 is the normal frame).
+ *   DULT (0xFCB2)   the low bit of the byte after the network number:
+ *                   1 near the owner, 0 separated.
+ *
+ * In every case the whole field must be inside the element. A length byte
+ * that promises 25 bytes the element does not hold is somebody typing, and
+ * reads as the network's ordinary kind. */
+#define PV_FINDMY_SEPARATED_LEN 0x19u
+#define PV_FINDMY_NEARBY_LEN    0x02u
+#define PV_FMDN_FRAME           0x40u
+#define PV_FMDN_FRAME_UTP       0x41u
+#define PV_DULT_UUID            0xFCB2u
+#define PV_DULT_NET_APPLE       0x01u
+#define PV_DULT_NET_GOOGLE      0x02u
+bool pv_kind_is_separated(pv_kind_t k);
 
 typedef enum {
     PV_BAND_CLEAR = 0,   /*  0-19  nothing has followed across a move   */
