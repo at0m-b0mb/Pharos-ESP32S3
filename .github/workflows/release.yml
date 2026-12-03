@@ -118,10 +118,42 @@ jobs:
             every lens.
           EOF
 
-          sha256sum dist/* > "dist/SHA256SUMS.txt"
-          ( cd dist && zip -q "pharos-${TAG}-esp32s3.zip" \
-              "pharos-${TAG}-esp32s3.bin" bootloader.bin partition-table.bin \
-              pharos-app.bin FLASH.md SHA256SUMS.txt )
+          # TWO CHECKSUM LISTS, EACH WITH BARE FILE NAMES.
+          #
+          # This was one line, `sha256sum dist/* > dist/SHA256SUMS.txt`, and
+          # the list it wrote could not be used by anyone who downloaded it:
+          # every name carried the `dist/` of this runner, so `sha256sum -c`
+          # answered "No such file or directory" six times, and four of the
+          # six files are not release assets at all - they exist only inside
+          # the zip. v4.4.0 and v4.5.0 shipped that way.
+          #
+          # A list has to sit beside the files it names. So the zip carries the
+          # list of what is in the zip, and the release carries the list of
+          # what is on the release. Both are checked below, from a directory
+          # that holds nothing else, before anything is uploaded.
+          (
+            cd dist
+            sha256sum "pharos-${TAG}-esp32s3.bin" bootloader.bin \
+                      partition-table.bin pharos-app.bin FLASH.md > SHA256SUMS.txt
+            zip -q "pharos-${TAG}-esp32s3.zip" \
+                "pharos-${TAG}-esp32s3.bin" bootloader.bin partition-table.bin \
+                pharos-app.bin FLASH.md SHA256SUMS.txt
+            sha256sum "pharos-${TAG}-esp32s3.bin" pharos-esp32s3.bin \
+                      "pharos-${TAG}-esp32s3.zip" > SHA256SUMS.txt
+          )
+
+          # As a person would: the three assets and the list in an empty
+          # directory, then the zip unpacked in another.
+          as_downloaded=$(mktemp -d)
+          cp "dist/pharos-${TAG}-esp32s3.bin" dist/pharos-esp32s3.bin \
+             "dist/pharos-${TAG}-esp32s3.zip" dist/SHA256SUMS.txt "$as_downloaded/"
+          ( cd "$as_downloaded" && sha256sum -c SHA256SUMS.txt )
+          as_unzipped=$(mktemp -d)
+          unzip -q "dist/pharos-${TAG}-esp32s3.zip" -d "$as_unzipped"
+          ( cd "$as_unzipped" && sha256sum -c SHA256SUMS.txt )
+          if grep -q '/' dist/SHA256SUMS.txt "$as_unzipped/SHA256SUMS.txt"; then
+            echo "::error::a checksum list names a path, not a file"; exit 1
+          fi
           ls -l dist
 
       # WHY THIS EXISTS: the step below waits for the maintainer to write the
@@ -180,7 +212,7 @@ jobs:
           | \`pharos-${TAG}-esp32s3.bin\` | the whole thing, flashes at 0x0 |
           | \`pharos-esp32s3.bin\` | same image at a version-less name, for scripts |
           | \`pharos-${TAG}-esp32s3.zip\` | the above plus component images and FLASH.md |
-          | \`SHA256SUMS.txt\` | checksums for all of it |
+          | \`SHA256SUMS.txt\` | checksums for the three files above: \`sha256sum -c SHA256SUMS.txt\` (add \`--ignore-missing\` if you took only one) |
 
           ## Audited in CI against this exact ELF
 
