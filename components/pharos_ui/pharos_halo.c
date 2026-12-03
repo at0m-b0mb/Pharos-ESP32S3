@@ -1132,11 +1132,36 @@ uint8_t ph_mood_level(ph_mood_t m)
     case PH_MOOD_RADAR_A:
     case PH_MOOD_RADAR_B:
     case PH_MOOD_CHEER_A:
-    case PH_MOOD_CHEER_B: return 0u;
+    case PH_MOOD_CHEER_B:
+    case PH_MOOD_HELLO_1:
+    case PH_MOOD_HELLO_2:
+    case PH_MOOD_WAVE_A:
+    case PH_MOOD_WAVE_C:
+    case PH_MOOD_SPARKLE_B:
+    case PH_MOOD_BLINK_HALF:
+    case PH_MOOD_TEA_LO:
+    case PH_MOOD_TEA_MID:
+    case PH_MOOD_TEA_AHH:
+    case PH_MOOD_BEAM_FL:
+    case PH_MOOD_BEAM_F:
+    case PH_MOOD_BEAM_FR:
+    case PH_MOOD_RADAR_0:
+    case PH_MOOD_RADAR_C:
+    case PH_MOOD_READ_L:
+    case PH_MOOD_READ_R:
+    case PH_MOOD_READ_TURN:
+    case PH_MOOD_LISTEN_L:
+    case PH_MOOD_LISTEN_R:
+    case PH_MOOD_CHEER_DN: return 0u;
     case PH_MOOD_CURIOUS_B: return 1u;
     case PH_MOOD_WARY_B:
+    case PH_MOOD_WARY_C:
     case PH_MOOD_SLEEPY_Z1:
-    case PH_MOOD_SLEEPY_Z2: return 2u;
+    case PH_MOOD_SLEEPY_Z2:
+    case PH_MOOD_SLEEPY_Z3:
+    case PH_MOOD_YAWN: return 2u;
+    case PH_MOOD_ALARM_IN:
+    case PH_MOOD_ALARM_MID: return 3u;
     default:              return 0u;
     }
 }
@@ -1165,26 +1190,116 @@ ph_mood_t ph_mood_of(bool watching, bool fence_ok, uint8_t verdict,
     return (up_ms < PH_MOOD_HELLO_MS) ? PH_MOOD_HAPPY : PH_MOOD_CALM;
 }
 
+/* A RUN OF FRAMES.
+ *
+ * Every piece of the keeper's motion is one of these: frames and how long
+ * each is held, played round and round. The screen is painted ten times a
+ * second, so nothing is held for less than about a paint and a half - a
+ * frame shorter than that is a frame that is sometimes never drawn. */
+typedef struct {
+    uint8_t frame;   /* ph_mood_t */
+    uint16_t ms;
+} ph_step_t;
+
+static ph_mood_t run_at(const ph_step_t *run, unsigned n, uint32_t t_ms)
+{
+    uint32_t total = 0;
+    for (unsigned i = 0; i < n; i++) {
+        total += run[i].ms;
+    }
+    uint32_t ph = total ? (t_ms % total) : 0u;
+    for (unsigned i = 0; i < n; i++) {
+        if (ph < run[i].ms) {
+            return (ph_mood_t)run[i].frame;
+        }
+        ph -= run[i].ms;
+    }
+    return (ph_mood_t)run[0].frame;
+}
+#define RUN_AT(r, t) run_at((r), (unsigned)(sizeof(r) / sizeof((r)[0])), (t))
+
+/* THE HELLO: waving, the hand going over the top and back, and the sparkles
+ * changing places so they twinkle. */
+static const ph_step_t k_run_hello[] = {
+    { PH_MOOD_WAVE_A, 150 },    { PH_MOOD_HAPPY, 150 },
+    { PH_MOOD_WAVE_C, 150 },    { PH_MOOD_HAPPY, 150 },
+    { PH_MOOD_SPARKLE_B, 150 }, { PH_MOOD_SPARKLE, 150 },
+    { PH_MOOD_WAVE_C, 150 },    { PH_MOOD_HAPPY, 150 },
+};
+/* THE ALARM: the lamp goes up to its flare and comes down again, twice a
+ * second. Flared for 150 ms of every 500: urgent, not strobing. */
+static const ph_step_t k_run_alarm[] = {
+    { PH_MOOD_ALARM_FLASH, 150 }, { PH_MOOD_ALARM_MID, 100 },
+    { PH_MOOD_ALARM, 150 },       { PH_MOOD_ALARM_MID, 100 },
+};
+/* RELIEF: a crouch, and the arms go up. */
+static const ph_step_t k_run_cheer[] = {
+    { PH_MOOD_CHEER_DN, 160 }, { PH_MOOD_CHEER_A, 340 }, { PH_MOOD_CHEER_B, 400 },
+};
+/* WARY: a look one way, back to you, a look the other. */
+static const ph_step_t k_run_wary[] = {
+    { PH_MOOD_WARY_B, 450 }, { PH_MOOD_WARY, 750 },
+    { PH_MOOD_WARY_C, 450 }, { PH_MOOD_WARY, 750 },
+};
+static const ph_step_t k_run_sleepy[] = {
+    { PH_MOOD_SLEEPY, 800 },    { PH_MOOD_SLEEPY_Z1, 800 },
+    { PH_MOOD_SLEEPY_Z2, 800 }, { PH_MOOD_SLEEPY_Z3, 800 },
+};
+/* THE IDLE SCENES. */
+static const ph_step_t k_run_listen[] = {
+    /* Nodding along, and now and then the eyes open to see who is there.
+     * 2.8 s, three to a scene: a run has to divide the 8.4 s a scene lasts,
+     * or the scene ends part of the way through a frame. */
+    { PH_MOOD_LISTEN_L, 300 }, { PH_MOOD_LISTEN_A, 100 },
+    { PH_MOOD_LISTEN_R, 300 }, { PH_MOOD_LISTEN_A, 100 },
+    { PH_MOOD_LISTEN_L, 300 }, { PH_MOOD_LISTEN_A, 100 },
+    { PH_MOOD_LISTEN_R, 300 }, { PH_MOOD_LISTEN_A, 100 },
+    { PH_MOOD_LISTEN_L, 300 }, { PH_MOOD_LISTEN_A, 100 },
+    { PH_MOOD_LISTEN_R, 300 }, { PH_MOOD_LISTEN_A, 100 },
+    { PH_MOOD_LISTEN_B, 400 },
+};
+static const ph_step_t k_run_tea[] = {
+    /* The cup comes up, a long sip, it goes down, and that was good. */
+    { PH_MOOD_TEA_LO, 800 },  { PH_MOOD_TEA_MID, 150 }, { PH_MOOD_TEA_B, 150 },
+    { PH_MOOD_TEA_A, 1100 },  { PH_MOOD_TEA_B, 150 },   { PH_MOOD_TEA_MID, 150 },
+    { PH_MOOD_TEA_AHH, 1000 }, { PH_MOOD_TEA_LO, 700 },
+};
+static const ph_step_t k_run_beam[] = {
+    /* Round the front and back: the lighthouse doing its job. 1.4 s, six
+     * to a scene. */
+    { PH_MOOD_BEAM_L, 220 },  { PH_MOOD_BEAM_FL, 160 }, { PH_MOOD_BEAM_F, 160 },
+    { PH_MOOD_BEAM_FR, 160 }, { PH_MOOD_BEAM_R, 220 },  { PH_MOOD_BEAM_FR, 160 },
+    { PH_MOOD_BEAM_F, 160 },  { PH_MOOD_BEAM_FL, 160 },
+};
+static const ph_step_t k_run_read[] = {
+    /* Along a line, along the next, a blink, a page. */
+    { PH_MOOD_READ_L, 500 }, { PH_MOOD_READ_A, 350 }, { PH_MOOD_READ_R, 500 },
+    { PH_MOOD_READ_L, 500 }, { PH_MOOD_READ_A, 350 }, { PH_MOOD_READ_R, 500 },
+    { PH_MOOD_READ_B, 160 }, { PH_MOOD_READ_TURN, 340 }, { PH_MOOD_READ_L, 500 },
+    { PH_MOOD_READ_A, 500 },
+};
+static const ph_step_t k_run_radar[] = {
+    /* A ring leaves the foot, widens, fades. Then a breath before the next. */
+    { PH_MOOD_RADAR_0, 150 }, { PH_MOOD_RADAR_A, 150 }, { PH_MOOD_RADAR_B, 150 },
+    { PH_MOOD_RADAR_C, 170 }, { PH_MOOD_CALM, 580 },
+};
+
 ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
 {
     switch (m) {
     case PH_MOOD_ALARM:
-        /* Flare for 180 ms of every 500: urgent, not strobing. */
-        return ((t_ms % 500u) < 180u) ? PH_MOOD_ALARM_FLASH : PH_MOOD_ALARM;
+        return RUN_AT(k_run_alarm, t_ms);
     case PH_MOOD_HAPPY:
-        return ((t_ms % 900u) < 450u) ? PH_MOOD_SPARKLE : PH_MOOD_HAPPY;
+        return RUN_AT(k_run_hello, t_ms);
     case PH_MOOD_CHEER_A:
-        return ((t_ms % 800u) < 400u) ? PH_MOOD_CHEER_A : PH_MOOD_CHEER_B;
+        return RUN_AT(k_run_cheer, t_ms);
     case PH_MOOD_CURIOUS:
         return ((t_ms % 2400u) < 1200u) ? PH_MOOD_CURIOUS_B : PH_MOOD_CURIOUS;
     case PH_MOOD_WARY:
         /* Eyes darting: a glance away, then back to you. */
-        return ((t_ms % 1800u) < 500u) ? PH_MOOD_WARY_B : PH_MOOD_WARY;
-    case PH_MOOD_SLEEPY: {
-        const uint32_t ph = t_ms % 2400u;
-        return (ph < 800u) ? PH_MOOD_SLEEPY
-             : (ph < 1600u) ? PH_MOOD_SLEEPY_Z1 : PH_MOOD_SLEEPY_Z2;
-    }
+        return RUN_AT(k_run_wary, t_ms);
+    case PH_MOOD_SLEEPY:
+        return RUN_AT(k_run_sleepy, t_ms);
     case PH_MOOD_CALM:
         break;
     default:
@@ -1195,34 +1310,48 @@ ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
      * on headphones, sips tea, sweeps its beam, reads, sends a radar pulse
      * - and otherwise sits with the ordinary calm face, blinking and
      * glancing round. Only ever while calm: a keeper reading a book while
-     * something is wrong would be the face disagreeing with the word. */
+     * something is wrong would be the face disagreeing with the word.
+     *
+     * A scene is two periods long and is played from its own beginning, so
+     * the cup starts low and the page turns near the end whichever scene
+     * the clock lands on. */
     {
         const uint32_t cyc = (t_ms / 4200u) % 30u;
+        const uint32_t odd = (cyc % 6u == 3u) ? 0u : 4200u;
+        const uint32_t in = (t_ms % 4200u) + odd;
         if (cyc == 3u || cyc == 4u) {
-            return ((t_ms % 1400u) < 900u) ? PH_MOOD_LISTEN_A : PH_MOOD_LISTEN_B;
+            return RUN_AT(k_run_listen, in);
         }
         if (cyc == 9u || cyc == 10u) {
-            return ((t_ms % 2400u) < 1000u) ? PH_MOOD_TEA_A : PH_MOOD_TEA_B;
+            return RUN_AT(k_run_tea, in);
         }
         if (cyc == 15u || cyc == 16u) {
-            return ((t_ms % 1800u) < 900u) ? PH_MOOD_BEAM_L : PH_MOOD_BEAM_R;
+            return RUN_AT(k_run_beam, in);
         }
         if (cyc == 21u || cyc == 22u) {
-            return ((t_ms % 2600u) < 2100u) ? PH_MOOD_READ_A : PH_MOOD_READ_B;
+            return RUN_AT(k_run_read, in);
         }
         if (cyc == 27u || cyc == 28u) {
-            return ((t_ms % 1200u) < 600u) ? PH_MOOD_RADAR_A : PH_MOOD_RADAR_B;
+            return RUN_AT(k_run_radar, in);
         }
     }
     /* 4.2 s apart, 140 ms shut - a human blink is 100 to 150 ms and anything
-     * longer reads as dozing. Every third blink is a double. */
-    const uint32_t period = 4200u, shut = 140u;
+     * longer reads as dozing. Every third blink is a double. The lids are
+     * seen half way on the way back up, which is the slower half of a real
+     * blink; the way down is too quick to see and is not drawn. */
+    const uint32_t period = 4200u, shut = 140u, half = 90u;
     const uint32_t k = t_ms / period, ph = t_ms % period;
     if (ph < shut) {
         return PH_MOOD_BLINK;
     }
     if ((k % 3u) == 2u && ph >= 300u && ph < 300u + shut) {
         return PH_MOOD_BLINK;
+    }
+    if (ph < shut + half && (k % 3u) != 2u) {
+        return PH_MOOD_BLINK_HALF;
+    }
+    if ((k % 3u) == 2u && ph >= 300u + shut && ph < 300u + shut + half) {
+        return PH_MOOD_BLINK_HALF;
     }
     /* Every fourth period, look round the room: left, back, right, back.
      * Kept clear of the blinks so the eyes never close mid-glance. */
@@ -1231,6 +1360,49 @@ ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
         if (ph >= 2300u && ph < 3000u) return PH_MOOD_LOOK_R;
     }
     return PH_MOOD_CALM;
+}
+
+ph_mood_t ph_mood_play(ph_mood_t m, uint32_t t_ms, uint32_t since_ms)
+{
+    switch (m) {
+    case PH_MOOD_HAPPY:
+        /* The arm comes up before it waves. */
+        if (since_ms < 150u) return PH_MOOD_HELLO_1;
+        if (since_ms < 300u) return PH_MOOD_HELLO_2;
+        break;
+    case PH_MOOD_ALARM:
+        /* A flinch, then the lamp. */
+        if (since_ms < 200u) return PH_MOOD_ALARM_IN;
+        break;
+    case PH_MOOD_SLEEPY:
+        if (since_ms < PH_MOOD_ENTRY_MS) return PH_MOOD_YAWN;
+        break;
+    default:
+        break;
+    }
+    return ph_mood_frame(m, t_ms);
+}
+
+ph_splash_t ph_splash_frame(uint32_t t_ms)
+{
+    /* The way in: one pass, never repeated. */
+    static const struct { uint16_t until; uint8_t frame; } k_in[] = {
+        { 300, PH_SPLASH_WAKE },    { PH_SPLASH_AWAKE_MS, PH_SPLASH_WAKE_1 },
+        { 600, PH_SPLASH_WAKE_2 },  { 750, PH_SPLASH_HELLO_1 },
+        { PH_SPLASH_WAVE_MS, PH_SPLASH_HELLO_2 },
+    };
+    for (unsigned i = 0; i < sizeof k_in / sizeof k_in[0]; i++) {
+        if (t_ms < k_in[i].until) {
+            return (ph_splash_t)k_in[i].frame;
+        }
+    }
+    /* Then it waves for as long as it is held. */
+    static const uint8_t k_wave[] = {
+        PH_SPLASH_WAVE_A, PH_SPLASH_HAPPY, PH_SPLASH_WAVE_C, PH_SPLASH_HAPPY,
+        PH_SPLASH_SPARKLE_B, PH_SPLASH_SPARKLE, PH_SPLASH_WAVE_C, PH_SPLASH_HAPPY,
+    };
+    return (ph_splash_t)k_wave[((t_ms - PH_SPLASH_WAVE_MS) / 150u) %
+                               (sizeof k_wave / sizeof k_wave[0])];
 }
 
 const char *ph_todo_for(int cat)
@@ -1469,6 +1641,36 @@ const char *ph_mood_name(ph_mood_t m)
         [PH_MOOD_SLEEPY_Z1] = "sleepy_z1", [PH_MOOD_SLEEPY_Z2] = "sleepy_z2",
         [PH_MOOD_WARY_B] = "wary_b",   [PH_MOOD_CURIOUS_B] = "curious_b",
         [PH_MOOD_LOOK_UP] = "look_up",
+        [PH_MOOD_HELLO_1] = "hello_1", [PH_MOOD_HELLO_2] = "hello_2",
+        [PH_MOOD_WAVE_A] = "wave_a",   [PH_MOOD_WAVE_C] = "wave_c",
+        [PH_MOOD_SPARKLE_B] = "sparkle_b",
+        [PH_MOOD_BLINK_HALF] = "blink_half",
+        [PH_MOOD_TEA_LO] = "tea_lo",   [PH_MOOD_TEA_MID] = "tea_mid",
+        [PH_MOOD_TEA_AHH] = "tea_ahh",
+        [PH_MOOD_BEAM_FL] = "beam_fl", [PH_MOOD_BEAM_F] = "beam_f",
+        [PH_MOOD_BEAM_FR] = "beam_fr",
+        [PH_MOOD_RADAR_0] = "radar_0", [PH_MOOD_RADAR_C] = "radar_c",
+        [PH_MOOD_READ_L] = "read_l",   [PH_MOOD_READ_R] = "read_r",
+        [PH_MOOD_READ_TURN] = "read_turn",
+        [PH_MOOD_LISTEN_L] = "listen_l", [PH_MOOD_LISTEN_R] = "listen_r",
+        [PH_MOOD_CHEER_DN] = "cheer_dn",
+        [PH_MOOD_ALARM_IN] = "alarm_in", [PH_MOOD_ALARM_MID] = "alarm_mid",
+        [PH_MOOD_WARY_C] = "wary_c",   [PH_MOOD_SLEEPY_Z3] = "sleepy_z3",
+        [PH_MOOD_YAWN] = "yawn",
     };
     return ((unsigned)m < PH_MOOD_N) ? k_name[m] : "?";
+}
+
+int ph_mood_hop(ph_mood_t prev, ph_mood_t now)
+{
+    if (prev == now) {
+        return 0;
+    }
+    if (now == PH_MOOD_CHEER_A && prev == PH_MOOD_CHEER_DN) {
+        return 8;
+    }
+    if (now == PH_MOOD_HELLO_2 && prev == PH_MOOD_HELLO_1) {
+        return 5;
+    }
+    return 0;
 }

@@ -4,16 +4,23 @@
     python3 tools/avatar/to_lvgl.py
 
 reads   assets/avatar/render/<mood>.png      (RGBA, from build_avatar.py)
-writes  components/pharos_ui/img/pharos_keeper_img_<style>.c  (RGB565A8, const, in flash):
+writes  components/pharos_ui/img/pharos_keeper_img_<style>.c  (deflated RGB565A8, const, in flash):
         every mood at PH_KEEPER_W x _H, the hello again at PH_KEEPER_BIG_*
         assets/avatar/keeper_sheet.png       (every mood at device size, on black)
 
-WHY RGB565A8 AND WHY IN FLASH. The panel is 16-bit, so RGB565 is what the
-pixels become anyway, and the separate A8 plane keeps the soft edge against
-true black that makes the keeper look like an object rather than a sticker.
-The arrays are `const`, so they stay in flash and are read through the cache:
-not one byte of internal RAM, which on this board belongs to the radio (the
-HALO rewrite starved Wi-Fi of DMA RAM once already - see pharos_bsp.c).
+WHY RGB565A8. The panel is 16-bit, so RGB565 is what the pixels become
+anyway, and the separate A8 plane keeps the soft edge against true black
+that makes the keeper look like an object rather than a sticker.
+
+WHY DEFLATED. A frame is 53 KB and there were 38 of them for each of two
+keepers: 4.4 MB of a 7 MB app partition, which left room for about ten more
+pictures in the whole product. A render like this is mostly flat colour and
+empty corners, and raw deflate takes it to a quarter (measured: 2,184,000
+bytes to 493,026 for the lighthouse). The ESP32-S3 has an inflater in its
+mask ROM, so unpacking costs no flash at all, and since v4.5.0 there are
+5.7 MB of PSRAM doing nothing. pharos_keeper.c inflates the frame an image
+object is about to show into that object's own buffer; nothing here is ever
+drawn straight from flash any more.
 
 ONE CROP FOR EVERY MOOD. The box is the union of every render's bounding box,
 so switching mood never moves the keeper. Cropping each mood to its own box
@@ -25,6 +32,7 @@ PH_KEEPER_H in pharos_halo.h, which this script reads so the two cannot drift.
 import os
 import re
 import sys
+import zlib
 
 from PIL import Image
 
@@ -49,14 +57,23 @@ MOODS = ["calm", "blink", "happy", "curious", "wary", "alarm", "sleepy",
          "listen_a", "listen_b", "beam_l", "beam_r", "sparkle",
          "tea_a", "tea_b", "read_a", "read_b", "radar_a", "radar_b",
          "cheer_a", "cheer_b", "sleepy_z1", "sleepy_z2", "wary_b", "curious_b",
-         "look_up"]
+         "look_up",
+         # The in-betweens (build_avatar.py, "in-betweens"): what lies
+         # between two poses, so a run of frames is motion.
+         "hello_1", "hello_2", "wave_a", "wave_c", "sparkle_b", "blink_half",
+         "tea_lo", "tea_mid", "tea_ahh", "beam_fl", "beam_f", "beam_fr",
+         "radar_0", "radar_c", "read_l", "read_r", "read_turn",
+         "listen_l", "listen_r", "cheer_dn", "alarm_in", "alarm_mid",
+         "wary_c", "sleepy_z3", "yawn"]
 # The drawer's card pictures, one per detector family, in ph_domain_t order.
 # Bluetooth is the headphones the keeper already listens on.
 FAMILY = [("WIFI", "dom_wifi"), ("BLE", "listen_b"), ("RF", "dom_rf"),
           ("AUDIO", "dom_audio"), ("NET", "dom_net"), ("AIR", "dom_air"),
           ("TRAIN", "dom_train"), ("SYSTEM", "dom_system")]
-# The boot splash, big: waking, lit, sparkling.
-SPLASH = ["wake", "happy", "sparkle"]
+# The boot splash, big, in ph_splash_t order (pharos_halo.h): asleep, the
+# lamp catching, awake, the arm coming up, and the wave with its sparkles.
+SPLASH = ["wake", "wake_1", "wake_2", "hello_1", "hello_2", "wave_a",
+          "happy", "wave_c", "sparkle_b", "sparkle"]
 # The crop comes from these alone: a scene's props have to fit inside the
 # keeper's own box, not widen it and shrink the keeper on every other frame.
 CORE = ["calm", "blink", "happy", "curious", "wary", "alarm", "sleepy"]
@@ -137,23 +154,27 @@ def c_array(name, data):
             % (name, len(data), "\n".join(lines)))
 
 
+def deflate(data):
+    """Raw deflate (no zlib header, no checksum): what the ROM's
+    tinfl_decompress() reads when it is not asked to parse a header."""
+    co = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return co.compress(data) + co.flush()
+
+
 def emit(out, name, im, w, h):
     data = to_rgb565a8(im)
+    z = deflate(data)
+    assert zlib.decompress(z, -15) == data
     name = STYLE + "_" + name
-    out.append(c_array("k_%s_px" % name, data))
+    out.append(c_array("k_%s_z" % name, z))
     out.append(
-        "static const lv_image_dsc_t k_%s = {\n"
-        "    .header = {\n"
-        "        .magic = LV_IMAGE_HEADER_MAGIC,\n"
-        "        .cf = LV_COLOR_FORMAT_RGB565A8,\n"
-        "        .w = %d,\n"
-        "        .h = %d,\n"
-        "        .stride = %d,\n"
-        "    },\n"
-        "    .data_size = sizeof(k_%s_px),\n"
-        "    .data = k_%s_px,\n"
-        "};\n\n" % (name, w, h, w * 2, name, name))
-    return len(data)
+        "static const ph_keeper_pack_t k_%s = {\n"
+        "    .z = k_%s_z,\n"
+        "    .zlen = sizeof(k_%s_z),\n"
+        "    .w = %d,\n"
+        "    .h = %d,\n"
+        "};\n\n" % (name, name, name, w, h))
+    return len(z)
 
 
 def main():
@@ -178,8 +199,8 @@ def main():
         " * Do not edit: change tools/avatar/build_avatar.py and regenerate.\n"
         " *\n"
         " * The keeper: every mood at %dx%d for THE ROOM, and the hello at\n"
-        " * %dx%d for the boot splash. RGB565A8 and const, so it lives in flash\n"
-        " * and costs no internal RAM. */\n" % (w, h, bw, bh),
+        " * %dx%d for the boot splash. Each is RGB565A8, raw-deflated; see\n"
+        " * pharos_keeper.c for how one gets to the glass. */\n" % (w, h, bw, bh),
         "#include \"lvgl.h\"\n#include \"pharos_halo.h\"\n#include \"pharos_keeper.h\"\n\n",
     ]
     sheet = Image.new("RGB", (len(MOODS) * (w * 2 + 16) + bw + 32, max(h * 2, bh) + 24),
@@ -208,26 +229,26 @@ def main():
             bg.alpha_composite(big)
             sheet.paste(bg.convert("RGB"), (x, 12))
 
-    out.append("const lv_image_dsc_t *pharos_keeper_image_%s(ph_mood_t m)\n{\n"
-               "    static const lv_image_dsc_t *const k_table[PH_MOOD_N] = {\n" % STYLE)
+    out.append("const ph_keeper_pack_t *pharos_keeper_image_%s(ph_mood_t m)\n{\n"
+               "    static const ph_keeper_pack_t *const k_table[PH_MOOD_N] = {\n" % STYLE)
     for m in MOODS:
         out.append("        [PH_MOOD_%s] = &k_%s_%s,\n" % (m.upper(), STYLE, m))
     out.append("    };\n    return ((unsigned)m < PH_MOOD_N && k_table[m]) ? k_table[m]"
                " : k_table[PH_MOOD_CALM];\n}\n\n")
-    out.append("const lv_image_dsc_t *pharos_keeper_family_%s(ph_domain_t d)\n{\n"
-               "    static const lv_image_dsc_t *const k_table[PH_DOM_N] = {\n" % STYLE)
+    out.append("const ph_keeper_pack_t *pharos_keeper_family_%s(ph_domain_t d)\n{\n"
+               "    static const ph_keeper_pack_t *const k_table[PH_DOM_N] = {\n" % STYLE)
     for dom, f in FAMILY:
         out.append("        [PH_DOM_%s] = &k_%s_%s,\n" % (dom, STYLE, f))
     out.append("    };\n    return ((unsigned)d < PH_DOM_N) ? k_table[d] : k_table[PH_DOM_SYSTEM];\n}\n\n")
-    out.append("const lv_image_dsc_t *pharos_keeper_splash_%s(unsigned step)\n{\n"
-               "    static const lv_image_dsc_t *const k_table[%d] = {\n" % (STYLE, len(SPLASH)))
+    out.append("const ph_keeper_pack_t *pharos_keeper_splash_%s(ph_splash_t f)\n{\n"
+               "    static const ph_keeper_pack_t *const k_table[PH_SPLASH_N] = {\n" % STYLE)
     for f in SPLASH:
-        out.append("        &k_%s_big_%s,\n" % (STYLE, f))
-    out.append("    };\n    return k_table[(step < %du) ? step : %du];\n}\n" %
-               (len(SPLASH), len(SPLASH) - 1))
+        out.append("        [PH_SPLASH_%s] = &k_%s_big_%s,\n" % (f.upper(), STYLE, f))
+    out.append("    };\n    return ((unsigned)f < PH_SPLASH_N && k_table[f]) ? k_table[f]"
+               " : k_table[PH_SPLASH_HAPPY];\n}\n")
     open(OUT_C, "w").write("".join(out))
     sheet.save(SHEET)
-    print("to_lvgl: %d moods at %dx%d + splash %dx%d, %d bytes of flash -> %s" %
+    print("to_lvgl: %d moods at %dx%d + splash %dx%d, %d bytes of flash (deflated) -> %s" %
           (len(MOODS), w, h, bw, bh, total, os.path.relpath(OUT_C, ROOT)))
 
 if __name__ == "__main__":

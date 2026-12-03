@@ -1005,6 +1005,14 @@ static void test_the_keeper_blinks_only_when_calm(void)
     for (int b = 0; b < 360; b++) {
         seen[ph_mood_glance(PH_MOOD_CALM, b, 0)] = true;
     }
+    /* ...and the ways in are shown once, when a mood begins: the arm coming
+     * up, the flinch, the yawn. Asked of ph_mood_play(), which is the only
+     * thing that shows them. */
+    for (unsigned b = 0; b < sizeof base / sizeof base[0]; b++) {
+        for (uint32_t since = 0; since <= PH_MOOD_ENTRY_MS; since += 10u) {
+            seen[ph_mood_play(base[b], 70000u + since, since)] = true;
+        }
+    }
     /* EVERY FRAME THE FIRMWARE CARRIES IS REACHABLE. A frame that nothing
      * ever shows is flash paid for nothing - or a scene somebody forgot to
      * wire. */
@@ -1020,6 +1028,191 @@ static void test_the_keeper_blinks_only_when_calm(void)
     CHECK(flared * 100u >= 6000u * 25u && flared * 100u <= 6000u * 45u,
           "flared %u of 6000", flared);
     CHECK(strcmp(ph_mood_name((ph_mood_t)99), "?") == 0, "bad name");
+}
+
+static void test_a_way_in_is_played_once_and_says_the_same_thing(void)
+{
+    const ph_mood_t base[] = { PH_MOOD_CALM, PH_MOOD_HAPPY, PH_MOOD_CURIOUS,
+                               PH_MOOD_WARY, PH_MOOD_ALARM, PH_MOOD_SLEEPY,
+                               PH_MOOD_CHEER_A };
+    for (unsigned b = 0; b < sizeof base / sizeof base[0]; b++) {
+        const unsigned lv = ph_mood_level(base[b]);
+        for (uint32_t t = 0; t < 9000u; t += 7u) {
+            for (uint32_t since = 0; since < 1000u; since += 10u) {
+                const ph_mood_t f = ph_mood_play(base[b], t, since);
+                CHECK(f < PH_MOOD_N, "frame out of range");
+                /* THE RULE HOLDS ON THE WAY IN TOO. */
+                CHECK(ph_mood_level(f) == lv, "%s became %s on the way in",
+                      ph_mood_name(base[b]), ph_mood_name(f));
+                /* Once the way in is over it is the ordinary cycle, exactly. */
+                if (since >= PH_MOOD_ENTRY_MS) {
+                    CHECK(f == ph_mood_frame(base[b], t),
+                          "%s: %u ms in, still not the cycle",
+                          ph_mood_name(base[b]), (unsigned)since);
+                }
+            }
+            /* A caller that does not know when the mood began gets the cycle. */
+            CHECK(ph_mood_play(base[b], t, UINT32_MAX) == ph_mood_frame(base[b], t),
+                  "%s: not knowing the start changed the frame",
+                  ph_mood_name(base[b]));
+        }
+    }
+    /* What the ways in are. */
+    CHECK(ph_mood_play(PH_MOOD_HAPPY, 5000u, 0u) == PH_MOOD_HELLO_1, "arm not leaving");
+    CHECK(ph_mood_play(PH_MOOD_HAPPY, 5000u, 200u) == PH_MOOD_HELLO_2, "arm not rising");
+    CHECK(ph_mood_play(PH_MOOD_ALARM, 5000u, 0u) == PH_MOOD_ALARM_IN, "no flinch");
+    CHECK(ph_mood_play(PH_MOOD_SLEEPY, 5000u, 0u) == PH_MOOD_YAWN, "no yawn");
+    /* A calm keeper has no way in: nothing happened. */
+    CHECK(ph_mood_play(PH_MOOD_CALM, 1000u, 0u) == ph_mood_frame(PH_MOOD_CALM, 1000u),
+          "calm had a way in");
+}
+
+static void test_motion_is_held_long_enough_to_be_drawn(void)
+{
+    /* The screen is painted every 100 ms. A frame held for less than that is
+     * sometimes never drawn, and a run with such a frame in it stutters: the
+     * arm is seen at the bottom and the top and not between. Every frame of
+     * every cycle is held for at least a paint, except the two the eye
+     * expects to be quick (a blink, and its half-open way back). */
+    const ph_mood_t base[] = { PH_MOOD_CALM, PH_MOOD_HAPPY, PH_MOOD_CURIOUS,
+                               PH_MOOD_WARY, PH_MOOD_ALARM, PH_MOOD_SLEEPY,
+                               PH_MOOD_CHEER_A };
+    for (unsigned b = 0; b < sizeof base / sizeof base[0]; b++) {
+        ph_mood_t prev = ph_mood_frame(base[b], 0u);
+        uint32_t held = 0;
+        bool first = true;   /* the run in progress at t=0 is not whole */
+        for (uint32_t t = 5u; t < 130000u; t += 5u) {
+            const ph_mood_t f = ph_mood_frame(base[b], t);
+            held += 5u;
+            if (f != prev) {
+                if (!first && prev != PH_MOOD_BLINK && prev != PH_MOOD_BLINK_HALF) {
+                    CHECK(held >= 100u, "%s: %s held %u ms at t=%u",
+                          ph_mood_name(base[b]), ph_mood_name(prev),
+                          (unsigned)held, (unsigned)t);
+                }
+                first = false;
+                prev = f;
+                held = 0;
+            }
+        }
+    }
+    /* THE SCENES ARE PLAYED FROM THEIR BEGINNING. The cup starts low. A scene
+     * that began wherever the clock happened to be would open on the sip. */
+    CHECK(ph_mood_frame(PH_MOOD_CALM, 9u * 4200u) == PH_MOOD_TEA_LO,
+          "tea opens on %s", ph_mood_name(ph_mood_frame(PH_MOOD_CALM, 9u * 4200u)));
+    CHECK(ph_mood_frame(PH_MOOD_CALM, 21u * 4200u) == PH_MOOD_READ_L,
+          "reading opens on %s", ph_mood_name(ph_mood_frame(PH_MOOD_CALM, 21u * 4200u)));
+    CHECK(ph_mood_frame(PH_MOOD_CALM, 15u * 4200u) == PH_MOOD_BEAM_L,
+          "the beam opens on %s", ph_mood_name(ph_mood_frame(PH_MOOD_CALM, 15u * 4200u)));
+    /* The beam comes round in order, both ways: never from the left straight
+     * to the right. */
+    {
+        static const ph_mood_t order[] = { PH_MOOD_BEAM_L, PH_MOOD_BEAM_FL,
+                                           PH_MOOD_BEAM_F, PH_MOOD_BEAM_FR,
+                                           PH_MOOD_BEAM_R };
+        int at = 0;
+        for (uint32_t t = 15u * 4200u; t < 17u * 4200u; t += 5u) {
+            const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
+            int now = -1;
+            for (int i = 0; i < 5; i++) {
+                if (order[i] == f) now = i;
+            }
+            CHECK(now >= 0, "%s in the beam scene", ph_mood_name(f));
+            if (now < 0) break;
+            CHECK(abs(now - at) <= 1, "the beam jumped from %s to %s",
+                  ph_mood_name(order[at]), ph_mood_name(f));
+            at = now;
+        }
+    }
+}
+
+static void test_a_scene_ends_on_a_whole_frame(void)
+{
+    /* Every scene is 8.4 s. A run that does not divide it is cut off part of
+     * the way through its last frame, which is a flicker at the moment the
+     * keeper goes back to simply sitting. Found by the test above, with the
+     * headphones scene, before it was ever on the glass. */
+    static const unsigned first[] = { 3u, 9u, 15u, 21u, 27u };
+    for (unsigned i = 0; i < 5; i++) {
+        const uint32_t t0 = first[i] * 4200u, t1 = t0 + 8400u;
+        /* The frame showing at the end has been showing for a whole step. */
+        const ph_mood_t last = ph_mood_frame(PH_MOOD_CALM, t1 - 1u);
+        uint32_t held = 0;
+        while (held < 2000u && ph_mood_frame(PH_MOOD_CALM, t1 - 1u - held) == last) {
+            held += 1u;
+        }
+        CHECK(held >= 100u, "scene %u ends %u ms into %s", first[i], (unsigned)held,
+              ph_mood_name(last));
+        /* ...and the scene is over when it should be. (A second later: the
+         * period after a scene opens with a double blink, which is not the
+         * scene.) */
+        const ph_mood_t after = ph_mood_frame(PH_MOOD_CALM, t1 + 1000u);
+        CHECK(after == PH_MOOD_CALM, "scene %u still showing %s afterwards",
+              first[i], ph_mood_name(after));
+    }
+}
+
+static void test_a_hop_is_for_a_leap_and_nothing_else(void)
+{
+    banner("halo: the keeper leaves the ground for a leap, and only then");
+    unsigned hops = 0;
+    for (unsigned a = 0; a < PH_MOOD_N; a++) {
+        for (unsigned b = 0; b < PH_MOOD_N; b++) {
+            const int h = ph_mood_hop((ph_mood_t)a, (ph_mood_t)b);
+            CHECK(h >= 0 && h <= 10, "hop of %d from %u to %u", h, a, b);
+            if (a == b) CHECK(h == 0, "a frame shown again hopped (%u)", a);
+            /* A hop never arrives at, or leaves from, anything that says
+             * "be worried": the level of both ends is the calm one. */
+            if (h) {
+                hops++;
+                CHECK(ph_mood_level((ph_mood_t)b) == ph_mood_level(PH_MOOD_HAPPY) ||
+                      ph_mood_level((ph_mood_t)b) == ph_mood_level(PH_MOOD_CHEER_A),
+                      "hop into %s", ph_mood_name((ph_mood_t)b));
+                CHECK(ph_mood_level((ph_mood_t)b) < ph_mood_level(PH_MOOD_WARY),
+                      "hop into a worried frame %s", ph_mood_name((ph_mood_t)b));
+            }
+        }
+    }
+    CHECK(hops == 2, "%u hops, expected the cheer and the hello", hops);
+    CHECK(ph_mood_hop(PH_MOOD_CHEER_DN, PH_MOOD_CHEER_A) > 0, "the cheer does not leap");
+    CHECK(ph_mood_hop(PH_MOOD_HELLO_1, PH_MOOD_HELLO_2) > 0, "the hello does not leap");
+    CHECK(ph_mood_hop(PH_MOOD_ALARM_IN, PH_MOOD_ALARM) == 0, "an alarm hopped");
+    CHECK(ph_mood_hop(PH_MOOD_CHEER_B, PH_MOOD_CHEER_A) == 0, "the cheer hopped twice");
+}
+
+static void test_the_splash_wakes_once_and_then_waves(void)
+{
+    bool seen[PH_SPLASH_N];
+    memset(seen, 0, sizeof seen);
+    CHECK(ph_splash_frame(0) == PH_SPLASH_WAKE, "the splash does not open asleep");
+    unsigned last_in = 0;
+    bool awake = false;
+    for (uint32_t t = 0; t < 30000u; t += 5u) {
+        const ph_splash_t f = ph_splash_frame(t);
+        CHECK((unsigned)f < PH_SPLASH_N, "splash frame out of range");
+        seen[f] = true;
+        if (t < PH_SPLASH_WAVE_MS) {
+            /* The way in only ever goes forward. */
+            CHECK((unsigned)f >= last_in, "the splash went back at %u ms", (unsigned)t);
+            last_in = (unsigned)f;
+            CHECK(f <= PH_SPLASH_HELLO_2, "waving before the arm is up");
+        } else {
+            /* IT NEVER GOES BACK TO SLEEP, however long it is held. */
+            CHECK(f >= PH_SPLASH_WAVE_A, "asleep again at %u ms", (unsigned)t);
+        }
+        if (f >= PH_SPLASH_WAKE_2) awake = true;
+        if (t >= PH_SPLASH_AWAKE_MS) {
+            CHECK(f != PH_SPLASH_WAKE, "still asleep at %u ms", (unsigned)t);
+        }
+    }
+    CHECK(awake, "never woke");
+    for (unsigned i = 0; i < PH_SPLASH_N; i++) {
+        CHECK(seen[i], "splash frame %u is never shown", i);
+    }
+    /* All of the way in fits inside the time the splash is held at boot,
+     * with at least one whole wave after it. */
+    CHECK(PH_SPLASH_WAVE_MS + 600u <= PH_SPLASH_HOLD_MS,
+          "the splash is over before it has waved");
 }
 
 static float box_corner(int dx, int dy, int w, int h)
@@ -1576,6 +1769,11 @@ void test_halo(void)
     test_no_two_bands_are_the_same_row();
     test_the_keeper_never_contradicts_the_verdict();
     test_the_keeper_blinks_only_when_calm();
+    test_a_way_in_is_played_once_and_says_the_same_thing();
+    test_motion_is_held_long_enough_to_be_drawn();
+    test_a_scene_ends_on_a_whole_frame();
+    test_the_splash_wakes_once_and_then_waves();
+    test_a_hop_is_for_a_leap_and_nothing_else();
     test_the_keeper_fits_the_room();
     test_the_keeper_says_something_useful();
     test_every_check_has_plain_words_that_fit();

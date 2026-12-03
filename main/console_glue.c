@@ -29,6 +29,7 @@
 #include "pharos_sense.h"
 #include "pharos_audio.h"
 #include "pharos_hud.h"
+#include "pharos_keeper.h"
 #include "pharos_survey.h"
 #include "pharos_tower.h"
 
@@ -465,7 +466,24 @@ static int cli_diag(int argc, char **argv)
                                                       MALLOC_CAP_DMA),
            (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL |
                                                       MALLOC_CAP_DMA) / 1024));
-    printf("psram free: %u KB\n", (unsigned)(st.psram_free / 1024));
+    /* Read now. This used to print the figure the board support code took
+     * when the panel came up, which never moves: it said 5712 KB before and
+     * after the keeper's buffers took 366 KB of it. */
+    printf("psram free: %u KB now (%u KB when the panel came up)\n",
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+           (unsigned)(st.psram_free / 1024));
+    {
+        /* The keeper's frames are stored deflated and unpacked as they are
+         * shown. What that has cost, so it can be watched and not assumed. */
+        pharos_keeper_stats_t ks;
+        pharos_keeper_stats(&ks);
+        printf("keeper    : %u frames unpacked, mean %u us, worst %u us, "
+               "%u failed, %u KB held\n",
+               (unsigned)ks.frames,
+               (unsigned)(ks.frames ? ks.total_us / ks.frames : 0u),
+               (unsigned)ks.worst_us, (unsigned)ks.failed,
+               (unsigned)(ks.ram_bytes / 1024));
+    }
     printf("heap free : %u B (min %u)\n",
            (unsigned)esp_get_free_heap_size(),
            (unsigned)esp_get_minimum_free_heap_size());

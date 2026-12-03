@@ -853,6 +853,15 @@ static void aura_build(lv_obj_t *parent)
 static void aura_set(uint32_t rgb)
 {
     if (rgb == s_aura_rgb) return; /* the whole point: verdicts change rarely */
+    /* A verdict that changes while it is being looked at is marked by a
+     * breath of the panel, not by fading the colour: see
+     * pharos_bsp_breath(). Not the first colour a page is given, and not
+     * while the aura is hidden. */
+    if (s_aura_rgb != 0xFFFFFFFFu && s_aura &&
+        !lv_obj_has_flag(s_aura, LV_OBJ_FLAG_HIDDEN) &&
+        !(s_fx_off & PHAROS_HUD_FX_DIP)) {
+        pharos_bsp_breath();
+    }
     s_aura_rgb = rgb;
     /* The picture holds how strong; this is only which colour. It never
      * comes near full strength, so the hero text stays the brightest thing
@@ -901,22 +910,118 @@ static void batt_place(hud_page_t page)
 
 /* ---- the keeper's float ------------------------------------------------ */
 
-/* The splash intro: 0 asleep, 1 lit and smiling, 2 sparkling, 3 smiling.
- * Dirty-checked - the anim calls this every frame and a set_src invalidates
- * a 168x220 image each time. */
+/* The splash intro. The animation's value is milliseconds since it began;
+ * which frame that is, is ph_splash_frame(). Asking for the frame already
+ * showing costs nothing (the view knows what it holds). */
 static void splash_step_cb(void *obj, int32_t v)
 {
-    const unsigned step = (v <= 0) ? 0u : (v == 1) ? 1u : (v == 2) ? 2u : 1u;
+    const unsigned step = (unsigned)ph_splash_frame(v > 0 ? (uint32_t)v : 0u);
     if (step == s_s_step) return;
     s_s_step = step;
-    lv_image_set_src((lv_obj_t *)obj, pharos_keeper_splash(step));
+    pharos_keeper_show_splash((lv_obj_t *)obj, (ph_splash_t)step);
+}
+
+/* WHERE A KEEPER STANDS, UP AND DOWN. Two things move it and neither may
+ * undo the other: the slow float, and a hop (a leap in the drawing, or the
+ * step it takes to settle onto a page that has just arrived). Each keeps
+ * its own offset here and the sum is what is set, only when it changes. */
+typedef struct {
+    lv_obj_t *o;
+    int16_t   floating, hop;
+    uint8_t   frame;       /* the last frame shown, for ph_mood_hop() */
+} keeper_stand_t;
+static keeper_stand_t s_stand[6];
+
+static keeper_stand_t *stand_of(lv_obj_t *o)
+{
+    keeper_stand_t *spare = NULL;
+    for (unsigned i = 0; i < sizeof(s_stand) / sizeof(s_stand[0]); i++) {
+        if (s_stand[i].o == o) return &s_stand[i];
+        if (!s_stand[i].o && !spare) spare = &s_stand[i];
+    }
+    if (spare) {
+        spare->o = o;
+        spare->floating = spare->hop = 0;
+        spare->frame = (uint8_t)PH_MOOD_N;
+    }
+    return spare;
+}
+
+static void stand_apply(lv_obj_t *o, const keeper_stand_t *st)
+{
+    const int32_t y = (int32_t)st->floating + (int32_t)st->hop;
+    if (lv_obj_get_style_translate_y(o, LV_PART_MAIN) == y) return;
+    lv_obj_set_style_translate_y(o, y, 0);
 }
 
 static void float_cb(void *obj, int32_t v)
 {
     if (s_fx_off & PHAROS_HUD_FX_FLOAT) v = 0;
-    if (lv_obj_get_style_translate_y((lv_obj_t *)obj, LV_PART_MAIN) == v) return;
-    lv_obj_set_style_translate_y((lv_obj_t *)obj, v, 0);
+    keeper_stand_t *st = stand_of((lv_obj_t *)obj);
+    if (!st) {
+        if (lv_obj_get_style_translate_y((lv_obj_t *)obj, LV_PART_MAIN) == v) return;
+        lv_obj_set_style_translate_y((lv_obj_t *)obj, v, 0);
+        return;
+    }
+    st->floating = (int16_t)v;
+    stand_apply((lv_obj_t *)obj, st);
+}
+
+static void hop_cb(void *obj, int32_t v)
+{
+    keeper_stand_t *st = stand_of((lv_obj_t *)obj);
+    if (!st) return;
+    st->hop = (int16_t)v;
+    stand_apply((lv_obj_t *)obj, st);
+}
+
+/* Up by `px` and down again, once. */
+static void keeper_hop(lv_obj_t *o, int px)
+{
+    if (!o || px <= 0 || (s_fx_off & PHAROS_HUD_FX_FLOAT)) return;
+    lv_anim_delete(o, hop_cb);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, hop_cb);
+    lv_anim_set_values(&a, 0, -px);
+    lv_anim_set_duration(&a, PH_HOP_UP_MS);
+    lv_anim_set_reverse_duration(&a, PH_HOP_DOWN_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+/* The frame a keeper is about to be shown: hop if it is a leap. */
+static void keeper_frame(lv_obj_t *o, ph_mood_t now)
+{
+    keeper_stand_t *st = o ? stand_of(o) : NULL;
+    if (!st) return;
+    const ph_mood_t prev = (ph_mood_t)st->frame;
+    st->frame = (uint8_t)now;
+    if (prev < PH_MOOD_N) keeper_hop(o, ph_mood_hop(prev, now));
+}
+
+/* Arriving with a page: it comes up the last few pixels as the panel
+ * lights, and stands. The page is drawn in the dark first (pharos_bsp_dip),
+ * so the step waits out that much before it starts; started at once it
+ * would be over before there was light to see it by. */
+#define PH_SETTLE_PX    7
+#define PH_SETTLE_WAIT  210u
+#define PH_SETTLE_MS    300u
+static void keeper_settle(lv_obj_t *o)
+{
+    if (!o || (s_fx_off & PHAROS_HUD_FX_FLOAT)) return;
+    lv_anim_delete(o, hop_cb);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, hop_cb);
+    lv_anim_set_values(&a, PH_SETTLE_PX, 0);
+    lv_anim_set_delay(&a, PH_SETTLE_WAIT);
+    lv_anim_set_duration(&a, PH_SETTLE_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_early_apply(&a, true);
+    lv_anim_start(&a);
 }
 
 /* A slow float, up and down, forever. LVGL owns the animation; it only
@@ -1185,6 +1290,7 @@ static void page_pop(lv_obj_t *o, int32_t full)
     if ((int32_t)lv_image_get_scale(o) != full) {
         lv_image_set_scale(o, (uint32_t)full);
     }
+    keeper_settle(o);
 }
 
 static void page_show(hud_page_t want)
@@ -1202,6 +1308,11 @@ static void page_show(hud_page_t want)
     zones_mode(want == PAGE_DETAIL || want == PAGE_STORY);
     show(s_zone_start, want == PAGE_BROWSE);
     if (want != PAGE_CARD) show(s_zone_act, false);
+    /* The splash's wave runs for as long as the splash is up. Left running
+     * behind another page it would go on unpacking a picture nobody sees. */
+    if (s_current == PAGE_SPLASH && s_s_keeper) {
+        lv_anim_delete(s_s_keeper, splash_step_cb);
+    }
     s_current = want;
     /* A whole page takes a third of a second to reach the glass and used to
      * be watched doing it, top to bottom. It is changed in the dark. */
@@ -1598,7 +1709,7 @@ bool pharos_hud_create(void)
         lv_obj_t *k = lv_image_create(p);
         lv_obj_remove_flag(k, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(k, LV_OBJ_FLAG_CLICKABLE);
-        lv_image_set_src(k, pharos_keeper_splash(0));
+        pharos_keeper_show_splash(k, PH_SPLASH_WAKE);
         lv_obj_align(k, LV_ALIGN_CENTER, 0, PH_SPLASH_KEEPER_Y);
         float_start(k);
         s_s_keeper = k;
@@ -1723,7 +1834,7 @@ bool pharos_hud_create(void)
         s_h_keeper = lv_image_create(p);
         lv_obj_remove_flag(s_h_keeper, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(s_h_keeper, LV_OBJ_FLAG_CLICKABLE);
-        lv_image_set_src(s_h_keeper, pharos_keeper_image(PH_MOOD_CALM));
+        pharos_keeper_show(s_h_keeper, PH_KEEPER_VIEW_HOME, PH_MOOD_CALM);
         s_h_keeper_mood = PH_MOOD_CALM;
         lv_obj_align(s_h_keeper, LV_ALIGN_CENTER, 0, PH_KEEPER_Y);
         float_start(s_h_keeper);
@@ -1796,7 +1907,7 @@ bool pharos_hud_create(void)
         s_b_pic = lv_image_create(p);
         lv_obj_remove_flag(s_b_pic, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(s_b_pic, LV_OBJ_FLAG_CLICKABLE);
-        lv_image_set_src(s_b_pic, pharos_keeper_family(PH_DOM_SYSTEM));
+        pharos_keeper_show_family(s_b_pic, PH_KEEPER_VIEW_BROWSE, PH_DOM_SYSTEM);
         lv_image_set_scale(s_b_pic, 160); /* 256 = 1:1 */
         lv_obj_align(s_b_pic, LV_ALIGN_CENTER, 0, PH_DRAWER_PIC_Y);
         s_b_kind     = mk_surface(p, 132, 32, 0, -150, C_TRACK, LV_OPA_COVER, 16);
@@ -1818,7 +1929,7 @@ bool pharos_hud_create(void)
         s_c_keeper = lv_image_create(p);
         lv_obj_remove_flag(s_c_keeper, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(s_c_keeper, LV_OBJ_FLAG_CLICKABLE);
-        lv_image_set_src(s_c_keeper, pharos_keeper_image(PH_MOOD_ALARM));
+        pharos_keeper_show(s_c_keeper, PH_KEEPER_VIEW_CARD, PH_MOOD_ALARM);
         s_c_mood = PH_MOOD_ALARM;
         lv_obj_align(s_c_keeper, LV_ALIGN_CENTER, 0, PH_CARD_KEEPER_Y);
         float_start(s_c_keeper);
@@ -1939,7 +2050,7 @@ bool pharos_hud_create(void)
         s_st_keeper = lv_image_create(p);
         lv_obj_remove_flag(s_st_keeper, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(s_st_keeper, LV_OBJ_FLAG_CLICKABLE);
-        lv_image_set_src(s_st_keeper, pharos_keeper_image(PH_MOOD_READ_A));
+        pharos_keeper_show(s_st_keeper, PH_KEEPER_VIEW_STORY, PH_MOOD_READ_A);
         s_st_mood = PH_MOOD_READ_A;
         lv_obj_align(s_st_keeper, LV_ALIGN_CENTER, 0, PH_STORY_KEEPER_Y);
         float_start(s_st_keeper);
@@ -2098,7 +2209,7 @@ bool pharos_hud_create(void)
         s_g_keeper = lv_image_create(p);
         lv_obj_remove_flag(s_g_keeper, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(s_g_keeper, LV_OBJ_FLAG_CLICKABLE);
-        lv_image_set_src(s_g_keeper, pharos_keeper_image(PH_MOOD_HAPPY));
+        pharos_keeper_show(s_g_keeper, PH_KEEPER_VIEW_GUIDE, PH_MOOD_HAPPY);
         s_g_mood = PH_MOOD_HAPPY;
         lv_obj_align(s_g_keeper, LV_ALIGN_CENTER, 0, PH_GUIDE_KEEPER_Y);
         float_start(s_g_keeper);
@@ -2246,6 +2357,8 @@ void pharos_hud_rebuild(void)
     lv_obj_remove_event_cb(scr, gesture_event);
     lv_obj_remove_event_cb(scr, nav_event);
     lv_obj_clean(scr);
+    /* The keepers went with it; so does where each was standing. */
+    memset(s_stand, 0, sizeof(s_stand));
     s_built = false;
     s_aura_rgb = 0xFFFFFFFFu;
     s_zones_detail = -1;
@@ -2341,10 +2454,11 @@ void pharos_hud_splash(const char *version, bool fence_clean)
     }
     set_arc_rgb(s_s_ring, fence_clean ? PS_GOOD : PS_BAD);
 
-    /* THE INTRO. The keeper is asleep with its lamp out; it wakes, the lamp
-     * lights, it smiles, it sparkles - while the ring sweeps closed and the
-     * name, then the version and the fence, fade in under it. A second and a
-     * half, run once, which is how long the splash is up anyway. */
+    /* THE INTRO. The keeper is asleep with its lamp out; the lamp catches,
+     * its eyes come half open, it is awake, its arm comes up and it waves -
+     * while the ring sweeps closed and the name, then the version and the
+     * fence, fade in under it. The wave goes on for as long as the splash
+     * is held, so a replay held for ten seconds is still alive at nine. */
     s_s_step = 99;
     lv_anim_delete(s_s_keeper, splash_step_cb);
     {
@@ -2352,8 +2466,8 @@ void pharos_hud_splash(const char *version, bool fence_clean)
         lv_anim_init(&a);
         lv_anim_set_var(&a, s_s_keeper);
         lv_anim_set_exec_cb(&a, splash_step_cb);
-        lv_anim_set_values(&a, 0, 3);
-        lv_anim_set_duration(&a, 1300);
+        lv_anim_set_values(&a, 0, 60000);
+        lv_anim_set_duration(&a, 60000);
         lv_anim_start(&a);
     }
     {
@@ -2631,10 +2745,15 @@ void pharos_hud_home(const struct pharos_hud_home *h)
                               (int)home_dot_deg((unsigned)s_h_beam_at, n),
                               lv_tick_elaps(s_h_beam_tick));
     }
-    if (s_h_keeper && face < PH_MOOD_N && face != s_h_keeper_mood) {
-        s_h_keeper_mood = face;
-        lv_image_set_src(s_h_keeper, pharos_keeper_image(face));
-        keeper_shiver(s_h_keeper, mood_is_alarm(face));
+    if (s_h_keeper && face < PH_MOOD_N) {
+        /* Every paint: the view knows what it holds, and the other keeper
+         * chosen in Settings is a different frame. */
+        pharos_keeper_show(s_h_keeper, PH_KEEPER_VIEW_HOME, face);
+        keeper_frame(s_h_keeper, face);
+        if (face != s_h_keeper_mood) {
+            s_h_keeper_mood = face;
+            keeper_shiver(s_h_keeper, mood_is_alarm(face));
+        }
     }
 
     set_line_fit(s_h_word, PH_HOME_WORD_Y, PS_TYPE_HERO, PS_TYPE_BODY, h->headline);
@@ -2677,9 +2796,9 @@ int pharos_hud_home_hit(int16_t x, int16_t y)
 
 void pharos_hud_browse_family(int dom)
 {
-    if (!s_built || dom == s_b_dom) return;
+    if (!s_built) return;
     s_b_dom = dom;
-    lv_image_set_src(s_b_pic, pharos_keeper_family((ph_domain_t)dom));
+    pharos_keeper_show_family(s_b_pic, PH_KEEPER_VIEW_BROWSE, (ph_domain_t)dom);
 }
 
 /* Split a summary onto two fixed lines at a word boundary. Fixed lines rather
@@ -2834,10 +2953,8 @@ void pharos_hud_story(const char *title, const char *summary,
     show(s_st_foot, !empty);
     if (empty) {
         const ph_mood_t m = (mood < PH_MOOD_N) ? (ph_mood_t)mood : PH_MOOD_READ_A;
-        if (m != s_st_mood) {
-            s_st_mood = m;
-            lv_image_set_src(s_st_keeper, pharos_keeper_image(m));
-        }
+        s_st_mood = m;
+        pharos_keeper_show(s_st_keeper, PH_KEEPER_VIEW_STORY, m);
     }
 }
 
@@ -2851,9 +2968,10 @@ void pharos_hud_card(const struct pharos_hud_card *c)
     aura_set(c->rgb);
 
     const ph_mood_t m = (c->mood < PH_MOOD_N) ? (ph_mood_t)c->mood : PH_MOOD_CALM;
+    pharos_keeper_show(s_c_keeper, PH_KEEPER_VIEW_CARD, m);
+    keeper_frame(s_c_keeper, m);
     if (m != s_c_mood) {
         s_c_mood = m;
-        lv_image_set_src(s_c_keeper, pharos_keeper_image(m));
         keeper_shiver(s_c_keeper, mood_is_alarm(m));
     }
     set_line_fit(s_c_kicker, PH_CARD_KICKER_Y, PS_TYPE_LABEL, PS_TYPE_MICRO,
@@ -3225,9 +3343,9 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
         const bool k = (g->anim == PHAROS_GUIDE_ANIM_NONE);
         show(s_g_keeper, k);
         const ph_mood_t m = (g->mood < PH_MOOD_N) ? (ph_mood_t)g->mood : PH_MOOD_CALM;
-        if (k && m != s_g_mood) {
+        if (k) {
             s_g_mood = m;
-            lv_image_set_src(s_g_keeper, pharos_keeper_image(m));
+            pharos_keeper_show(s_g_keeper, PH_KEEPER_VIEW_GUIDE, m);
         }
     }
     set_text_fit(s_g_l1, PS_TYPE_BODY, PS_Y_GUIDE_L1, g->line1);

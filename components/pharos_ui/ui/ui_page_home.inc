@@ -508,7 +508,9 @@ static void paint_home(void)
         } else if (base == PH_MOOD_CALM && now < s_hello_until_us) {
             base = PH_MOOD_HAPPY;
         }
-        h.mood = (uint8_t)ph_mood_frame(base, up_ms);
+        static mood_clock_t s_home_face;
+        h.mood = (uint8_t)ph_mood_play(base, up_ms,
+                                       mood_since(&s_home_face, base, up_ms));
     }
 
     static char plain[64];

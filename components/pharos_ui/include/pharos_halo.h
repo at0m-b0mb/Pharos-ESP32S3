@@ -753,6 +753,36 @@ typedef enum {
     PH_MOOD_WARY_B,    /* wary, eyes darting                                  */
     PH_MOOD_CURIOUS_B, /* curious, with a question mark                       */
     PH_MOOD_LOOK_UP,   /* calm, glancing up: the beam is overhead             */
+    /* IN-BETWEENS. The frames above move by cutting between two poses.
+     * These are what lies between: an arm on its way up, a cup half raised,
+     * the beam at each bearing as it comes round. Each belongs to one of the
+     * moods above and carries its level (ph_mood_level), so a run of them
+     * can never change what the face is saying. */
+    PH_MOOD_HELLO_1,   /* the hello: the arm leaves the side                  */
+    PH_MOOD_HELLO_2,   /* ...and is nearly up, the smile arriving             */
+    PH_MOOD_WAVE_A,    /* waving: the hand at the top of its swing            */
+    PH_MOOD_WAVE_C,    /* ...and at the bottom                                */
+    PH_MOOD_SPARKLE_B, /* the other set of sparkles, so they twinkle          */
+    PH_MOOD_BLINK_HALF,/* calm, the lids half way: the blink opening          */
+    PH_MOOD_TEA_LO,    /* tea: the cup held low                               */
+    PH_MOOD_TEA_MID,   /* ...on its way up, or down                           */
+    PH_MOOD_TEA_AHH,   /* ...and the moment after the sip                     */
+    PH_MOOD_BEAM_FL,   /* the beam coming round the front, from the left      */
+    PH_MOOD_BEAM_F,    /* ...straight out                                     */
+    PH_MOOD_BEAM_FR,   /* ...and on to the right                              */
+    PH_MOOD_RADAR_0,   /* the radar ring just leaving the foot                */
+    PH_MOOD_RADAR_C,   /* ...and at its widest, fading                        */
+    PH_MOOD_READ_L,    /* reading: eyes at the start of the line              */
+    PH_MOOD_READ_R,    /* ...and at the end of it                             */
+    PH_MOOD_READ_TURN, /* a page going over                                   */
+    PH_MOOD_LISTEN_L,  /* nodding to the headphones, one way                  */
+    PH_MOOD_LISTEN_R,  /* ...and the other                                    */
+    PH_MOOD_CHEER_DN,  /* the crouch before the arms go up                    */
+    PH_MOOD_ALARM_IN,  /* the flinch an alarm starts with                     */
+    PH_MOOD_ALARM_MID, /* the lamp half way to its flare                      */
+    PH_MOOD_WARY_C,    /* wary, eyes the other way, hands not still           */
+    PH_MOOD_SLEEPY_Z3, /* asleep, the z's drifting off                        */
+    PH_MOOD_YAWN,      /* falling asleep                                      */
     PH_MOOD_N,
 } ph_mood_t;
 
@@ -783,6 +813,57 @@ ph_mood_t ph_mood_of(bool watching, bool fence_ok, uint8_t verdict,
  * Every frame returned carries the same ph_mood_level() as the mood it came
  * from, so animation can never change what the face is saying. */
 ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms);
+
+/* THE SAME, FOR A FACE THAT KNOWS WHEN ITS MOOD BEGAN.
+ *
+ * Some motion happens once, at the start: the arm comes up before it waves,
+ * an alarm begins with a flinch, the keeper yawns before it sleeps. A clock
+ * alone cannot say where the start was, so the page that owns the face
+ * passes how long this mood has been showing, and gets the way in for the
+ * first few hundred milliseconds and ph_mood_frame() after that. A caller
+ * that does not know passes UINT32_MAX and gets ph_mood_frame().
+ *
+ * The same rule holds: every frame returned carries the level of `m`. */
+#define PH_MOOD_ENTRY_MS 320u /* no way in is longer than this */
+ph_mood_t ph_mood_play(ph_mood_t m, uint32_t t_ms, uint32_t since_ms);
+
+/* THE SPLASH, AS A RUN OF FRAMES. Asleep with the lamp out; the lamp
+ * catches and the eyes come half open; awake; the arm comes up; and it
+ * waves, with sparkles, for as long as the splash is held. to_lvgl.py
+ * writes the big pictures in this order, by these names. */
+typedef enum {
+    PH_SPLASH_WAKE = 0,
+    PH_SPLASH_WAKE_1,
+    PH_SPLASH_WAKE_2,
+    PH_SPLASH_HELLO_1,
+    PH_SPLASH_HELLO_2,
+    PH_SPLASH_WAVE_A,
+    PH_SPLASH_HAPPY,
+    PH_SPLASH_WAVE_C,
+    PH_SPLASH_SPARKLE_B,
+    PH_SPLASH_SPARKLE,
+    PH_SPLASH_N,
+} ph_splash_t;
+/* The frame t_ms into the splash. Never goes back to sleep: after the way
+ * in it is waving for good. */
+ph_splash_t ph_splash_frame(uint32_t t_ms);
+
+/* A HOP. Some frames are the top of a jump, and a jump drawn in one place
+ * is a costume change. When the keeper's frame goes from `prev` to `now`,
+ * this says how many pixels it leaves the ground by (0: it does not). It
+ * is moved, never scaled: moving repaints one small rectangle.
+ *
+ * Only the frames that are a leap in the drawing: the cheer after its
+ * crouch and the hello after its wind-up. Never an alarm (the shiver is
+ * the alarm's movement, and a hop would read as glee), and never for a
+ * frame that is simply shown again. */
+#define PH_HOP_UP_MS   110u
+#define PH_HOP_DOWN_MS 190u
+int ph_mood_hop(ph_mood_t prev, ph_mood_t now);
+/* When the keeper is first awake and the arm starts up (the name is timed
+ * to this), and when the wave begins. */
+#define PH_SPLASH_AWAKE_MS 450u
+#define PH_SPLASH_WAVE_MS  900u
 
 /* THE GLANCE AT A HAND-OVER.
  *
