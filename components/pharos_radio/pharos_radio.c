@@ -1135,6 +1135,30 @@ uint16_t pharos_radio_air_permil(uint8_t channel, uint32_t span_ms)
     return p;
 }
 
+uint16_t pharos_radio_air_visited(uint32_t span_ms)
+{
+    if (!s.running) {
+        return 0;
+    }
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    const uint64_t span_us = (uint64_t)span_ms * 1000ull;
+    const uint64_t since = now > span_us ? now - span_us : 0u;
+    uint16_t m = 0;
+    for (unsigned tries = 0; tries < 4u; tries++) {
+        const uint32_t g = s_air_gen;
+        m = pair_visited(&s_air, since, now);
+        if (!(g & 1u) && g == s_air_gen) {
+            break;
+        }
+    }
+    /* The visit still open is not in the ledger yet. */
+    const uint8_t ch = s.channel;
+    if (ch && ch < PAIR_CH) {
+        m |= (uint16_t)(1u << ch);
+    }
+    return m;
+}
+
 uint16_t pharos_radio_air_yield_permil(uint32_t span_ms)
 {
     const uint64_t now = (uint64_t)esp_timer_get_time();
@@ -1204,6 +1228,11 @@ uint16_t pharos_radio_air_permil(uint8_t channel, uint32_t span_ms)
 {
     (void)span_ms;
     return pharos_radio_dwell_permil(channel);
+}
+uint16_t pharos_radio_air_visited(uint32_t span_ms)
+{
+    (void)span_ms;
+    return (s.running && s.channel && s.channel < 15u) ? (uint16_t)(1u << s.channel) : 0u;
 }
 uint16_t pharos_radio_air_yield_permil(uint32_t span_ms) { (void)span_ms; return 1000; }
 void pharos_radio_meter(pharos_radio_meter_t *out) { if (out) memset(out, 0, sizeof(*out)); }

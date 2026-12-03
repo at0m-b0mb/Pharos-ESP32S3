@@ -77,6 +77,14 @@ void pair_ring(pharos_air_t *a, uint64_t now_us, uint32_t ok, uint32_t drop);
 uint16_t pair_permil(const pharos_air_t *a, uint8_t ch, uint64_t since_us,
                      uint64_t now_us);
 
+/* WHICH CHANNELS THE RECEIVER HAS BEEN TO. Bit n is set when channel n was
+ * listened to at all in the span - the rows that hold it, so two to four
+ * seconds for a span of two. It answers the question a detector must ask
+ * before it calls something gone: "have I been where it was?" A receiver
+ * camped on channel 6 for a minute has heard nothing from channel 1, and
+ * that is not the same as channel 1 being silent. */
+uint16_t pair_visited(const pharos_air_t *a, uint64_t since_us, uint64_t now_us);
+
 /* Per mille of offered events the ring accepted over the span; 1000 when
  * nothing was offered. */
 uint16_t pair_yield_permil(const pharos_air_t *a, uint64_t since_us, uint64_t now_us);

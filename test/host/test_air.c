@@ -394,9 +394,85 @@ static void test_air_pair_talk(void)
     CHECK(pair_talk_due(NULL, ap, c1, 2), "every one");
 }
 
+/* WHERE THE RECEIVER HAS BEEN. A detector that ages what it hears has to
+ * know which channels it has been listening to, or it calls a channel it
+ * never visited "silent". The answer may lag a channel that was just left,
+ * by under four seconds; it may never go on naming one after that. */
+static void test_air_visited(void)
+{
+    banner("air: which channels were listened to lately, and no others");
+    static pharos_air_t a;
+    pair_reset(&a);
+    CHECK_EQ(pair_visited(&a, 0, 10ull * SEC), 0);
+    CHECK_EQ(pair_visited(NULL, 0, 10ull * SEC), 0);
+
+    /* An even hop over thirteen channels, 2.6 s a lap, asked about every
+     * quarter second for half a minute. "Lately" is two to four seconds, so
+     * one answer may miss a channel that is due in a moment - which only
+     * makes a detector slower to call something gone. What it must not do
+     * is leave a channel out most of the time, or name one never visited. */
+    uint64_t t = 100ull * SEC;
+    unsigned named[15] = { 0 };
+    for (unsigned q = 0; q < 120u; q++) {
+        /* 200 ms on each channel; the quarter second ends mid-dwell, as it
+         * would on the device. */
+        for (uint64_t u = t; u < t + 250ull * MS; u += 10ull * MS) {
+            pair_visit(&a, (uint8_t)(1u + (u / (200ull * MS)) % 13u), u, u + 10ull * MS,
+                       PAIR_CLS_MGMT);
+        }
+        t += 250ull * MS;
+        const uint16_t m = pair_visited(&a, t - 2ull * SEC, t);
+        for (unsigned ch = 0; ch < 15u; ch++) {
+            named[ch] += (m >> ch) & 1u;
+        }
+    }
+    unsigned least = 120;
+    for (unsigned ch = 1; ch <= 13u; ch++) {
+        least = named[ch] < least ? named[ch] : least;
+    }
+    CHECK(least >= 90u, "every channel on the hop is named three times in four (%u of 120)",
+          least);
+    CHECK(named[0] == 0 && named[14] == 0, "and none that is not on it");
+
+    /* Then camped on channel 6. Sampled every quarter second, as a lens
+     * would: the other twelve must be gone inside four seconds, and
+     * channel 6 must never drop out. */
+    const uint64_t camp0 = t;
+    uint64_t others_until = 0;
+    bool six_always = true, never_bit0 = true;
+    for (unsigned q = 0; q < 240u; q++) {
+        pair_visit(&a, 6, t, t + 250ull * MS, PAIR_CLS_MGMT);
+        t += 250ull * MS;
+        const uint16_t m = pair_visited(&a, t - 2ull * SEC, t);
+        six_always = six_always && (m & (1u << 6));
+        never_bit0 = never_bit0 && !(m & 1u);
+        if (m & ~(1u << 6)) {
+            others_until = t;
+        }
+    }
+    CHECK(six_always, "the channel being camped on is always among them");
+    CHECK(never_bit0, "and there is no channel 0");
+    CHECK(others_until - camp0 < 4ull * SEC,
+          "the channels left behind are gone inside four seconds (%u ms)",
+          (unsigned)((others_until - camp0) / MS));
+    CHECK_EQ(pair_visited(&a, t - 2ull * SEC, t), 1u << 6);
+
+    /* Channel 14 is a channel; 15 is not, and is not recorded as one. */
+    pair_visit(&a, 14, t, t + 200ull * MS, PAIR_CLS_MGMT);
+    pair_visit(&a, 15, t + 200ull * MS, t + 400ull * MS, PAIR_CLS_MGMT);
+    t += 400ull * MS;
+    CHECK_EQ(pair_visited(&a, t - 2ull * SEC, t), (1u << 6) | (1u << 14));
+
+    /* The receiver stops. A minute later the ledger's rows are from another
+     * lap of its ring, and none of them is "lately". */
+    CHECK_EQ(pair_visited(&a, t + 58ull * SEC, t + 60ull * SEC), 0);
+    CHECK_EQ(pair_visited(&a, t + 30ull * SEC, t + 32ull * SEC), 0);
+}
+
 void test_air(void)
 {
     test_air_pair_talk();
+    test_air_visited();
     test_air_share();
     test_air_yield_and_classes();
     test_air_span_and_hear();

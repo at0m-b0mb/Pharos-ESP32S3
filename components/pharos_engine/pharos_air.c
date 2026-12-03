@@ -126,6 +126,28 @@ uint16_t pair_permil(const pharos_air_t *a, uint8_t ch, uint64_t since_us,
     return (uint16_t)(p > 1000ull ? 1000ull : p);
 }
 
+uint16_t pair_visited(const pharos_air_t *a, uint64_t since_us, uint64_t now_us)
+{
+    if (!a) {
+        return 0;
+    }
+    uint64_t first, last;
+    (void)span_rows(since_us, now_us, &first, &last);
+    uint16_t mask = 0;
+    for (uint64_t n = first; n <= last; n++) {
+        const unsigned i = (unsigned)(n % PAIR_SLOTS);
+        if (a->stamp[i] != (uint32_t)(n + 1u)) {
+            continue; /* a row from an older lap of the ring, or never written */
+        }
+        for (unsigned ch = 1; ch < PAIR_CH; ch++) {
+            if (a->on_ms[i][ch]) {
+                mask |= (uint16_t)(1u << ch);
+            }
+        }
+    }
+    return mask;
+}
+
 uint16_t pair_yield_permil(const pharos_air_t *a, uint64_t since_us, uint64_t now_us)
 {
     if (!a) {

@@ -704,7 +704,9 @@ static void test_rival_expiry_follows_cadence(void)
         }
         const uint64_t last = T0 + 50000000ull;
 
-        prv_listen(&s, 12000000ull);
+        /* A beacon is the Wi-Fi receiver's to have heard, so it is that
+         * receiver's listening that ages it. */
+        prv_listen_wifi(&s, 1u << 6, 12000000ull);
         prv_evaluate(&s, last + 12000000ull, &v);
         CHECK_EQ(v.n_devices, 1);
         CHECK_EQ(v.n_pwnagotchi, 1);
@@ -712,7 +714,7 @@ static void test_rival_expiry_follows_cadence(void)
               "a ten-second cadence keeps the full window");
 
         /* And it does eventually go. */
-        prv_listen(&s, PRV_STALE_US + 1000000ull);
+        prv_listen_wifi(&s, 1u << 6, PRV_STALE_US + 1000000ull);
         prv_evaluate(&s, last + PRV_STALE_US + 1000000ull, &v);
         CHECK_EQ(v.n_devices, 0);
     }
@@ -1419,6 +1421,178 @@ static void test_rival_an_accessory_burst_is_not_a_flood(void)
     prv_verdict_t v;
     prv_evaluate(&s, t, &v);
     CHECK(!(v.notes & PRV_NOTE_PAIR_SPAM), "a short burst is not a flood");
+}
+
+/* THE SAME ERROR, ONE RADIO OVER. The fix below this one gave the engine a
+ * listen clock, and Wi-Fi tools were then aged on it too - although the
+ * Bluetooth observer running says nothing about which Wi-Fi channel the
+ * other receiver is on. Replayed against that code: an open network on a
+ * dev board, on channel 1, heard on every lap; another watch camps the radio
+ * on channel 6, as watches do when there is an attack to look at; 25 seconds
+ * later the dev board was "gone". Nobody had been to channel 1. */
+#define ALL_CHANNELS 0x3FFEu /* 1..13 */
+static void test_rival_a_channel_not_visited_is_not_silence(void)
+{
+    banner("rival: a Wi-Fi tool on a channel nobody visits has not gone quiet");
+    static const uint8_t esp[6] = { 0x24, 0x6F, 0x28, 0x11, 0x22, 0x33 };
+    prv_state_t s;
+    prv_verdict_t v;
+    prv_device_t d;
+    uint64_t t = 1000000ull;
+
+    /* One lap of the hop is 2.6 s; `laps` of them, hearing it or not. Both
+     * receivers are on throughout. */
+#define HOP(laps, heard, ch)                                                        \
+    for (int lap_ = 0; lap_ < (laps); lap_++) {                                     \
+        if (heard) {                                                                \
+            prv_observe_beacon_on(&s, esp, "Free WiFi", 9, false, true, (ch), -50, t); \
+        }                                                                           \
+        for (int k_ = 0; k_ < 10; k_++) {                                           \
+            t += 260000ull;                                                         \
+            prv_listen(&s, 260000ull);                                              \
+            prv_listen_wifi(&s, ALL_CHANNELS, 260000ull);                           \
+        }                                                                           \
+    }
+    /* Camped on `on` for `secs`. The ledger answers in rows, so the channels
+     * just left are still reported for up to four seconds: the worst case. */
+#define CAMP(secs, on)                                                              \
+    for (int q_ = 0; q_ < (secs) * 4; q_++) {                                       \
+        t += 250000ull;                                                             \
+        prv_listen(&s, 250000ull);                                                  \
+        prv_listen_wifi(&s, q_ < 16 ? ALL_CHANNELS : (uint16_t)(1u << (on)), 250000ull); \
+    }
+
+    prv_reset(&s);
+    HOP(12, true, 1);
+    prv_evaluate(&s, t, &v);
+    CHECK_EQ(v.n_wifi_tools, 1);
+    CHECK(prv_expiry_us(&s.dev[0]) < PRV_STALE_US,
+          "heard every lap, it would be dropped after %u s of silence",
+          (unsigned)(prv_expiry_us(&s.dev[0]) / 1000000ull));
+
+    /* The radio is taken to channel 6 for two minutes, and Rival is judged
+     * four times a second throughout. */
+    bool always = true;
+    for (int q = 0; q < 480; q++) {
+        t += 250000ull;
+        prv_listen(&s, 250000ull);
+        prv_listen_wifi(&s, q < 16 ? ALL_CHANNELS : (uint16_t)(1u << 6), 250000ull);
+        prv_evaluate(&s, t, &v);
+        always = always && v.n_wifi_tools == 1;
+    }
+    CHECK(always, "two minutes camped elsewhere: on the count throughout");
+    CHECK(prv_device_at_now(&s, 0, t, &d) && d.kind == PRV_KIND_ROGUE_AP,
+          "and still on the list");
+
+    /* Back on the hop, and it really has gone: it is dropped on schedule. */
+    HOP(3, false, 1);
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_wifi_tools == 1, "three laps without it is not yet long enough");
+    HOP(12, false, 1);
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_wifi_tools == 0, "half a minute of visiting its channel and not hearing it is");
+    CHECK(!prv_device_at_now(&s, 0, t, &d), "and the list agrees");
+
+    /* Camped on ITS channel when it stops, there is nothing to excuse. */
+    prv_reset(&s);
+    HOP(12, true, 1);
+    CAMP(40, 1);
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_wifi_tools == 0, "silence on the channel being listened to counts");
+
+    /* It moved, as a portal following its target does. It is where it was
+     * last heard, not where it was first heard. */
+    prv_reset(&s);
+    HOP(12, true, 1);
+    HOP(12, true, 11);
+    CAMP(60, 1);
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_wifi_tools == 1, "now on channel 11: a camp on channel 1 does not age it");
+    CAMP(40, 11);
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_wifi_tools == 0, "and a camp on channel 11 does");
+
+    /* The receiver off altogether: nothing ages, however long. */
+    prv_reset(&s);
+    HOP(12, true, 1);
+    for (int q = 0; q < 600; q++) {
+        t += 250000ull;
+        prv_listen(&s, 250000ull);
+        prv_listen_wifi(&s, 0, 250000ull);
+        prv_listen_wifi(&s, 1u, 250000ull); /* bit 0 is not a channel */
+    }
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_wifi_tools == 1, "nothing was listening: nothing is known");
+
+    /* A PWNAGOTCHI HOPS BY ITSELF. It is on no channel in particular, so it
+     * ages whenever the receiver is on at all - wherever that is. */
+    static const uint8_t pwn[6] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xDE, 0xAD };
+    prv_reset(&s);
+    for (int i = 0; i < 12; i++) {
+        prv_observe_beacon_on(&s, pwn, NULL, 0, true, false, 1, -60, t);
+        t += 2600000ull;
+        prv_listen_wifi(&s, ALL_CHANNELS, 2600000ull);
+    }
+    prv_evaluate(&s, t, &v);
+    CHECK_EQ(v.n_pwnagotchi, 1);
+    CAMP(40, 6);
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_pwnagotchi == 0, "camped anywhere, it would have come past: it is gone");
+
+    /* And a tool whose channel nobody gave is treated the same way. */
+    prv_reset(&s);
+    for (int i = 0; i < 12; i++) {
+        prv_observe_beacon_ex(&s, esp, "Free WiFi", 9, false, true, -50, t);
+        t += 2600000ull;
+        prv_listen_wifi(&s, ALL_CHANNELS, 2600000ull);
+    }
+    for (int q = 0; q < 600; q++) {
+        t += 250000ull;
+        prv_listen_wifi(&s, 1u, 250000ull); /* bit 0 is not a channel... */
+    }
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_wifi_tools == 1, "...so a receiver on \"channel 0\" is a receiver that is off");
+    CAMP(40, 6);
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_wifi_tools == 0, "no channel known: any listening ages it");
+
+    /* THE TWO RADIOS DO NOT SHARE A CLOCK, in either direction. */
+    static const uint8_t fz[] = {
+        0x02, 0x01, 0x06, 0x07, 0x09, 0x52, 0x33, 0x67, 0x68, 0x6f, 0x6e,
+        0x03, 0x02, 0x82, 0x30,
+    };
+    const uint8_t fa[6] = { 0x88, 0x27, 0x90, 0x26, 0xe1, 0x80 };
+    prv_reset(&s);
+    for (int i = 0; i < 60; i++) {
+        prv_listen(&s, 500000ull);
+        prv_listen_wifi(&s, ALL_CHANNELS, 500000ull);
+        prv_observe_ble_adv(&s, fa, "R3ghon", fz, (uint8_t)sizeof(fz), -53, t);
+        if ((i % 5) == 0) {
+            prv_observe_beacon_on(&s, esp, "Free WiFi", 9, false, true, 1, -50, t);
+        }
+        t += 500000ull;
+    }
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_flipper == 1 && v.n_wifi_tools == 1, "a Flipper and a portal, both here");
+    /* Bluetooth off for a minute, Wi-Fi hopping: only the portal can age. */
+    for (int q = 0; q < 240; q++) {
+        t += 250000ull;
+        prv_listen_wifi(&s, ALL_CHANNELS, 250000ull);
+    }
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_flipper == 1, "the Wi-Fi receiver cannot vouch for a Bluetooth silence");
+    CHECK(v.n_wifi_tools == 0, "it can for its own");
+    /* And the other way round. */
+    prv_observe_beacon_on(&s, esp, "Free WiFi", 9, false, true, 1, -50, t);
+    for (int q = 0; q < 240; q++) {
+        t += 250000ull;
+        prv_listen(&s, 250000ull);
+    }
+    prv_evaluate(&s, t, &v);
+    CHECK(v.n_wifi_tools == 1, "nor the Bluetooth observer for a Wi-Fi one");
+    CHECK(v.n_flipper == 0, "which has heard its own, and it is gone");
+#undef HOP
+#undef CAMP
 }
 
 static void test_rival_a_turn_on_another_band_is_not_absence(void)
@@ -2400,4 +2574,5 @@ void test_rival(void)
     test_rival_a_busy_room_is_not_a_spammer();
     test_rival_one_address_repeating_is_not_a_flood();    test_rival_ios_flood_varies_nothing();
     test_rival_an_accessory_burst_is_not_a_flood();    test_rival_a_turn_on_another_band_is_not_absence();
+    test_rival_a_channel_not_visited_is_not_silence();
 }

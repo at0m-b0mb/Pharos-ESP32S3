@@ -465,6 +465,9 @@ typedef enum {
  * device is gone when we listened long enough to have heard it and did not. */
 #define PRV_SILENCE_MULTIPLE 8ull
 #define PRV_STALE_MIN_US 5000000ull /* never twitchier than five seconds */
+/* One listen clock per Wi-Fi channel, 1..14; [0] is "any". See
+ * prv_listen_wifi(). */
+#define PRV_WIFI_CH 15u
 
 /* Presence is capped here. Owning a tool is not an offence, and a lens that
  * alarms on the mere sight of one teaches its operator to ignore it. */
@@ -508,6 +511,7 @@ typedef struct {
     uint8_t recent_n;
     uint64_t first_us, last_us;
     uint64_t last_listen_us; /* the listen clock when last heard */
+    uint8_t channel; /* Wi-Fi: where it beacons, 0 = wherever (see prv_listen_wifi) */
     bool ble;      /* seen over Bluetooth rather than Wi-Fi */
     bool in_use;
 } prv_device_t;
@@ -605,6 +609,10 @@ typedef struct {
     /* Time spent actually receiving, advanced by the lens. Staleness is
      * measured on this, never on the wall clock. */
     uint64_t listen_us;
+    /* The same for the Wi-Fi receiver, one clock per channel, because that
+     * receiver is on ONE channel at a time. [0] runs whenever it is on any.
+     * See prv_listen_wifi(). */
+    uint64_t wifi_listen_us[PRV_WIFI_CH];
 
     /* THE HEARING CLOCK - see PRV_HEAR_FULL. `hear_us` is time actually
      * heard up to the wall time `hear_wall_us`, and advances from there at
@@ -707,6 +715,38 @@ void prv_observe_ble(prv_state_t *s, const uint8_t addr[6], const char *name,
 void prv_observe_beacon(prv_state_t *s, const uint8_t bssid[6], const char *ssid,
                         uint8_t ssid_len, bool whisper, int8_t rssi,
                         uint64_t t_us);
+
+/* TWO RECEIVERS, TWO CLOCKS.
+ *
+ * "Silence only counts while somebody was listening" was written for
+ * Bluetooth, and the one listen clock it produced was then used for Wi-Fi
+ * tools as well. But the Wi-Fi receiver is on one channel at a time, and
+ * the Bluetooth observer running says nothing about which. Replayed: an
+ * open network on a dev board, on channel 1, heard every lap of the hop;
+ * then another watch camps the radio on channel 6 - which is what they do
+ * when there is an attack to look at - and twenty-five seconds later the
+ * dev board was declared gone. It had not stopped. Nobody had been to
+ * channel 1.
+ *
+ * So a Wi-Fi tool ages on the clock of the channel it beacons on, and that
+ * clock runs only while the receiver keeps coming back to that channel.
+ * `visited` is the set of channels it has been to in the last few seconds
+ * (bit n = channel n). The span that set covers MUST be shorter than
+ * PRV_STALE_MIN_US, or a channel the receiver has just left for good
+ * would still be credited enough silence to expire something.
+ *
+ * A Pwnagotchi hops by itself, so it is not on a channel in any sense that
+ * matters here: it ages whenever the receiver is on at all. So does a tool
+ * whose channel was never given. */
+void prv_listen_wifi(prv_state_t *s, uint16_t visited, uint64_t dt_us);
+
+/* As prv_observe_beacon_ex, naming the channel the network is on (the one
+ * in the beacon itself where there is one - a strong signal is heard on the
+ * neighbouring channels too). 0 if unknown. */
+void prv_observe_beacon_on(prv_state_t *s, const uint8_t bssid[6],
+                           const char *ssid, uint8_t ssid_len, bool whisper,
+                           bool open_network, uint8_t channel, int8_t rssi,
+                           uint64_t t_us);
 
 /* As above, plus whether the network is OPEN.
  *

@@ -1157,6 +1157,33 @@ void prv_listen(prv_state_t *s, uint64_t dt_us)
     }
 }
 
+void prv_listen_wifi(prv_state_t *s, uint16_t visited, uint64_t dt_us)
+{
+    if (!s) {
+        return;
+    }
+    visited &= (uint16_t)~1u; /* bit 0 is not a channel */
+    if (!visited) {
+        return; /* the receiver is off: nothing ages */
+    }
+    s->wifi_listen_us[0] += dt_us;
+    for (unsigned ch = 1; ch < PRV_WIFI_CH; ch++) {
+        if (visited & (1u << ch)) {
+            s->wifi_listen_us[ch] += dt_us;
+        }
+    }
+}
+
+/* The clock a device ages on: the Bluetooth observer's, or the Wi-Fi
+ * receiver's for the channel the thing is on. */
+static uint64_t listen_clock(const prv_state_t *s, const prv_device_t *d)
+{
+    if (d->ble) {
+        return s->listen_us;
+    }
+    return s->wifi_listen_us[d->channel < PRV_WIFI_CH ? d->channel : 0u];
+}
+
 /* `listen_now` is the engine's listening clock, not the wall clock. A device
  * is stale when we RECEIVED for longer than its own cadence allows without
  * hearing it - so a turn spent on another watch's band ages nothing. */
@@ -1192,6 +1219,14 @@ void prv_observe_beacon(prv_state_t *s, const uint8_t bssid[6], const char *ssid
 void prv_observe_beacon_ex(prv_state_t *s, const uint8_t bssid[6],
                            const char *ssid, uint8_t ssid_len, bool whisper,
                            bool open_network, int8_t rssi, uint64_t t_us)
+{
+    prv_observe_beacon_on(s, bssid, ssid, ssid_len, whisper, open_network, 0, rssi, t_us);
+}
+
+void prv_observe_beacon_on(prv_state_t *s, const uint8_t bssid[6],
+                           const char *ssid, uint8_t ssid_len, bool whisper,
+                           bool open_network, uint8_t channel, int8_t rssi,
+                           uint64_t t_us)
 {
     if (!s || !bssid) {
         return;
@@ -1250,7 +1285,10 @@ void prv_observe_beacon_ex(prv_state_t *s, const uint8_t bssid[6],
     d->ble = false;
     d->kind = kind;
     d->last_us = t_us;
-    d->last_listen_us = s->listen_us;
+    /* A Pwnagotchi is on whichever channel it has hopped to: no one channel's
+     * clock is its clock. */
+    d->channel = (kind == PRV_KIND_PWNAGOTCHI || channel >= PRV_WIFI_CH) ? 0u : channel;
+    d->last_listen_us = listen_clock(s, d);
     d->sightings++;
     if (rssi > d->best_rssi) {
         d->best_rssi = rssi;
@@ -1354,7 +1392,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
          * that contradicts itself is worse than either half alone - the
          * operator has to decide which line to believe, and there is no way
          * for them to tell. One staleness rule, applied in both places. */
-        if (stale_on_listen(d, s->listen_us)) {
+        if (stale_on_listen(d, listen_clock(s, d))) {
             continue;
         }
         /* FLOOD DEBRIS IS NOT A DEVICE.
@@ -1711,7 +1749,7 @@ bool prv_device_at_now(const prv_state_t *s, unsigned index, uint64_t now_us,
             }
             /* The list must agree with the count above it: a device the
              * verdict has dropped as stale cannot still have a row. */
-            if (stale_on_listen(d, s->listen_us)) {
+            if (stale_on_listen(d, listen_clock(s, d))) {
                 continue;
             }
             /* ...and neither can one the verdict discarded as flood debris.

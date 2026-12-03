@@ -220,6 +220,10 @@ void pharos_radio_disconnects(pharos_disconnect_tally_t *out);
  * of its evidence's lifetime was really heard, not "all of it" because the
  * counters were just zeroed. */
 uint16_t pharos_radio_air_permil(uint8_t channel, uint32_t span_ms);
+/* Which channels the receiver has been to in about the last `span_ms`
+ * (bit n = channel n; see pair_visited), the one it is on now included.
+ * Zero while the receiver is stopped. */
+uint16_t pharos_radio_air_visited(uint32_t span_ms);
 uint16_t pharos_radio_air_yield_permil(uint32_t span_ms);
 
 /* THE RADIO, MEASURED. Nothing here feeds a verdict; it exists so the

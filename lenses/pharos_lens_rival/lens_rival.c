@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "pharos_air.h"
 #include "pharos_bus.h"
 #include "pharos_pulse.h"
 #include "pharos_lens.h"
@@ -143,6 +144,15 @@ uint32_t pharos_lens_rival_raw_total(void) { return s_raw_total; }
  * calls on the UI task for a listening lens - so nothing here touches the
  * survey from the analytics task. */
 static uint16_t rival_overhears(void); /* with the turn edges, below */
+
+/* "Lately", for which channels the Wi-Fi receiver has been to. The ledger
+ * answers in two-second rows, so asking for two seconds covers two to four
+ * - and that has to stay under PRV_STALE_MIN_US, or a channel the receiver
+ * has just left for good is still credited enough silence to expire the
+ * tool that is on it. */
+#define RIVAL_WIFI_RECENT_MS 2000u
+_Static_assert((uint64_t)(RIVAL_WIFI_RECENT_MS + PAIR_SLOT_MS) * 1000ull < PRV_STALE_MIN_US,
+               "the visited-channels window must be shorter than the shortest expiry");
 
 static bool rival_arm(void)
 {
@@ -355,8 +365,11 @@ static void rival_observe(const pharos_event_t *ev)
      * path, so it costs nothing to pass. No RSN element at all means no
      * encryption advertised - which is what open looks like on the air. */
     const bool open_network = (f->rsn_flags & PHAROS_RSN_F_PRESENT) == 0;
-    prv_observe_beacon_ex(&s_engine, f->a2, f->ssid, f->ssid_len, whisper,
-                          open_network, f->rssi, ev->t_us);
+    /* The channel the network says it is on, where the beacon says: a strong
+     * one is heard a channel or two either side as well. */
+    prv_observe_beacon_on(&s_engine, f->a2, f->ssid, f->ssid_len, whisper,
+                          open_network, f->ap_channel ? f->ap_channel : f->channel,
+                          f->rssi, ev->t_us);
 }
 
 /* One judgement, shared by the turn (active) and the background. Caller
@@ -380,6 +393,11 @@ static void rival_evaluate(uint64_t now, uint32_t dt_ms, bool active)
     if (active || pharos_radio_ble_background_on()) {
         prv_listen(&s_engine, (uint64_t)dt_ms * 1000ull);
     }
+    /* ...and the Wi-Fi tools on the Wi-Fi receiver's clock, channel by
+     * channel: one that beacons on a channel nobody has been to lately has
+     * not gone quiet, it has not been listened to. See prv_listen_wifi(). */
+    prv_listen_wifi(&s_engine, pharos_radio_air_visited(RIVAL_WIFI_RECENT_MS),
+                    (uint64_t)dt_ms * 1000ull);
     prv_verdict_t v;
     prv_evaluate(&s_engine, now, &v);
     /* What is overheard asks; the turn judges; see rival_turn_edges. */
