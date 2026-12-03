@@ -369,8 +369,11 @@ void test_range_pair_spam(void)
                 t_storm = ev.t_us;
             }
             prompts++;
-            if (!seen[ev.u.ble.data[9]]) {
-                seen[ev.u.ble.data[9]] = true;
+            /* The action type, behind the flags byte - where a phone
+             * reads it, and where Rival now does. */
+            shaped = shaped && ev.u.ble.data[9] == 0xC0;
+            if (!seen[ev.u.ble.data[10]]) {
+                seen[ev.u.ble.data[10]] = true;
                 models++;
             }
         }
