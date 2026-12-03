@@ -2209,6 +2209,9 @@ void pharos_hud_splash(const char *version, bool fence_clean)
     show(s_batt_track, false);
     show(s_batt_fill, false);
     s_batt_last = -2;
+    /* The same for the pager's dots under the name: never there at boot,
+     * there on a replay. The next page to say where it is puts them back. */
+    pharos_hud_pager(-1);
 
     /* Sweep the ring closed once. Not repeated: a boot screen that loops
      * looks like a boot that has not finished. */
