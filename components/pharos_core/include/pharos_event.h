@@ -183,7 +183,10 @@ typedef struct {
 
 typedef struct {
     uint8_t addr[6];
-    uint8_t addr_type; /* public / random-static / RPA / NRPA */
+    /* 0 = public, anything else = random. That is all the radio is told.
+     * WHICH kind of random (static, resolvable, non-resolvable) is in the
+     * top two bits of the address itself. */
+    uint8_t addr_type;
     uint8_t adv_type;  /* ADV_IND, ADV_NONCONN_IND, SCAN_RSP ... */
     int8_t rssi;
     uint8_t data_len;

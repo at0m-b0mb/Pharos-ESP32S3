@@ -33,6 +33,9 @@ void pharos_sense_motion(pm_verdict_t *out);
 /* Steps counted since boot; 0 when there is no sensor. */
 uint32_t pharos_sense_steps(void);
 
+/* The last minute of movement, for the console: see pm_trace. */
+void pharos_sense_trace(pm_trace_t *out);
+
 /* Has the person carrying this moved meaningfully since `mark` steps?
  * Delegates to pm_has_travelled, including its rule that a board with no IMU
  * must not veto anything. */

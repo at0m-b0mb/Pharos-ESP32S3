@@ -315,8 +315,193 @@ static void test_motion_degenerate(void)
     CHECK(strstr(v.headline, "settling") != NULL, "and it says it is settling");
 }
 
+/* A WALK THAT WAS NOT COUNTED HAS TO BE EXPLAINABLE. A count of nought says
+ * nothing about why; the trace says how hard the device was being moved. */
+static void test_motion_trace_explains_a_missed_walk(void)
+{
+    banner("motion: the trace shows a walk too faint to count");
+    pm_engine_t e = {0};
+    pm_reset(&e);
+    pm_set_present(&e, true);
+    pm_trace_t tr;
+
+    /* Twenty seconds on a desk, then twenty of a shuffle whose swing (70 mg)
+     * is under the floor, then twenty of a firm walk. */
+    uint64_t t = T0;
+    t = feed(&e, t, 20.0, 0.0, 0.0, 4.0);
+    pm_trace(&e, &tr);
+    CHECK(tr.crossings == 0u && tr.soft_crossings == 0u, "a desk swings at nothing");
+    CHECK(tr.peak_mg[PM_TRACE_N - 1] < 30, "and its strongest swing is noise (%d)",
+          (int)tr.peak_mg[PM_TRACE_N - 1]);
+    CHECK(tr.bar_mg == PM_STEP_FLOOR, "with nothing to follow, the bar sits at the floor (%d)",
+          (int)tr.bar_mg);
+
+    t = feed(&e, t, 20.0, 1.8, 70.0, 4.0);
+    pm_verdict_t v;
+    pm_evaluate(&e, t, &v);
+    pm_trace(&e, &tr);
+    CHECK(v.steps == 0u, "a 70 mg shuffle is not counted (%u)", (unsigned)v.steps);
+    CHECK(tr.crossings == 0u, "because nothing cleared the bar");
+    CHECK(tr.peak_mg[PM_TRACE_N - 2] > 50 && tr.peak_mg[PM_TRACE_N - 2] < PM_STEP_FLOOR,
+          "and the trace shows the swing it had (%d mg)", (int)tr.peak_mg[PM_TRACE_N - 2]);
+
+    t = feed(&e, t, 20.0, 1.8, 320.0, 4.0);
+    pm_evaluate(&e, t, &v);
+    pm_trace(&e, &tr);
+    CHECK(v.steps >= 25u, "the firm walk is counted (%u)", (unsigned)v.steps);
+    CHECK(tr.crossings >= 30u && tr.paced >= 25u,
+          "and the trace agrees: %u over the bar, %u at a walking pace",
+          (unsigned)tr.crossings, (unsigned)tr.paced);
+    CHECK(tr.peak_mg[PM_TRACE_N - 2] > PM_STEP_THRESHOLD, "with the swing to show for it (%d)",
+          (int)tr.peak_mg[PM_TRACE_N - 2]);
+    CHECK(tr.bar_mg > PM_STEP_FLOOR && tr.bar_mg <= PM_STEP_THRESHOLD,
+          "the bar has risen with the walk, and no higher than it ever was (%d)",
+          (int)tr.bar_mg);
+    CHECK(tr.peak_hist[4] >= 30u && tr.peak_hist[0] + tr.peak_hist[1] + tr.peak_hist[2] == 0u,
+          "every swing is filed as a strong one (%u)", (unsigned)tr.peak_hist[4]);
+    CHECK(tr.gap_hist[1] >= 30u && tr.gap_hist[0] == 0u,
+          "and as a walking pace apart (%u)", (unsigned)tr.gap_hist[1]);
+    /* Oldest first: the desk has moved to the left of the walks. */
+    CHECK(tr.peak_mg[0] < 30, "oldest stretch first");
+
+    /* A gap (the sampler was not running) does not smear old peaks forward. */
+    t += 10ull * 60ull * 1000000ull;
+    t = feed(&e, t, 1.0, 0.0, 0.0, 4.0);
+    pm_trace(&e, &tr);
+    int worst = 0;
+    for (unsigned i = 0; i < PM_TRACE_N; i++) {
+        if (tr.peak_mg[i] > worst) worst = tr.peak_mg[i];
+    }
+    CHECK(worst < 60, "ten minutes later the old walk has left the trace (%d)", worst);
+    pm_trace(NULL, &tr);
+    pm_trace(&e, NULL);
+    CHECK(tr.crossings == 0u, "nothing to read reads as nothing");
+}
+
+/* THE WALK THE SCREEN ASKS FOR. The walk test shows its step count, so the
+ * device is held in front of the walker, and an arm takes the shock out of a
+ * footfall: 100 to 200 mg where a pocket gives 300 and more. Against a fixed
+ * 180 the count stayed at nought. */
+static void test_motion_a_gentle_walk_in_the_hand(void)
+{
+    banner("motion: a walk with the device held in the hand is counted");
+    static const double amp[] = { 110.0, 130.0, 160.0, 200.0 };
+    for (unsigned i = 0; i < sizeof amp / sizeof amp[0]; i++) {
+        pm_engine_t e = {0};
+        pm_reset(&e);
+        pm_set_present(&e, true);
+        uint64_t t = T0;
+        t = feed(&e, t, 5.0, 0.0, 0.0, 6.0);
+        t = feed(&e, t, 30.0, 1.7, amp[i], 12.0);
+        pm_verdict_t v;
+        pm_evaluate(&e, t, &v);
+        CHECK(v.state == PM_WALKING, "%.0f mg at a walking pace reads as walking (%s)", amp[i],
+              pm_state_name(v.state));
+        CHECK(v.steps >= 42u && v.steps <= 54u, "and about fifty-one steps are counted (%u)",
+              (unsigned)v.steps);
+        CHECK(pm_has_travelled(&e, 0), "which counts as having gone somewhere");
+    }
+
+    /* A firm walk straight into a gentle one: the bar lets go of the firm
+     * one within a couple of seconds and the gentle steps are counted. */
+    pm_engine_t e = {0};
+    pm_reset(&e);
+    pm_set_present(&e, true);
+    uint64_t t = T0;
+    t = feed(&e, t, 20.0, 1.8, 400.0, 10.0);
+    const uint32_t firm = e.steps;
+    t = feed(&e, t, 30.0, 1.7, 120.0, 10.0);
+    CHECK(e.steps - firm >= 38u, "a gentle walk after a firm one is still counted (%u)",
+          (unsigned)(e.steps - firm));
+
+    /* One footfall, two bumps: the heel and, smaller, the push-off. The
+     * second stays under the bar, so the step is one step and the rhythm is
+     * not broken by it. */
+    pm_reset(&e);
+    pm_set_present(&e, true);
+    t = T0;
+    const unsigned n = 30u * HZ;
+    for (unsigned k = 0; k < n; k++) {
+        const double s = (double)k / (double)HZ;
+        const double ph = fmod(s * 1.8, 1.0);        /* 0..1 through one step */
+        double a = 0.0;
+        if (ph < 0.20) a = 300.0 * sin(3.14159265 * ph / 0.20);
+        else if (ph > 0.45 && ph < 0.60) a = 110.0 * sin(3.14159265 * (ph - 0.45) / 0.15);
+        else a = -60.0;
+        pm_observe(&e, 0, 0, (int32_t)((double)PM_ONE_G + a), t);
+        t += DT_US;
+    }
+    CHECK(e.steps >= 44u && e.steps <= 58u, "two bumps to a footfall is still one step (%u)",
+          (unsigned)e.steps);
+}
+
+/* WHAT A LOWER BAR MUST NOT LET IN. Everything a seated or standing person
+ * does to a device in their hand is now over the bar some of the time. None
+ * of it has a walk's rhythm, and that is the only thing that ever made a
+ * step a step. */
+static void test_motion_a_lower_bar_admits_no_hand(void)
+{
+    banner("motion: the lower bar counts no fidget, tremor, sway or ride");
+    struct { double secs, hz, amp, noise; const char *what; } c[] = {
+        { 60.0, 6.0, 150.0, 10.0, "a gentle 6 Hz shake" },
+        { 60.0, 4.0, 120.0, 10.0, "a 4 Hz jiggle" },
+        { 60.0, 3.2, 200.0, 10.0, "a 3.2 Hz shake" },
+        { 60.0, 0.5, 150.0, 10.0, "a slow sway" },
+        { 60.0, 0.9, 200.0, 10.0, "a slower-than-walking rock" },
+        { 120.0, 0.0, 0.0, 45.0, "a held hand's tremor" },
+        { 120.0, 9.0, 110.0, 40.0, "road vibration" },
+    };
+    for (unsigned i = 0; i < sizeof c / sizeof c[0]; i++) {
+        pm_engine_t e = {0};
+        pm_reset(&e);
+        pm_set_present(&e, true);
+        uint64_t t = T0;
+        t = feed(&e, t, c[i].secs, c[i].hz, c[i].amp, c[i].noise);
+        pm_verdict_t v;
+        pm_evaluate(&e, t, &v);
+        CHECK(v.steps < 5u, "%s counts no steps (%u)", c[i].what, (unsigned)v.steps);
+        CHECK(v.state != PM_WALKING, "and is not walking (%s)", pm_state_name(v.state));
+    }
+
+    /* The bumpy ride again, at the strength the old bar never saw. */
+    pm_engine_t e = {0};
+    pm_reset(&e);
+    pm_set_present(&e, true);
+    uint64_t t = T0;
+    static const double jolt_hz[6] = { 1.2, 3.0, 0.9, 2.6, 1.7, 4.0 };
+    for (int m = 0; m < 20 * 40; m++) {
+        t = feed(&e, t, 1.5, jolt_hz[m % 6], 130.0, 50.0);
+    }
+    CHECK(e.steps < 20u, "twenty minutes of gentle jolts are not steps (%u)", (unsigned)e.steps);
+
+    /* Taps on the screen: sharp, over the bar, and at no steady pace. */
+    pm_reset(&e);
+    pm_set_present(&e, true);
+    t = T0;
+    uint32_t seed = 0x1234567u;
+    uint64_t next_tap = t + 400000ull;
+    for (unsigned k = 0; k < 120u * HZ; k++) {
+        double a = 0.0;
+        if (t >= next_tap && t < next_tap + 60000ull) {
+            a = 160.0;
+        } else if (t >= next_tap + 60000ull) {
+            seed = seed * 1664525u + 1013904223u;
+            next_tap = t + 250000ull + (uint64_t)((seed >> 8) % 1500u) * 1000ull;
+        }
+        pm_observe(&e, 0, 0, (int32_t)((double)PM_ONE_G + a), t);
+        t += DT_US;
+    }
+    CHECK(e.steps < 20u, "two minutes of tapping at the screen is not a walk (%u)",
+          (unsigned)e.steps);
+    /* (Whether two minutes of handling counts as "going somewhere" is the
+     * vehicle clause's question, not the step counter's, and is unchanged.) */
+}
+
 void test_motion(void)
 {
+    test_motion_trace_explains_a_missed_walk();
+    test_motion_a_gentle_walk_in_the_hand();
+    test_motion_a_lower_bar_admits_no_hand();
     test_motion_a_ride_is_not_a_walk();
     test_motion_absent_is_not_still();
     test_motion_desk_is_still();

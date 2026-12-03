@@ -33,6 +33,20 @@ static void set_mac(uint8_t m[6], uint8_t a, uint8_t b, uint8_t c, uint8_t d,
     m[0] = a; m[1] = b; m[2] = c; m[3] = d; m[4] = e; m[5] = f;
 }
 
+/* THE EVIL TWIN AT FULL INTENSITY KEEPS ITS FACTORY ADDRESS.
+ *
+ * The drill's copy sits on a made-up (locally administered) address, which
+ * is the one thing about it a detector can read off the address alone -
+ * and the one thing the cheapest rogue access point does not do: a
+ * development board flashed with a captive-portal sketch beacons from the
+ * address it left the factory with, under some maker's prefix. A drill
+ * that only ever shows the made-up address proves the detector against
+ * the easy half. Pushed all the way, the scenario sends the very same
+ * frames from a maker-issued address of a different maker than the real
+ * access point's. Everything below full intensity is the drill it always
+ * was, frame for frame. */
+#define TWIN_MAKER_ADDRESS 1000u
+
 void pr_range_init(pr_range_t *r, const pr_config_t *cfg)
 {
     if (!r || !cfg) {
@@ -47,6 +61,10 @@ void pr_range_init(pr_range_t *r, const pr_config_t *cfg)
      * victim client, an attacker, and a chatty phone. */
     set_mac(r->ap_bssid,   0xAC, 0x22, 0x0B, 0x10, 0x20, 0x30);
     set_mac(r->twin_bssid, 0x02, 0xDE, 0xAD, 0xBE, 0xEF, 0x01); /* locally admin */
+    if (cfg->scenario == PR_SCENARIO_EVIL_TWIN && cfg->intensity >= TWIN_MAKER_ADDRESS) {
+        /* The same copy on the address its radio was built with. */
+        set_mac(r->twin_bssid, 0x24, 0x0A, 0xC4, 0x10, 0x20, 0x31);
+    }
     set_mac(r->victim,     0x3C, 0x71, 0xBF, 0xAA, 0xBB, 0xCC);
     set_mac(r->attacker,   0x02, 0x66, 0x6E, 0x00, 0x00, 0x99);
     set_mac(r->phone,      0x9A, 0x11, 0x22, 0x33, 0x44, 0x55); /* randomised */

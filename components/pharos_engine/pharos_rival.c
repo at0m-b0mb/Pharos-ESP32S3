@@ -234,10 +234,33 @@ static bool pairing_code(const uint8_t *data, uint8_t len, uint8_t *code)
                 *code = p[5];
                 return true;
             }
-            /* Samsung EasySetup. */
-            if (company == 0x0075 && plen >= 5) {
-                *code = p[4];
-                return true;
+            /* Samsung EasySetup, in the two shapes that raise a dialog.
+             *
+             * Company 0x0075 alone is every Samsung television, phone and
+             * fridge announcing something unrelated, and the byte this used
+             * to take for the model is the same in every popup, so any
+             * number of forged products counted as one. The popups are told
+             * by the ten bytes that follow the company, and the model is
+             * what comes after them:
+             *
+             *   earbuds  42 09 81 02 14 15 03 21 01 09  MM MM 01 MM ...
+             *   watch    01 00 02 00 01 01 FF 00 00 43  MM
+             *
+             * Anything else from Samsung is not a request to pair. */
+            if (company == 0x0075) {
+                static const uint8_t k_buds[10] = { 0x42, 0x09, 0x81, 0x02, 0x14,
+                                                    0x15, 0x03, 0x21, 0x01, 0x09 };
+                static const uint8_t k_watch[10] = { 0x01, 0x00, 0x02, 0x00, 0x01,
+                                                     0x01, 0xFF, 0x00, 0x00, 0x43 };
+                if (plen >= 16 && memcmp(&p[2], k_buds, sizeof(k_buds)) == 0) {
+                    *code = (uint8_t)(p[12] ^ (uint8_t)(p[13] * 31u) ^
+                                      (uint8_t)(p[15] * 131u));
+                    return true;
+                }
+                if (plen >= 13 && memcmp(&p[2], k_watch, sizeof(k_watch)) == 0) {
+                    *code = p[12];
+                    return true;
+                }
             }
         }
         if (type == 0x16 && plen == 5) {
@@ -856,6 +879,14 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                          const uint8_t *adv, uint8_t adv_len, int8_t rssi,
                          uint64_t t_us)
 {
+    prv_observe_ble_adv_from(s, addr, false, name, adv, adv_len, rssi, t_us);
+}
+
+void prv_observe_ble_adv_from(prv_state_t *s, const uint8_t addr[6],
+                              bool addr_public, const char *name,
+                              const uint8_t *adv, uint8_t adv_len, int8_t rssi,
+                              uint64_t t_us)
+{
     if (!s || !addr) {
         return;
     }
@@ -906,11 +937,22 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
              * single payload is invisible to the diversity test below and
              * obvious here: real accessories keep an address for minutes,
              * these tools draw a fresh one per advertisement. */
+            /* Set when this address had just been sending another model:
+             * `was` is the one it dropped. See PRV_SPAM_MODELS. */
+            bool switched = false;
+            uint8_t was = 0;
             {
                 const uint32_t h = addr_hash(addr);
                 bool known = false;
                 for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
                     if (s->pair_addr_h[k] == h) {
+                        if (s->pair_addr_code[k] != code &&
+                            h_us >= s->pair_addr_us[k] &&
+                            h_us - s->pair_addr_us[k] <= PRV_SPAM_WINDOW_US) {
+                            switched = true;
+                            was = s->pair_addr_code[k];
+                        }
+                        s->pair_addr_code[k] = code;
                         /* The running rate is kept only from the lens's own
                          * scan: see pair_addr_prev for what thinning does to
                          * it. While only overhearing, the count below is
@@ -955,6 +997,7 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                         s->pair_addr_first_us[s->pair_n_addrs] = h_us;
                         s->pair_addr_win_us[s->pair_n_addrs] = h_us;
                         s->pair_addr_rate[s->pair_n_addrs] = 0;
+                        s->pair_addr_code[s->pair_n_addrs] = code;
                         s->pair_n_addrs++;
                     } else {
                         /* Full is itself the finding - a spammer produces far
@@ -973,6 +1016,7 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                         s->pair_addr_first_us[oldest] = h_us;
                         s->pair_addr_win_us[oldest] = h_us;
                         s->pair_addr_rate[oldest] = 0;
+                        s->pair_addr_code[oldest] = code;
                     }
                 }
             }
@@ -981,14 +1025,20 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
             for (uint8_t k = 0; k < s->pair_n_models; k++) {
                 if (s->pair_models[k] == code) {
                     s->pair_model_us[k] = h_us;
+                    if (switched) {
+                        s->pair_model_odd_us[k] = h_us;
+                    }
                     seen = true;
-                    break;
+                } else if (switched && s->pair_models[k] == was) {
+                    /* The model it dropped came from the same one sender. */
+                    s->pair_model_odd_us[k] = h_us;
                 }
             }
             if (!seen) {
                 if (s->pair_n_models < (uint8_t)(sizeof(s->pair_models))) {
                     s->pair_models[s->pair_n_models] = code;
                     s->pair_model_us[s->pair_n_models] = h_us;
+                    s->pair_model_odd_us[s->pair_n_models] = switched ? h_us : 0ull;
                     s->pair_n_models++;
                 } else {
                     /* Full: evict the stalest. A spammer cycles through more
@@ -1003,6 +1053,7 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
                     }
                     s->pair_models[oldest] = code;
                     s->pair_model_us[oldest] = h_us;
+                    s->pair_model_odd_us[oldest] = switched ? h_us : 0ull;
                 }
             }
         }
@@ -1016,6 +1067,23 @@ void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name
     if (kind == PRV_KIND_NONE) {
         const uint8_t nlen = name ? (uint8_t)strlen(name) : 0u;
         kind = prv_classify_name(name, nlen, true);
+    }
+    /* THE FLIPPER THAT IS BEING A KEYBOARD. In its remote-control profile
+     * it advertises the ordinary HID service and the name "Control <name>":
+     * neither the 0x308x service nor a name beginning "Flipper", so it was
+     * not seen at all - in the one mode where it types into somebody's
+     * computer. It still sends from its own PUBLIC address, and 0C:FA:22 is
+     * the block registered to its maker and to nobody else.
+     *
+     * Public only. This lens does not otherwise go by address prefixes,
+     * for the reason given at the top: a random address is whatever its
+     * sender chose, and one that happens to begin with these bytes says
+     * nothing. A public one is assigned. The two older blocks these units
+     * shipped on belong to the chip maker and are in every product built
+     * on that chip, so they are deliberately not here. */
+    if (kind == PRV_KIND_NONE && addr_public && addr[0] == 0x0Cu &&
+        addr[1] == 0xFAu && addr[2] == 0x22u) {
+        kind = PRV_KIND_FLIPPER;
     }
     if (kind == PRV_KIND_NONE) {
         return; /* an ordinary Bluetooth device is not this lens' business */
@@ -1555,15 +1623,41 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
          * once or twice and dropped, a device keeps sending from its own.
          * (At the engine's start every device in a cafe is first heard at
          * once; this is what keeps that from reading as churn.) */
+        /* WHICH MODELS CAME FROM A SENDER NO ACCESSORY BEHAVES LIKE - see
+         * PRV_SPAM_MODELS. One bit per code, so a model both switched to
+         * and sent from a thrown-away address is still one model. */
+        uint8_t odd[32];
+        memset(odd, 0, sizeof(odd));
+        for (uint8_t k = 0; k < s->pair_n_models; k++) {
+            if (s->pair_model_odd_us[k] && h_now >= s->pair_model_odd_us[k] &&
+                h_now - s->pair_model_odd_us[k] <= PRV_SPAM_WINDOW_US) {
+                odd[s->pair_models[k] >> 3] |= (uint8_t)(1u << (s->pair_models[k] & 7u));
+            }
+        }
         for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
-            /* ...and DROPPED: quiet for a second. See PRV_CHURN_QUIET_US. */
-            if (s->pair_addr_h[k] && h_now >= s->pair_addr_first_us[k] &&
+            /* First heard inside the window, this turn, and DROPPED: quiet
+             * for a second. See PRV_CHURN_QUIET_US. */
+            const bool dropped =
+                s->pair_addr_h[k] && h_now >= s->pair_addr_first_us[k] &&
                 h_now - s->pair_addr_first_us[k] <= PRV_SPAM_WINDOW_US &&
                 s->pair_addr_first_us[k] >= s->pair_floor_us &&
                 h_now >= s->pair_addr_us[k] &&
-                h_now - s->pair_addr_us[k] >= PRV_CHURN_QUIET_US &&
-                s->pair_addr_cnt[k] <= 3u) {
+                h_now - s->pair_addr_us[k] >= PRV_CHURN_QUIET_US;
+            if (dropped && s->pair_addr_cnt[k] <= 3u) {
                 out->pair_addrs++;
+            }
+            /* For the model it carried, how LONG it was used is the test,
+             * not how often: a tool that holds each address for a third of
+             * a second is heard on it a dozen times. */
+            if (dropped && s->pair_addr_us[k] >= s->pair_addr_first_us[k] &&
+                s->pair_addr_us[k] - s->pair_addr_first_us[k] <= PRV_CHURN_QUIET_US) {
+                odd[s->pair_addr_code[k] >> 3] |=
+                    (uint8_t)(1u << (s->pair_addr_code[k] & 7u));
+            }
+        }
+        for (unsigned b = 0; b < sizeof(odd) * 8u; b++) {
+            if (odd[b >> 3] & (1u << (b & 7u))) {
+                out->pair_fakes++;
             }
         }
         const uint32_t win_s =
@@ -1620,7 +1714,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
      * address hammering - because an iOS-targeted flood varies neither of the
      * first two and was scored QUIET while raising dialogs 22 times a second. */
     const bool pair_spam = (out->pair_advs >= PRV_SPAM_ADVS) &&
-                           (out->pair_models >= PRV_SPAM_MODELS ||
+                           (out->pair_fakes >= PRV_SPAM_MODELS ||
                             out->pair_addrs >= PRV_SPAM_ADDRS ||
                             out->pair_worst_addr >= PRV_SPAM_PAIR_RATE);
 

@@ -28,8 +28,12 @@
  * design flaw the whole Reaver family exploits, and it is still switched on in
  * a great many domestic routers.
  *
- * Three attributes decide whether a given access point is exposed to it, and
- * all three are in the beacon:
+ * Three attributes decide whether a given access point is exposed to it.
+ * Some access points put all three in the beacon. Many do not: the WSC
+ * specification gives a beacon only Version, State, the lock and the
+ * selected-registrar fields, and keeps Config Methods and the model for the
+ * probe response - which is why pwps_seen_t below goes on listening to probe
+ * responses after a beacon has had nothing to say.
  *
  *   - CONFIG METHODS says whether a PIN method (label, display or keypad) is
  *     offered at all. Push-button only is not vulnerable to this.
@@ -128,6 +132,45 @@ bool pwps_pin_exposed(const pwps_info_t *w);
 /* "TP-LINK Archer C7", into `buf`. Falls back to whichever parts exist, and
  * writes an empty string when none do. */
 const char *pwps_model(const pwps_info_t *w, char *buf, unsigned cap);
+
+/* WHO HAS ALREADY INTRODUCED THEMSELVES.
+ *
+ * A beacon arrives ten times a second and a model never changes, so each
+ * access point is announced once, not ten times a second. What "once" has to
+ * mean took a second look: the first version marked an access point as done
+ * the moment a WPS element was merely PRESENT. A beacon that carries the
+ * element but not the model or the config methods (the common shape, see
+ * the top of this file) then closed the door on the probe response that
+ * does carry them, and "WPS PIN" could never be said of that access point.
+ *
+ * So there are three things to know about an address, not one:
+ *   EMPTY    its element has had nothing to say so far. Its beacons are not
+ *            parsed again (ten a second, and they will not change), its
+ *            probe responses are.
+ *   PARTIAL  it has been announced, without config methods. A probe
+ *            response that brings them is announced once more.
+ *   FULL     nothing further is wanted.
+ *
+ * The table is small and fixed. When it is full, an EMPTY row gives way to
+ * an access point that has something to say; nothing else is evicted. */
+#define PWPS_SEEN_N 24
+enum { PWPS_SEEN_EMPTY = 1, PWPS_SEEN_PARTIAL = 2, PWPS_SEEN_FULL = 3 };
+typedef struct {
+    uint8_t bssid[PWPS_SEEN_N][6];
+    uint8_t state[PWPS_SEEN_N];
+    uint8_t n;
+} pwps_seen_t;
+
+void pwps_seen_reset(pwps_seen_t *t);
+
+/* Is this frame's WPS element worth parsing? `is_beacon` false means a
+ * probe response. */
+bool pwps_seen_want(const pwps_seen_t *t, const uint8_t bssid[6], bool is_beacon);
+
+/* The element was parsed. Records what was learned and returns true when
+ * it should be announced: it says something (a model, a maker, a PIN
+ * exposure) that this address has not said already. */
+bool pwps_seen_note(pwps_seen_t *t, const uint8_t bssid[6], const pwps_info_t *w);
 
 #ifdef __cplusplus
 }

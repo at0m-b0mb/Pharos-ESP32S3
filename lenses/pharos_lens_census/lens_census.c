@@ -844,17 +844,21 @@ static bool k_census_expand(unsigned row, unsigned sub,
         return true;
     case 13:
         if (!(v.notes & (PC_NOTE_TRANSITION | PC_NOTE_THIN | PC_NOTE_HIDDEN |
-                         PC_NOTE_OWE | PC_NOTE_ENTERPRISE))) {
+                         PC_NOTE_OWE | PC_NOTE_ENTERPRISE | PC_NOTE_TWO_SENDERS))) {
             return false;
         }
+        /* Two senders first: the other notes describe the network, this
+         * one says somebody else is using its address. */
         snprintf(out->left, sizeof(out->left), "%.25s",
-                 (v.notes & PC_NOTE_TRANSITION) ? "WPA3 falls back to WPA2"
+                 (v.notes & PC_NOTE_TWO_SENDERS) ? "two senders, one address"
+               : (v.notes & PC_NOTE_TRANSITION) ? "WPA3 falls back to WPA2"
                : (v.notes & PC_NOTE_OWE)        ? "encrypted, open to all"
                : (v.notes & PC_NOTE_ENTERPRISE) ? "802.1X: keys per user"
                : (v.notes & PC_NOTE_THIN)       ? "graded on few beacons"
                                                 : "hiding a name is not it");
         snprintf(out->right, sizeof(out->right), "note");
-        out->tone = (v.notes & (PC_NOTE_TRANSITION | PC_NOTE_THIN))
+        out->tone = (v.notes & PC_NOTE_TWO_SENDERS) ? PHAROS_TONE_BAD
+                  : (v.notes & (PC_NOTE_TRANSITION | PC_NOTE_THIN))
                         ? PHAROS_TONE_WARN
                         : PHAROS_TONE_DIM;
         return true;
@@ -966,7 +970,8 @@ static bool k_twin_display(struct pharos_lens_display *o)
 
     /* Three heuristics and one measurement. The fourth chip is lit only by
      * something the attacker cannot choose: a BSSID whose crystal changed
-     * rate is a BSSID with a different radio behind it. */
+     * rate, or that shows two clocks at once, is a BSSID with a different
+     * radio behind it. */
     o->families = (uint8_t)(v.families |
                             (psk_any_changed(&s_skew) ? (1u << 3) : 0u));
     o->fam_label[0] = "POSTURE";
@@ -1039,7 +1044,13 @@ static bool k_twin_row(unsigned index, struct pharos_lens_row *out)
     if (index == 0u) {
         psk_verdict_t k;
         snprintf(out->left, sizeof(out->left), "clock behind name");
-        if (psk_first_changed(&s_skew, &k, 0)) {
+        if (psk_first_changed(&s_skew, &k, 0) && k.two_clocks && !k.changed) {
+            /* Two timelines at once behind one address. Neither rate could
+             * be measured - each beacon of one interrupts the other - so
+             * there are no numbers to show, only the fact. */
+            snprintf(out->right, sizeof(out->right), "two at once");
+            out->tone = PHAROS_TONE_BAD;
+        } else if (psk_first_changed(&s_skew, &k, 0)) {
             /* Clamped so the width is provable; two crystals tens of ppm
              * apart is the interesting case and it fits easily. */
             int a = k.from_ppm;

@@ -153,52 +153,13 @@ static void sentinel_event(const pharos_event_t *ev)
     if (!ap) {
         return;
     }
-    ap->beacons++;
-    ap->rssi = f->rssi;
-    ap->channel = f->ap_channel ? f->ap_channel : f->channel; /* the AP's own */
-    ap->privacy = (f->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0; /* the capability bit */
-
-    /* Name and posture, now that the hot path carries them. Before v1.13.0
-     * this record was left empty and the grading engines - which correctly
-     * refuse to grade what they cannot see - returned nothing at all. */
-    if (f->ssid_len) {
-        const uint8_t n = f->ssid_len > PC_SSID_MAX ? PC_SSID_MAX : f->ssid_len;
-        memcpy(ap->ssid, f->ssid, n);
-        ap->ssid[n] = '\0';
-        ap->ssid_len = n;
-        ap->hidden = false;
-    } else if (ap->ssid_len == 0) {
-        ap->hidden = true; /* beaconing without a name */
-    }
-    if (f->rsn_flags & PHAROS_RSN_F_PRESENT) {
-        ap->rsn.has_rsn = true;
-        ap->rsn.mfp_capable  = (f->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE) != 0;
-        ap->rsn.mfp_required = (f->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) != 0;
-        ap->rsn.has_sae = (f->rsn_flags & PHAROS_RSN_F_SAE) != 0;
-        ap->rsn.has_psk = (f->rsn_flags & PHAROS_RSN_F_PSK) != 0;
-        ap->rsn.has_owe = (f->rsn_flags & PHAROS_RSN_F_OWE) != 0;
-        /* An RSN element means a modern cipher suite in practice; TKIP-only
-         * networks are vanishingly rare and would need the full pairwise list
-         * to prove, so this is left as CCMP rather than guessed at. */
-        /* The ciphers and the AKM, from the frame. "An RSN element means
-         * CCMP" graded WPA2 mixed mode as pure CCMP. */
-        ap->tkip_pairwise = (f->sec_flags & PHAROS_SEC_F_TKIP) != 0;
-        ap->ccmp_pairwise = (f->sec_flags & PHAROS_SEC_F_CCMP) != 0 ||
-                            !(f->sec_flags & PHAROS_SEC_F_TKIP);
-        ap->akm_8021x = (f->sec_flags & PHAROS_SEC_F_AKM_8021X) != 0;
-    }
-    if (f->sec_flags & PHAROS_SEC_F_WPA1_IE) {
-        ap->wpa1_ie = true;
-    }
-    /* Sticky: some routers put WPS in their probe responses and not their
-     * beacons (or the reverse), and re-reading it per frame swung the grade
-     * seven points back and forth - Sentinel called that a downgrade. */
-    if (f->rsn_flags & PHAROS_RSN_F_WPS) {
-        ap->wps_present = true;
-    }
-    if (f->flags & PHAROS_DOT11_F_MFP_SEEN) {
-        ap->rsn.mfp_capable = true;
-    }
+    /* The same reading of a beacon that Census makes, by the same code.
+     * This lens used to keep its own copy, and the copy only ever added
+     * protection to a row: a network that went from WPA2 to open kept its
+     * RSN flags here, so the one change this lens exists to report was the
+     * one it could not see. Name, posture (which follows what the network
+     * is sending now) and WPS (which stays once heard) are all in there. */
+    pc_ap_observe(ap, f);
 
     /* Filled - now it may be seen. See table_slot(). */
     if (is_new) {
@@ -325,6 +286,8 @@ bool pharos_lens_sentinel_report(char *buf, size_t cap, prt_redact_t redact, uin
         prt_obj_begin(&w, "baseline");
         prt_bool(&w, "adopted", s_baseline.adopted);
         prt_u32(&w, "networks", s_baseline.n);
+        /* More radios than it holds: "new" is then not reported at all. */
+        prt_bool(&w, "truncated", s_baseline.truncated);
         prt_obj_end(&w);
 
         prt_obj_begin(&w, "verdict");
@@ -423,6 +386,13 @@ static bool k_sentinel_row(unsigned index, struct pharos_lens_row *out)
     switch (index) {
     case 0:
         snprintf(out->left, sizeof(out->left), "new networks");
+        if (v.notes & PS_NOTE_BASELINE_CUT) {
+            /* The baseline could not hold every radio that was here, so a
+             * radio it does not know is not known to be new. A zero in
+             * green would say otherwise. */
+            snprintf(out->right, sizeof(out->right), "can't tell");
+            out->tone = PHAROS_TONE_DIM; return true;
+        }
         snprintf(out->right, sizeof(out->right), "%u", (unsigned)v.n_new);
         out->tone = v.n_new ? PHAROS_TONE_WARN : PHAROS_TONE_GOOD; return true;
     case 1:
@@ -450,6 +420,14 @@ static bool k_sentinel_row(unsigned index, struct pharos_lens_row *out)
     case 6:
         snprintf(out->left, sizeof(out->left), "findings total");
         snprintf(out->right, sizeof(out->right), "%u", (unsigned)v.n_findings);
+        out->tone = PHAROS_TONE_DIM; return true;
+    case 7:
+        /* A fact, not a finding: whether WPS is heard depends on whether a
+         * probe response happened to be caught, and counting it as a drop
+         * in security accused routers that had not changed. */
+        if (!(v.notes & PS_NOTE_WPS_HEARD)) return false;
+        snprintf(out->left, sizeof(out->left), "WPS heard since");
+        snprintf(out->right, sizeof(out->right), "note");
         out->tone = PHAROS_TONE_DIM; return true;
     default: return false;
     }

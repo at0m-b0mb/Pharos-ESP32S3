@@ -403,6 +403,12 @@ static bool k_roster_expand(unsigned row, unsigned sub,
         if (d.vendor) {
             snprintf(out->right, sizeof(out->right), "%.11s", d.vendor);
             out->tone = PHAROS_TONE_NEUTRAL;
+        } else if (d.static_addr) {
+            /* A random address that is not a private one: there is no maker
+             * in it to look up, and it is not the device protecting itself
+             * either, so neither "private" nor a green tick is earned. */
+            snprintf(out->right, sizeof(out->right), "%.11s", "not stated");
+            out->tone = PHAROS_TONE_DIM;
         } else if (d.randomised_mac) {
             /* NOT "unknown". There is no manufacturer to look up because the
              * address is randomised, and that is a fact about the device, not
@@ -426,18 +432,24 @@ static bool k_roster_expand(unsigned row, unsigned sub,
          * life, a randomised one is discarded within the hour. Printing the
          * octets without saying which invites somebody to write them down. */
         snprintf(out->left, sizeof(out->left), "%s",
-                 d.randomised_mac ? "address (rotates)" : "address");
+                 (d.randomised_mac && !d.static_addr) ? "address (rotates)"
+                                                      : "address");
         snprintf(out->right, sizeof(out->right), "%02x:%02x:%02x", d.mac[3],
                  d.mac[4], d.mac[5]);
         out->tone = PHAROS_TONE_DIM;
         return true;
     case 3:
         snprintf(out->left, sizeof(out->left), "address is");
+        /* Three answers, not two. A static random address is random only in
+         * how it was chosen: it does not change, so it gets the warning a
+         * burned-in one gets, under its own name. */
         snprintf(out->right, sizeof(out->right), "%s",
-                 d.randomised_mac ? "random" : "FIXED");
+                 d.static_addr ? "STATIC"
+                               : d.randomised_mac ? "random" : "FIXED");
         /* Randomised is the good case, and it is worth a green tick so
          * somebody can see which of their devices are protecting themselves. */
-        out->tone = d.randomised_mac ? PHAROS_TONE_GOOD : PHAROS_TONE_WARN;
+        out->tone = (d.randomised_mac && !d.static_addr) ? PHAROS_TONE_GOOD
+                                                         : PHAROS_TONE_WARN;
         return true;
     case 4:
         snprintf(out->left, sizeof(out->left), "heard on");

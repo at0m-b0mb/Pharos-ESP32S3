@@ -177,6 +177,7 @@ static uint32_t s_drill_fed;
 static uint32_t s_drill_unheard; /* Bluetooth sent while no scan was open */
 static bool s_item_drill[PSG_MAX]; /* this finding came from a drill      */
 static uint64_t s_drill_clear_us;  /* a stop asked for: clear at this time */
+static uint64_t s_drill_carry_us;  /* an earlier drill's clear, put off by a new one */
 static void drill_clear_now(void);
 
 bool pharos_ui_drill_running(void) { return s_drill_on; }

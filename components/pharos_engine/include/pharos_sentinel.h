@@ -12,8 +12,9 @@
  *
  *   NEW        a BSSID that was not in the baseline
  *   MISSING    a baseline BSSID that is no longer heard
- *   DOWNGRADE  same BSSID, materially weaker security than baseline
- *   UPGRADE    same BSSID, stronger than baseline (good news, still a change)
+ *   DOWNGRADE  same BSSID, asking for less than at baseline (no key, no
+ *              802.11w, a weaker key exchange or cipher)
+ *   UPGRADE    same BSSID, asking for more (good news, still a change)
  *   MOVED      same BSSID, different channel
  *   RENAMED    same BSSID, different SSID
  *
@@ -46,7 +47,14 @@
 extern "C" {
 #endif
 
-#define PS_MAX_BASELINE 48
+/* As many radios as the table a baseline is adopted from can hold (the
+ * lens keeps 64). It held 48, so in a place with more than 48 radios in
+ * view the rest were reported as NEW the moment the baseline was adopted,
+ * and which ones depended on table order. If it is ever outgrown anyway -
+ * a second table's worth learned in the minute after adopting - the
+ * baseline says so (`truncated`) and NEW is not reported at all: a radio
+ * that is merely not remembered is not a radio that arrived. */
+#define PS_MAX_BASELINE 64
 #define PS_MAX_FINDINGS 32
 
 typedef enum {
@@ -71,6 +79,10 @@ typedef enum {
 #define PS_NOTE_THIN_SWEEP  (1u << 1) /* hopping: MISSING is unreliable */
 #define PS_NOTE_FULL        (1u << 2) /* more findings than we can hold */
 #define PS_NOTE_SSID_REUSE  (1u << 3) /* a newcomer wears a known SSID  */
+#define PS_NOTE_BASELINE_CUT (1u << 4) /* more radios than the baseline holds:
+                                        * NEW cannot be told and is not reported */
+#define PS_NOTE_WPS_HEARD   (1u << 5) /* WPS heard now, not at adoption: a
+                                        * note, never a downgrade          */
 
 typedef struct {
     uint16_t dwell_permil; /* how much of the band this sweep heard */
@@ -83,6 +95,13 @@ typedef struct {
     uint8_t ssid_len;
     uint8_t channel;
     uint8_t grade_score;   /* pc_grade() score at adoption          */
+    /* The same grade with WPS left out of it: what the network ASKS FOR
+     * (key, 802.11w, cipher), which is what a downgrade is decided on.
+     * Whether a WPS element was heard depends on whether some phone
+     * happened to make the router answer a probe during the sweep, so on
+     * the full score an unchanged router read as seven points weaker. */
+    uint8_t posture_score;
+    bool wps;              /* a WPS element had been heard          */
     bool mfp;              /* had protected management frames       */
     bool open;             /* needed no key                         */
     /* Whether pc_grade() actually graded it. An AP heard fewer than three
@@ -97,6 +116,7 @@ typedef struct {
     ps_record_t aps[PS_MAX_BASELINE];
     unsigned n;
     bool adopted;
+    bool truncated;        /* there were more radios than fit       */
     uint64_t adopted_us;
 } ps_baseline_t;
 

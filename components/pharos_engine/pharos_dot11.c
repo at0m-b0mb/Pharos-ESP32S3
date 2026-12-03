@@ -154,6 +154,14 @@ bool pharos_dot11_reason(const uint8_t *buf, size_t len, const pharos_ev_dot11_t
     if (!carries || len < DOT11_HDR_MIN + 2u) {
         return false;
     }
+    /* A protected disconnect has no readable reason. The eight bytes after
+     * the header are the cipher's own (packet number, key id) and the reason
+     * code lies encrypted behind them, so the two bytes at this offset are
+     * the low end of a counter: frame number 7 read as "reason 7", the most
+     * common code in every flood, and the next frame as reason 8. */
+    if (hdr->flags & PHAROS_DOT11_F_PROTECTED) {
+        return false;
+    }
     *out_reason = rd16(buf + DOT11_HDR_MIN);
     return true;
 }
@@ -220,6 +228,50 @@ bool pharos_dot11_has_vendor_ie(const uint8_t *body, size_t len, size_t start,
     }
 }
 
+bool pharos_dot11_wpa1_pairwise(const uint8_t *body, size_t len, size_t start,
+                                bool *tkip, bool *ccmp)
+{
+    if (tkip) *tkip = false;
+    if (ccmp) *ccmp = false;
+    if (!body) {
+        return false;
+    }
+    size_t off = start;
+    for (;;) {
+        uint8_t vlen = 0;
+        const uint8_t *v = pharos_dot11_find_ie_from(body, len, off, 221u, &vlen);
+        if (!v) {
+            return false;
+        }
+        if (vlen >= 4u && v[0] == 0x00 && v[1] == 0x50 && v[2] == 0xF2 && v[3] == 0x01) {
+            /* OUI and type 4, version 2, group cipher 4, pairwise count 2,
+             * then that many four-byte suites. */
+            if (vlen == 6u || vlen == 10u) {
+                if (tkip) *tkip = true; /* nothing listed: the default */
+                return true;
+            }
+            if (vlen < 12u) {
+                return true; /* cut short */
+            }
+            unsigned n = (unsigned)v[10] | ((unsigned)v[11] << 8);
+            const unsigned room = ((unsigned)vlen - 12u) / 4u;
+            if (n > room) {
+                n = room; /* believe the bytes, not the count */
+            }
+            for (unsigned i = 0; i < n; i++) {
+                const uint8_t *s = v + 12u + 4u * i;
+                if (s[0] != 0x00 || s[1] != 0x50 || s[2] != 0xF2) {
+                    continue;
+                }
+                if (s[3] == 0x02 && tkip) *tkip = true;
+                if (s[3] == 0x04 && ccmp) *ccmp = true;
+            }
+            return true;
+        }
+        off = (size_t)(v - body) + vlen;
+    }
+}
+
 bool pharos_dot11_rsn(const uint8_t *body, size_t len, pharos_rsn_t *out)
 {
     if (!out) {
@@ -272,11 +324,15 @@ bool pharos_dot11_rsn(const uint8_t *body, size_t len, pharos_rsn_t *out)
         /* 00-0F-AC AKM selectors. PSK and its FT / SHA-256 variants are
          * one posture; so are SAE and FT-SAE; 802.1X and its variants are
          * enterprise. Every corporate SSID and every FT-PSK mesh read as
-         * "unrecognised authentication - not graded" before this. */
+         * "unrecognised authentication - not graded" before this.
+         *
+         * 24 and 25 are SAE again, with the key length following the group
+         * (SAE-EXT-KEY and its FT form): what a WPA3 network that has moved
+         * past the 2018 suites advertises, sometimes as its only one. */
         if (s[0] == 0x00 && s[1] == 0x0F && s[2] == 0xAC) {
             switch (s[3]) {
             case 2: case 4: case 6:            out->has_psk = true;   break;
-            case 8: case 9:                    out->has_sae = true;   break;
+            case 8: case 9: case 24: case 25:  out->has_sae = true;   break;
             case 18:                           out->has_owe = true;   break;
             case 1: case 3: case 5: case 11: case 12: case 13:
                                                out->has_8021x = true; break;
@@ -330,7 +386,16 @@ bool pharos_dot11_eapol(const uint8_t *buf, size_t len, pharos_eapol_t *out)
     }
 
     /* Header length: 24, plus 6 for the 4-address (WDS) form, plus 2 for the
-     * QoS control field that the QoS data subtypes carry. */
+     * QoS control field that the QoS data subtypes carry.
+     *
+     * Plus 4 more when a QoS frame has frame-control bit 15 set. On a QoS
+     * data frame that bit is "+HTC": an HT Control field follows the QoS
+     * control field, and the LLC header starts four bytes later than this
+     * walk used to look. On a frame WITHOUT QoS control the same bit is the
+     * old strictly-ordered flag and nothing follows it, so it is only ever
+     * honoured together with the QoS subtype bit. A frame that sets it and
+     * carries no such field is not one the standard describes; it fails the
+     * LLC test below and is ignored, as any frame that does not parse is. */
     size_t off = 24u;
     const bool to_ds = (fc1 & 0x01u) != 0;
     const bool from_ds = (fc1 & 0x02u) != 0;
@@ -339,6 +404,9 @@ bool pharos_dot11_eapol(const uint8_t *buf, size_t len, pharos_eapol_t *out)
     }
     if (subtype & 0x08u) {
         off += 2u;
+        if (fc1 & 0x80u) {
+            off += 4u;
+        }
     }
 
     /* LLC/SNAP: AA AA 03 00 00 00, then the ethertype. 0x888E is EAPOL. */

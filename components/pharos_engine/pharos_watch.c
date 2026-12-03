@@ -94,6 +94,13 @@ static pw_ap_t *ap_lookup(const pw_engine_t *e, const uint8_t *bssid)
     return NULL;
 }
 
+/* An access point this receiver has actually heard introduce itself. */
+static const pw_ap_t *ap_known(const pw_engine_t *e, const uint8_t *bssid)
+{
+    const pw_ap_t *ap = ap_lookup(e, bssid);
+    return (ap && ap->beacons > 0) ? ap : NULL;
+}
+
 static pw_ap_t *ap_admit(pw_engine_t *e, const uint8_t *bssid, uint64_t t_us)
 {
     pw_ap_t *slot = ap_lookup(e, bssid);
@@ -135,6 +142,7 @@ static pw_slot_t *slot_for(pw_engine_t *e, uint32_t sec)
         s->sec = sec;
         s->disconnects = 0;
         s->rejoins = 0;
+        s->rejoins_since = 0;
     }
     return s;
 }
@@ -235,6 +243,35 @@ static uint32_t ap_seq_bound(const pw_ap_t *ap, uint32_t elapsed_ms)
     return ((rate * elapsed_ms) / 1000u) * 4u + 96u;
 }
 
+/* HOW FAR BEHIND THE NEWEST BEACON A RETRY MAY HONESTLY SIT.
+ *
+ * A retransmission keeps the number its first attempt was given - that is
+ * what the retry bit is for - and beacons go out on schedule whatever is
+ * being retried. So a disconnect to a client that has gone, first sent just
+ * before a beacon, has every later retry "behind a beacon we already heard",
+ * and three of those were hard evidence against a healthy access point.
+ *
+ * The allowance is what the counter can move while one frame is still being
+ * retried. The standard's seven attempts, with the contention window
+ * doubling to its limit, come to some 50 ms of backoff and airtime: half a
+ * beacon interval, so in clean air ONE beacon can fall inside a train.
+ * Drivers that try sixteen times, and air busy enough to freeze the backoff,
+ * stretch that over a second. Two beacon intervals, then: the two beacons
+ * themselves, plus whatever else the access point numbered in that time, at
+ * the same four-times-the-peak rate ap_seq_bound() allows it.
+ *
+ * It is NOT an exemption. The sender writes the retry bit, so a frame that
+ * carries it is still judged - only against a counter a few steps older. An
+ * injector on its own counter is nowhere near that and gains nothing by
+ * setting the bit. */
+#define PW_RETRY_TRAIN_MS 205u /* two beacon intervals of 102.4 ms */
+
+static uint32_t ap_retry_slack(const pw_ap_t *ap)
+{
+    const uint32_t rate = ap->seq_rate_peak;
+    return ((rate * PW_RETRY_TRAIN_MS) / 1000u) * 4u + 2u;
+}
+
 void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
 {
     if (!e || !f || f->type != PHAROS_FT_MGMT) {
@@ -317,7 +354,9 @@ void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
     /* --- the rejoin stampede: did anybody actually get knocked off? ---- */
     if (f->subtype == PHAROS_ST_AUTH || f->subtype == PHAROS_ST_ASSOC_REQ ||
         f->subtype == PHAROS_ST_REASSOC_REQ) {
-        slot_for(e, sec)->rejoins++;
+        pw_slot_t *s = slot_for(e, sec);
+        s->rejoins++;
+        s->rejoins_since++;
         return;
     }
 
@@ -330,7 +369,11 @@ void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
     /* Counted in per-second slots rather than by walking the hit ring, so a
      * flood large enough to overflow the ring still produces a truthful rate.
      * The ring only ever answers "what shape". */
-    slot_for(e, sec)->disconnects++;
+    {
+        pw_slot_t *s = slot_for(e, sec);
+        s->disconnects++;
+        s->rejoins_since = 0; /* whatever rejoined so far came BEFORE this */
+    }
     e->hit_total++;
 
     /* THE BACKWARD HALF OF THE ORDER TEST. A frame claiming this BSSID whose
@@ -345,7 +388,14 @@ void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
         if (seq_unjudgeable(bound)) {
             claimed->unjudged_sec = (uint32_t)(t_us / 1000000ull);
         }
-        if (!seq_plausible(claimed->last_beacon_seq, f->seq, bound)) {
+        bool out_of_order =
+            !seq_plausible(claimed->last_beacon_seq, f->seq, bound);
+        if (out_of_order && (f->flags & PHAROS_DOT11_F_RETRY) &&
+            (uint32_t)seq_ahead(f->seq, claimed->last_beacon_seq) <=
+                ap_retry_slack(claimed)) {
+            out_of_order = false; /* a retry, first sent a beacon or two ago */
+        }
+        if (out_of_order) {
             ap_age_violations(claimed, t_us);
             if (claimed->seq_back < 0xFFFFu) {
                 claimed->seq_back++;
@@ -369,6 +419,11 @@ void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
     h->rssi = f->rssi;
     h->channel = f->channel;
     h->flags = f->flags;
+    /* Addressed to the network it names, by somebody else: a station
+     * speaking to its access point. See PW_HIT_TO_BSSID. */
+    h->form = (mac_eq(f->a3, f->a1) && !mac_eq(f->a3, f->a2) &&
+               !mac_is_broadcast(f->a1))
+                  ? PW_HIT_TO_BSSID : 0u;
 
     e->hit_head = (uint16_t)((e->hit_head + 1) % PW_MAX_HITS);
     if (e->hit_count < PW_MAX_HITS) {
@@ -467,6 +522,127 @@ void pw_history(const pw_engine_t *e, uint64_t now_us,
 
 /* ---- scoring -------------------------------------------------------- */
 
+/* IS THIS A DISCONNECT THAT IS SENT IN THE CLEAR ON EVERY NETWORK?
+ *
+ * Management frame protection needs a key, and some disconnects are about
+ * there not being one. Reasons 6 and 7 ("class 2/3 frame from a station that
+ * is not authenticated / associated") go to a station the access point has
+ * no key for: a WPA3 router answering a phone's stale association. And a join
+ * that fails BEFORE the keys exist ends the same way: the access point gives
+ * up on the handshake (15), on 802.1X (23), or drops the half-made
+ * association with the code it falls back to when it has no better one (2).
+ * One device with an old password made a healthy router that requires
+ * protection produce an "impossible" frame every few seconds.
+ *
+ * Only a UNICAST one. A broadcast disconnect has no such excuse - the group
+ * key protects it - so the caller never asks this about one. */
+static bool reason_needs_no_key(uint16_t reason)
+{
+    return reason == 2u || reason == 6u || reason == 7u || reason == 15u ||
+           reason == 23u;
+}
+
+/* What one transmitter's disconnects look like inside the window. */
+typedef struct {
+    uint32_t hits;
+    int32_t rssi_sum;
+    uint32_t unprotected;
+    uint32_t unexcused;  /* ...of those, the ones a key should have covered */
+    uint32_t nonretry;
+    uint32_t as_network; /* frames NOT in the station-to-access-point form */
+    unsigned n_seqs;     /* distinct sequence values, retries left out     */
+} pw_tally_t;
+
+static void tally_source(const pw_engine_t *e, uint64_t start_us,
+                         const uint8_t *src, pw_tally_t *t)
+{
+    uint16_t seqs[16];
+    memset(t, 0, sizeof(*t));
+    for (unsigned i = 0; i < e->hit_count; i++) {
+        const unsigned idx =
+            (unsigned)((e->hit_head + PW_MAX_HITS - 1 - i) % PW_MAX_HITS);
+        const pw_hit_t *h = &e->hits[idx];
+        if (h->t_us < start_us) break;
+        if (!mac_eq(h->src, src)) continue;
+        t->hits++;
+        t->rssi_sum += h->rssi;
+        if (!(h->form & PW_HIT_TO_BSSID)) {
+            t->as_network++;
+        }
+        /* PROTECTED, OR CARRYING THE PROOF THAT IT IS.
+         *
+         * 802.11w encrypts unicast robust management frames (Protected
+         * bit set) but protects GROUP-ADDRESSED ones with BIP: integrity
+         * only, no encryption, Protected bit deliberately 0, and the
+         * protection appended as a Management MIC element. Counting the
+         * clear bit alone made every honest broadcast deauth from an
+         * 802.11w network look impossible - and this counter feeds
+         * PW_FORGE_MFP_PROOF, the one finding this engine calls a
+         * contradiction rather than an estimate. */
+        if (!(h->flags & PHAROS_DOT11_F_PROTECTED) &&
+            !(h->flags & PHAROS_DOT11_F_MFP_SEEN)) {
+            t->unprotected++;
+            /* THE EXCUSE BELONGS TO THE FRAME THAT HAS IT. This was judged
+             * on the commonest reason in the whole sample, and only when
+             * four frames in five shared it: so the same three failed joins
+             * stopped being excused the moment anything else on the network
+             * - a protected goodbye, a different reason - disconnected in
+             * the same window, and a flood needed only one reason code to
+             * excuse every frame in it, including the ones that had none. */
+            if (mac_is_broadcast(h->dst) || !reason_needs_no_key(h->reason)) {
+                t->unexcused++;
+            }
+        }
+        /* RETRANSMISSIONS REUSE THE SEQUENCE NUMBER. That is not a
+         * forgery, it is 802.11 working: a frame the sender did not get
+         * acked is sent again with the retry bit set and the SAME counter
+         * value, precisely so the receiver can discard the duplicate.
+         *
+         * Counting them made an access point retrying one disconnect look
+         * exactly like a tool blasting a hand-built frame - and it did,
+         * on the first real air this engine ever saw: ambient traffic read
+         * SUSPICIOUS with SEQ_FROZEN lit. Retries are excluded from the
+         * distinct-value tally for that reason. */
+        if (h->flags & PHAROS_DOT11_F_RETRY) {
+            continue;
+        }
+        t->nonretry++;
+        bool seen = false;
+        for (unsigned q = 0; q < t->n_seqs; q++) {
+            if (seqs[q] == h->seq) { seen = true; break; }
+        }
+        if (!seen && t->n_seqs < 16) {
+            seqs[t->n_seqs++] = h->seq;
+        }
+    }
+}
+
+/* THE ACCESS POINT A STATION'S DISCONNECTS ARE ABOUT.
+ *
+ * Who a disconnect claims to be from is only half of what it says. The
+ * other half is who it is addressed to, and when the sender is a station
+ * that is its access point: either one this receiver has heard beacon, or
+ * the one the frame itself names as its BSSID. */
+static bool station_peer(const pw_engine_t *e, uint64_t start_us,
+                         const uint8_t *src, uint8_t peer[6])
+{
+    const uint8_t *tried = NULL;
+    for (unsigned i = 0; i < e->hit_count; i++) {
+        const unsigned idx =
+            (unsigned)((e->hit_head + PW_MAX_HITS - 1 - i) % PW_MAX_HITS);
+        const pw_hit_t *h = &e->hits[idx];
+        if (h->t_us < start_us) break;
+        if (!mac_eq(h->src, src) || mac_is_broadcast(h->dst)) continue;
+        if (tried && mac_eq(tried, h->dst)) continue; /* asked a moment ago */
+        tried = h->dst;
+        if ((h->form & PW_HIT_TO_BSSID) || ap_known(e, h->dst)) {
+            memcpy(peer, h->dst, 6);
+            return true;
+        }
+    }
+    return false;
+}
+
 void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
                  pw_verdict_t *out)
 {
@@ -525,9 +701,21 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
     /* Burst shape: the longest run of consecutive disconnects aimed at one
      * destination inside half a second. Every deauth tool emits in tight runs
      * (aireplay-ng defaults to 64 per burst); an access point disconnecting a
-     * client that timed out sends one or two. */
+     * client that timed out sends one or two.
+     *
+     * AND A DIRECTED FLOOD IS SENT BOTH WAYS. Aimed at one client, the same
+     * tools alternate: a frame to the client in the access point's name,
+     * then one to the access point in the client's. The destination changes
+     * on every frame and the two radios being spoken for do not, so sixty-
+     * four pairs read as a run of one.
+     *
+     * A frame going back the other way between the same two radios therefore
+     * does not END a run. It does not lengthen it either: each direction is
+     * counted on its own and the run is the longer of the two, so a goodbye
+     * and the answer to it are still two short runs and not one long one. */
     uint8_t run_dst[6];
-    uint32_t run_len = 0, best_run = 0;
+    uint8_t run_src[6];
+    uint32_t run_len = 0, run_back = 0, best_run = 0;
     uint64_t run_last_us = 0;
     bool run_open = false;
 
@@ -555,17 +743,26 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
         }
 
         /* Walking backwards in time, so a "run" is contiguous here too. */
-        if (run_open && mac_eq(run_dst, h->dst) &&
-            (run_last_us - h->t_us) <= 500000ull) {
+        const bool run_near =
+            run_open && (run_last_us - h->t_us) <= 500000ull;
+        if (run_near && mac_eq(run_dst, h->dst)) {
             run_len++;
+        } else if (run_near && mac_eq(run_dst, h->src) &&
+                   mac_eq(run_src, h->dst)) {
+            run_back++;
         } else {
             memcpy(run_dst, h->dst, 6);
+            memcpy(run_src, h->src, 6);
             run_len = 1;
+            run_back = 0;
             run_open = true;
         }
         run_last_us = h->t_us;
         if (run_len > best_run) {
             best_run = run_len;
+        }
+        if (run_back > best_run) {
+            best_run = run_back;
         }
 
         bool src_seen = false;
@@ -576,6 +773,12 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
             memcpy(sources[n_sources++], h->src, 6);
         }
 
+        /* An encrypted disconnect's reason is ciphertext: the parser gives
+         * none, and the nothing it gives is not a reason code that twenty
+         * frames can be said to share. */
+        if (h->flags & PHAROS_DOT11_F_PROTECTED) {
+            continue;
+        }
         bool r_seen = false;
         for (unsigned r = 0; r < n_reasons; r++) {
             if (reasons[r] == h->reason) { reason_hits[r]++; r_seen = true; break; }
@@ -608,77 +811,55 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
     out->channel = pw_pressure_channel(e, now_us, window_ms);
 
     /* --- the dominant transmitter, and what it looks like --------------- */
-    uint32_t dom_hits = 0;
-    int32_t dom_rssi_sum = 0;
-    uint32_t dom_unprotected = 0;
-    uint32_t dom_nonretry = 0;
-    uint16_t dom_seqs[16];
-    unsigned dom_n_seqs = 0;
-
+    pw_tally_t dom;
+    memset(&dom, 0, sizeof(dom));
     for (unsigned s = 0; s < n_sources; s++) {
-        uint32_t hits = 0;
-        int32_t rssi_sum = 0;
-        uint32_t unprot = 0;
-        uint32_t nonretry = 0;
-        uint16_t seqs[16];
-        unsigned n_seqs = 0;
-        for (unsigned i = 0; i < e->hit_count; i++) {
-            const unsigned idx =
-                (unsigned)((e->hit_head + PW_MAX_HITS - 1 - i) % PW_MAX_HITS);
-            const pw_hit_t *h = &e->hits[idx];
-            if (h->t_us < start_us) break;
-            if (!mac_eq(h->src, sources[s])) continue;
-            hits++;
-            rssi_sum += h->rssi;
-            /* PROTECTED, OR CARRYING THE PROOF THAT IT IS.
-             *
-             * 802.11w encrypts unicast robust management frames (Protected
-             * bit set) but protects GROUP-ADDRESSED ones with BIP: integrity
-             * only, no encryption, Protected bit deliberately 0, and the
-             * protection appended as a Management MIC element. Counting the
-             * clear bit alone made every honest broadcast deauth from an
-             * 802.11w network look impossible - and this counter feeds
-             * PW_FORGE_MFP_PROOF, the one finding this engine calls a
-             * contradiction rather than an estimate. */
-            if (!(h->flags & PHAROS_DOT11_F_PROTECTED) &&
-                !(h->flags & PHAROS_DOT11_F_MFP_SEEN)) {
-                unprot++;
-            }
-            /* RETRANSMISSIONS REUSE THE SEQUENCE NUMBER. That is not a
-             * forgery, it is 802.11 working: a frame the sender did not get
-             * acked is sent again with the retry bit set and the SAME counter
-             * value, precisely so the receiver can discard the duplicate.
-             *
-             * Counting them made an access point retrying one disconnect look
-             * exactly like a tool blasting a hand-built frame - and it did,
-             * on the first real air this engine ever saw: ambient traffic read
-             * SUSPICIOUS with SEQ_FROZEN lit. Retries are excluded from the
-             * distinct-value tally for that reason. */
-            if (h->flags & PHAROS_DOT11_F_RETRY) {
-                continue;
-            }
-            nonretry++;
-            bool seen = false;
-            for (unsigned q = 0; q < n_seqs; q++) {
-                if (seqs[q] == h->seq) { seen = true; break; }
-            }
-            if (!seen && n_seqs < 16) {
-                seqs[n_seqs++] = h->seq;
-            }
-        }
-        if (hits > dom_hits) {
-            dom_hits = hits;
-            dom_rssi_sum = rssi_sum;
-            dom_unprotected = unprot;
-            dom_nonretry = nonretry;
-            dom_n_seqs = n_seqs;
-            memcpy(dom_seqs, seqs, sizeof(seqs));
+        pw_tally_t t;
+        tally_source(e, start_us, sources[s], &t);
+        if (t.hits > dom.hits) {
+            dom = t;
             memcpy(out->src, sources[s], 6);
         }
     }
-    (void)dom_seqs;
-    const int32_t dom_rssi_avg = dom_hits ? (dom_rssi_sum / (int32_t)dom_hits) : 0;
-    out->seq_distinct = (uint8_t)dom_n_seqs;
+
+    /* WHICH NETWORK IS THIS ABOUT?
+     *
+     * Usually the dominant transmitter IS the answer: the frames wear an
+     * access point's address and that access point's row is what they are
+     * tested against. But half of a two-way flood, and every frame of a
+     * phone saying goodbye, has a STATION as its transmitter - and judging
+     * those by their sender alone asked a phone why it had never beaconed,
+     * while the access point's own row, with the order violations already
+     * counted on it, went unread.
+     *
+     * So when the dominant transmitter is not an access point we know, look
+     * at who it is talking to. If that address is sending disconnects in
+     * this window too, those are the frames to judge - they are the ones
+     * that claim to be the network - and the verdict is the same whichever
+     * direction happened to have one frame more. If it is not, the station
+     * is only leaving: the network is named and nothing is held against
+     * frames nobody sent in its name. */
+    const pw_ap_t *claimed = ap_known(e, out->src);
+    if (!claimed) {
+        uint8_t peer[6];
+        if (station_peer(e, start_us, out->src, peer)) {
+            pw_tally_t ap_side;
+            tally_source(e, start_us, peer, &ap_side);
+            claimed = ap_known(e, peer);
+            if (ap_side.hits) {
+                dom = ap_side;
+                memcpy(out->src, peer, 6);
+            }
+        }
+    }
+    /* Do the tallied frames wear the address of the access point they are
+     * about to be compared with? */
+    const bool worn = claimed && mac_eq(claimed->bssid, out->src);
+    const uint32_t ap_hits = worn ? dom.hits : 0u;
+    const uint32_t ap_unprotected = worn ? dom.unprotected : 0u;
+    const uint32_t ap_unexcused = worn ? dom.unexcused : 0u;
+    const int32_t ap_rssi_avg = ap_hits ? (dom.rssi_sum / (int32_t)ap_hits) : 0;
+    out->seq_distinct = (uint8_t)dom.n_seqs;
 
     uint16_t best_reason_hits = 0;
     for (unsigned r = 0; r < n_reasons; r++) {
@@ -763,51 +944,51 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
     out->c_shape = (uint8_t)clamp_u32(shape, 0, 22);
 
     /* --- FAMILY 3: forgery --------------------------------------------- */
-    const pw_ap_t *claimed = ap_lookup(e, out->src);
     uint32_t forge = 0;
     bool hard = false;
 
-    if (!claimed || claimed->beacons == 0) {
-        /* Never heard this BSSID beacon. Suggestive of a forged source, but
-         * while hopping we very plausibly just missed the beacons, so the
-         * points are scaled by how much of the channel we actually heard. */
+    if (!worn && dom.as_network > 0u) {
+        /* It presents itself as a network and we never heard that network
+         * beacon. Suggestive of a forged source, but while hopping we very
+         * plausibly just missed the beacons, so the points are scaled by how
+         * much of the channel we actually heard.
+         *
+         * Asked only of a sender that claims to BE the network. A frame
+         * addressed to the BSSID it names is a station's, and a station that
+         * never beaconed is every station there is: eight phones leaving a
+         * meeting lit this, and with it the corroboration the alarm band
+         * depends on, on frames nobody forged. */
         const uint32_t ghost = (14u * dwell) / 1000u;
         if (ghost) {
             out->forgery |= PW_FORGE_GHOST;
             forge += ghost;
         }
-    } else {
+    }
+    if (claimed) {
         /* 802.11w contradiction. This is the strongest thing a passive
          * receiver can find, and it is a contradiction rather than an
          * estimate: if the network REQUIRES protected management frames, an
          * unprotected disconnect claiming that BSSID cannot have come from
-         * it. Hearing it during a short visit makes it no less impossible. */
-        /* Reason 6 and 7 ("class 2/3 frame from a station that is not
-         * authenticated / associated") go to a station the AP has no key
-         * for, so a UNICAST one is unprotected on every network, 802.11w or
-         * not: a WPA3 router answering a phone's stale association read as
-         * hard proof of forgery. It is housekeeping, and only a hint. A
-         * broadcast disconnect has no such excuse - the group key protects
-         * it - so any broadcast in the sample keeps the contradiction. */
-        const bool outside_sa = out->broadcast_permil == 0u &&
-                                out->dominant_reason_pct >= 80u &&
-                                (out->dominant_reason == 6u || out->dominant_reason == 7u);
-        if ((claimed->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) && !outside_sa) {
+         * it. Hearing it during a short visit makes it no less impossible.
+         *
+         * Unless it is one of the disconnects no network can protect - see
+         * reason_needs_no_key(). Those are housekeeping, and only a hint. */
+        if (claimed->rsn_flags &
+            (PHAROS_RSN_F_MFP_REQUIRED | PHAROS_RSN_F_MFP_CAPABLE)) {
             out->notes |= PW_NOTE_MFP_TARGET;
-            if (dom_unprotected >= 2) {
-                out->forgery |= PW_FORGE_MFP_PROOF;
-                forge += 24;
-                hard = true;
-            }
-        } else if (claimed->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE) {
-            out->notes |= PW_NOTE_MFP_TARGET;
+        }
+        if ((claimed->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) &&
+            ap_unexcused >= 2) {
+            out->forgery |= PW_FORGE_MFP_PROOF;
+            forge += 24;
+            hard = true;
+        } else if ((claimed->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE) &&
+                   ap_unprotected >= 4) {
             /* Capable but not required: a client that never negotiated
              * protection can legitimately be disconnected in the clear, so
              * this is a hint and it is not hard evidence. */
-            if (dom_unprotected >= 4) {
-                out->forgery |= PW_FORGE_MFP_HINT;
-                forge += 10;
-            }
+            out->forgery |= PW_FORGE_MFP_HINT;
+            forge += 10;
         }
 
         /* Sequence order. Needs beacons either side to mean anything, which is
@@ -846,15 +1027,17 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
 
         /* Level. Compared against the beacon's own spread rather than a flat
          * threshold: three times the deviation, floored at 8 dB so a very
-         * stable beacon does not make the test hair-trigger. */
+         * stable beacon does not make the test hair-trigger. Only frames
+         * that wear the access point's address have a level to compare: a
+         * station is supposed to be heard somewhere else. */
         const int32_t beacon_rssi = claimed->rssi_ewma_x4 / 4;
         const int32_t spread = claimed->rssi_dev_x4 / 4;
-        const int32_t delta = iabs32(beacon_rssi - dom_rssi_avg);
+        const int32_t delta = ap_hits ? iabs32(beacon_rssi - ap_rssi_avg) : 0;
         out->rssi_delta = (int8_t)clamp_u32((uint32_t)delta, 0, 127);
         out->rssi_spread = (int8_t)clamp_u32((uint32_t)spread, 0, 127);
         int32_t threshold = spread * 3;
         if (threshold < 8) threshold = 8;
-        if (claimed->beacons >= 4 && dom_hits >= 3 && delta >= threshold) {
+        if (claimed->beacons >= 4 && ap_hits >= 3 && delta >= threshold) {
             out->forgery |= PW_FORGE_RSSI_SPLIT;
             forge += 10u + clamp_u32((uint32_t)(delta - threshold), 0, 6);
         }
@@ -863,7 +1046,7 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
     /* A frozen counter is a property of the sender, so it is tested whether or
      * not we ever heard the claimed AP beacon. Judged on NON-RETRY frames
      * only - see the note where they are counted. */
-    if (dom_nonretry >= 8 && dom_n_seqs <= 2) {
+    if (dom.nonretry >= 8 && dom.n_seqs <= 2) {
         out->forgery |= PW_FORGE_SEQ_FROZEN;
         forge += 12;
     }
@@ -882,18 +1065,38 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
     uint32_t rejoins_after = 0;
     if (peak >= 2u && rejoins > 0u) {
         const uint32_t burst_min = (peak / 4u) > 2u ? (peak / 4u) : 2u;
+        /* EACH REJOIN ONCE, AND THE BURST'S OWN SECOND INCLUDED.
+         *
+         * This used to walk the bursts and add up the three seconds after
+         * each one. A flood that lasted three seconds therefore counted one
+         * client's return three times - more rejoins "after a burst" than
+         * there were rejoins - and a client back within the same clock
+         * second as the burst was not counted at all, so the same air scored
+         * differently depending on where the second happened to tick.
+         *
+         * Walked from the rejoins instead: a second's rejoins count, once,
+         * if a burst lies in the three seconds before it. Failing that, if
+         * the burst is in this very second, the ones heard after its last
+         * disconnect count - the slot keeps that tally as the frames come
+         * in, because the totals alone cannot say which came first. */
         for (unsigned i = 0; i < PW_WINDOW_SLOTS; i++) {
             const pw_slot_t *s = &e->slots[i];
             if (s->sec > now_sec || (now_sec - s->sec) >= win_s) continue;
-            if (s->disconnects < burst_min) continue;
-            /* the three seconds that follow this burst */
-            for (uint32_t d = 1; d <= 3; d++) {
-                const uint32_t sec = s->sec + d;
-                if (sec > now_sec) break;
-                const pw_slot_t *nx = &e->slots[sec % PW_WINDOW_SLOTS];
-                if (nx->sec == sec) {
-                    rejoins_after += nx->rejoins;
+            if (s->rejoins == 0u) continue;
+            bool follows = false;
+            for (uint32_t d = 1; d <= 3u && d <= s->sec; d++) {
+                const uint32_t sec = s->sec - d;
+                if ((now_sec - sec) >= win_s) break;
+                const pw_slot_t *pv = &e->slots[sec % PW_WINDOW_SLOTS];
+                if (pv->sec == sec && pv->disconnects >= burst_min) {
+                    follows = true;
+                    break;
                 }
+            }
+            if (follows) {
+                rejoins_after += s->rejoins;
+            } else if (s->disconnects >= burst_min) {
+                rejoins_after += s->rejoins_since;
             }
         }
     }

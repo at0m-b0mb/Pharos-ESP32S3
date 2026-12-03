@@ -189,6 +189,7 @@ static void resolve_identity(rd_device_t *d)
         d->vendor = NULL;
         d->klass = RD_UNKNOWN;
     }
+    d->klass_assumed = false;
 }
 
 void rd_reset(rd_roster_t *r)
@@ -467,9 +468,31 @@ void rd_observe_ble(rd_roster_t *r, const uint8_t addr[6], bool addr_random,
         d->rssi = rssi;
     }
 
-    if (d->klass == RD_UNKNOWN) {
-        const rd_class_t a = rd_class_from_appearance(appearance);
-        d->klass = (a != RD_UNKNOWN) ? a : RD_WEARABLE; /* most BLE-only is */
+    /* WHICH KIND OF RANDOM. Only the 11 kind stays put; see static_addr. */
+    d->static_addr = addr_random && (addr[0] >> 6) == 3u;
+
+    /* WHAT IT IS, IN WHATEVER ORDER IT SAYS SO.
+     *
+     * The class used to be settled by the first advert heard and never
+     * looked at again. A device sends its appearance in some adverts and
+     * not others (the scan response, often), so the same laptop was a
+     * "computer" or a "wearable" depending on which packet arrived first -
+     * and a keyboard or a tag, which state an appearance this table has no
+     * class for, were called wearables outright.
+     *
+     * So: a stated appearance replaces a guess or a blank, including with
+     * "unknown" when the category is one not classed here. A class from a
+     * maker's address, or one the device already stated, is kept. The
+     * wearable guess is made only for a device that has stated nothing. */
+    if (appearance != 0) {
+        if (d->klass == RD_UNKNOWN || d->klass_assumed) {
+            d->klass = rd_class_from_appearance(appearance);
+            d->klass_assumed = false;
+        }
+        d->said_appearance = true;
+    } else if (d->klass == RD_UNKNOWN && !d->said_appearance) {
+        d->klass = RD_WEARABLE; /* most BLE-only is */
+        d->klass_assumed = true;
     }
 
     if (name && name[0]) {
@@ -478,7 +501,10 @@ void rd_observe_ble(rd_roster_t *r, const uint8_t addr[6], bool addr_random,
          * announcing its owner to the room continuously. */
         d->exposure |= RD_EXP_NAME_LEAK;
     }
-    if (!addr_random) {
+    /* Fixed is fixed, whoever chose the bytes: a manufacturer's address and
+     * a static random one both name this device tomorrow as they do today.
+     * Only the two private kinds earn the absence of this flag. */
+    if (!addr_random || d->static_addr) {
         d->exposure |= RD_EXP_FIXED_MAC;
     }
 }

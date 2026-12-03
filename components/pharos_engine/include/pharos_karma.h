@@ -20,7 +20,9 @@
  * That gap is the whole signal, and it is why the ABSENCE family is required
  * for an alarm. A legitimate multi-SSID deployment - a corporate AP carrying
  * guest, staff and IoT networks - answers for several SSIDs too, but it also
- * *beacons* every one of them. It scores zero here, by construction.
+ * *beacons* every one of them, each from an address of its own. It scores
+ * zero here, by construction. (One address beaconing several names is a
+ * different thing and is not excused by it: see PK_PARADE_NAMES.)
  *
  * As everywhere in Pharos, "I never heard it beacon" is weak evidence while
  * the receiver is hopping, so the ABSENCE score is scaled by measured dwell
@@ -83,6 +85,25 @@ typedef enum {
 #define PK_NOTE_LOCAL_MAC  (1u << 3) /* locally administered address       */
 #define PK_NOTE_TABLE_FULL (1u << 4) /* more names than we can track       */
 #define PK_NOTE_UNHEARD    (1u << 5) /* responder's beacons never decoded  */
+#define PK_NOTE_PARADE     (1u << 6) /* one address announced several names */
+
+/* ONE ADDRESS, SEVERAL NAMES.
+ *
+ * "It beacons the name, so it is honest" was the whole defence, and the
+ * bait tools that followed the first ones walk straight through it: they
+ * stand up a real, beaconing access point for each name they overhear, one
+ * after another, or broadcast their whole pool of collected names. Every
+ * name such a radio answered for it had also announced, so it scored zero
+ * and was described as a tidy multi-network deployment.
+ *
+ * What it cannot do is look like one. An access point that carries several
+ * networks gives each its own address (its BSSID), so on the air a name and
+ * an address come in pairs. One address heard beaconing this many different
+ * non-empty names inside a listening window is not a deployment, and its
+ * beacons stop counting as announcements: the names it answers for are
+ * scored as a responder's, and the number it wore is breadth by itself.
+ * Two is left alone - that is an access point being renamed. */
+#define PK_PARADE_NAMES 3
 
 typedef struct {
     uint16_t dwell_permil;
@@ -139,9 +160,15 @@ typedef struct {
 
     uint8_t suspect[6];
     uint8_t answered_ssids;   /* distinct names it answered for     */
-    uint8_t unannounced;      /* of those, never beaconed by it     */
+    /* Of those, the ones it did not announce as an access point does:
+     * never beaconed by it, or beaconed from an address that beaconed
+     * PK_PARADE_NAMES or more (PK_NOTE_PARADE says which). */
+    uint8_t unannounced;
     uint8_t echoed;           /* of those, answered promptly        */
     const char *headline;
+    /* Different names the suspect's one address beaconed, when that is
+     * PK_PARADE_NAMES or more; otherwise 0. */
+    uint8_t paraded;
 } pk_verdict_t;
 
 void pk_reset(pk_engine_t *e);
@@ -211,6 +238,9 @@ void pk_window_roll(pk_window_t *w, uint64_t now_us);
 uint8_t pk_ceiling(const pk_context_t *ctx);
 const char *pk_band_name(pk_band_t band);
 const char *pk_band_advice(pk_band_t band);
+/* The advice for THIS verdict: the band's, except where the band's words
+ * would say the suspect never announced a name it was heard announcing. */
+const char *pk_advice(const pk_verdict_t *v);
 
 #ifdef __cplusplus
 }

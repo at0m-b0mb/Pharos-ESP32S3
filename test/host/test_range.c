@@ -29,6 +29,37 @@ static pr_config_t cfg(pr_scenario_t s, uint16_t dwell, uint16_t intensity)
     return c;
 }
 
+/* The evil twin at full intensity is the same drill from an address a maker
+ * issued (see TWIN_MAKER_ADDRESS in pharos_range.c). Pinned frame for frame:
+ * nothing but the copy's address may differ, and below full intensity
+ * nothing at all. */
+static void range_twin_maker_address(void)
+{
+    pr_range_t drill, full;
+    pr_config_t c = cfg(PR_SCENARIO_EVIL_TWIN, 1000, 800);
+    pr_range_init(&drill, &c);
+    c.intensity = 1000;
+    pr_range_init(&full, &c);
+
+    CHECK((drill.twin_bssid[0] & 0x02u) != 0u, "the drill's copy keeps its made-up address");
+    CHECK((full.twin_bssid[0] & 0x02u) == 0u, "at full intensity it is a maker-issued one");
+    CHECK(memcmp(full.twin_bssid, full.ap_bssid, 3) != 0, "of a different maker than the router");
+
+    pharos_event_t a, b;
+    unsigned n = 0, same = 0, from_copy = 0;
+    while (pr_range_next(&drill, &a) && pr_range_next(&full, &b)) {
+        n++;
+        if (memcmp(b.u.dot11.a2, full.twin_bssid, 6) == 0) {
+            from_copy++;
+            memcpy(b.u.dot11.a2, drill.twin_bssid, 6);
+            memcpy(b.u.dot11.a3, drill.twin_bssid, 6);
+        }
+        same += memcmp(&a, &b, sizeof(a)) == 0;
+    }
+    CHECK(n == 120u && same == n, "the same %u frames but for that address (%u alike)", n, same);
+    CHECK(from_copy == 60u, "half of them from the copy (%u)", from_copy);
+}
+
 void test_range_determinism(void)
 {
     banner("range: deterministic from a seed");
@@ -50,6 +81,8 @@ void test_range_determinism(void)
         n++;
     } while (ha && n < 5000);
     CHECK(n > 40, "scenario produced a meaningful number of events (%u)", n);
+
+    range_twin_maker_address();
 }
 
 void test_range_flood(void)

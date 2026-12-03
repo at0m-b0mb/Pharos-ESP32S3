@@ -167,6 +167,42 @@ extern "C" {
 /* A finding keeps asking for the radio while its evidence is this fresh. */
 #define PH_LIVE_US    10000000ull  /* 10 s  */
 
+/* ---- WHAT IS REMEMBERED ABOUT A NETWORK, RATHER THAN A CONVERSATION ------
+ *
+ * Two things are said by an access point to everybody at once, so there is
+ * no conversation to write them on.
+ *
+ * A DISCONNECT ADDRESSED TO EVERYBODY. It used to arm only the conversations
+ * already on the table, and a client that joined an hour ago has none: its
+ * row is made by the handshake that follows the disconnect, too late to
+ * have been armed by it. A capture driven by a broadcast disconnect - the
+ * default of several common tools - therefore read "normal traffic, nothing
+ * forcing them". The time of the newest such disconnect is kept per network, and a
+ * row made within PH_FORCE_WINDOW_US of it is armed from it, once.
+ *
+ * AND IT IS ONE DROP, HOWEVER MANY COME BACK. A router restarting its radio
+ * says it to everybody and everybody returns: eight handshakes, each tightly
+ * after a disconnect, and nothing whatever being collected. Knocking three
+ * clients off by name is three acts; this is one. So the cycles that follow
+ * one such disconnect are all counted and shown, and share a single drop
+ * between them: repetition is the NEXT disconnect, not the next client.
+ *
+ * PROTECTION SHOWN. A group-addressed disconnect carrying a management MIC
+ * says that network runs 802.11w. Kept as one bit for the whole engine, the
+ * neighbours' router restarting discounted forced captures on every network
+ * in earshot for ten minutes - including the ones with no protection at
+ * all. The discount belongs to the network that showed it.
+ *
+ * Both tables are small because both are about the last few seconds or the
+ * last few networks; when one is full the entry heard longest ago makes
+ * way. */
+#define PH_MAX_NETS 8
+
+typedef struct {
+    uint8_t bssid[6];
+    uint64_t us; /* when it was last heard saying so */
+} ph_net_t;
+
 typedef enum {
     PH_BAND_QUIET = 0,      /*  0-19  nothing that looks like collection   */
     PH_BAND_HANDSHAKES,     /* 20-44  handshakes seen, all explainable     */
@@ -213,7 +249,7 @@ typedef enum {
 
 #define PH_NOTE_THIN_SWEEP  (1u << 0) /* hopping: cycles are easily missed */
 #define PH_NOTE_DROPS       (1u << 1) /* the ingest ring lost frames       */
-#define PH_NOTE_MFP         (1u << 2) /* 802.11w seen: deauth should fail  */
+#define PH_NOTE_MFP         (1u << 2) /* 802.11w seen on a forced network  */
 #define PH_NOTE_FULL        (1u << 3) /* more conversations than we track  */
 #define PH_NOTE_PROTECTED   (1u << 4) /* M3/M4 are encrypted; we see 1 & 2 */
 /* THIS NETWORK DOES NOT APPEAR TO HAND OUT PMKIDs.
@@ -274,6 +310,11 @@ typedef struct {
      * like any other. Using the timestamp itself as the sentinel silently
      * dropped exactly that case. */
     bool deauth_armed;
+    /* The disconnect that armed this row was addressed to everybody, and
+     * how many of the cycles above merely share such a disconnect with a
+     * client that came back before this one. See PH_MAX_NETS. */
+    bool armed_by_all;
+    uint32_t forced_shared;
     uint64_t last_m1_us;
     /* Message 1s in a row with no disconnect and no message 3 between them,
      * and when that last reached PH_FAILING_RUN. See PH_FAILING_RUN. */
@@ -318,15 +359,26 @@ typedef struct {
      *
      * So an unanswered request only counts against somebody we can actually
      * hear. Zero frames from this client means the silence is ours, not
-     * theirs. */
+     * theirs.
+     *
+     * ON THE ROW, as well as in the table below. The table is two dozen
+     * addresses and every radio that speaks takes a place in it; in a busy
+     * room it turns over in a second or two. The client that matters most
+     * is the one that asked to join and then said nothing - which is
+     * exactly the one that never speaks again to be put back. The row
+     * cannot be taken while a question is open on it, so the answer to
+     * "have we heard them" is kept where the question is. */
+    bool client_heard;
 } ph_pair_t;
 
 /* Clients we have actually heard TRANSMIT.
  *
- * Kept beside the pairs rather than on them, because a client's ordinary
- * traffic usually arrives BEFORE its handshake - so a flag on the pair is
- * written only if the frames happen to come in the luckier order, and the
- * first version of this silently counted nothing at all. */
+ * Kept beside the pairs as well as on them, because a client's ordinary
+ * traffic usually arrives BEFORE its handshake - so a flag on the pair
+ * alone is written only if the frames happen to come in the luckier order,
+ * and the first version of this silently counted nothing at all. A row
+ * takes its answer from here when it is made, and keeps its own from then
+ * on (ph_pair_t.client_heard). */
 #define PH_MAX_HEARD 24
 
 typedef struct {
@@ -351,14 +403,21 @@ typedef struct {
     uint32_t m1_total_prev, m1_pmkid_prev;
     uint64_t sample_period_us;
     uint32_t deauths;     /* total                             */
-    bool mfp_seen;
+
+    /* See PH_MAX_NETS: the newest disconnect addressed to everybody, and
+     * the newest sign of 802.11w, per network. `all_claimed` says a
+     * handshake has already followed the latest of the former. */
+    ph_net_t all_off[PH_MAX_NETS];
+    unsigned all_off_n;
+    bool all_claimed;
+    ph_net_t mfp[PH_MAX_NETS];
+    unsigned mfp_n;
 
     /* What the receiver is doing - see ph_hearing(). */
     uint8_t listen_ch;
     uint64_t listen_since_us;
 
     uint64_t last_hs_us;  /* newest message 1: ages `handshakes`      */
-    uint64_t mfp_us;      /* newest protected disconnect              */
 
     /* Asking for the radio - see ph_turn_granted(). */
     uint64_t ask_next_us;
@@ -374,6 +433,9 @@ typedef struct {
     uint8_t notes;    /* PH_NOTE_* bitmap   */
     ph_band_t band;
 
+    /* Every handshake that tightly followed a disconnect. The forced
+     * family is counted in DROPS, which is fewer when one disconnect was
+     * addressed to everybody: see PH_MAX_NETS. */
     uint32_t forced_cycles;  /* deauth-then-handshake pairs      */
     uint32_t pmkid_orphans;  /* solicited, never completed       */
     /* HOW MANY DIFFERENT NETWORKS THE BUSIEST SINGLE RADIO APPROACHED.

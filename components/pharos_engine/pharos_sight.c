@@ -20,6 +20,17 @@ static bool same_addr(const psg_item_t *it, const uint8_t addr[6])
 
 static int rank(uint8_t cat);
 
+/* HOW MUCH AN ENTRY IS WORTH KEEPING, AMONG ITS EQUALS.
+ *
+ * Rank says what kind of thing it is. Within one kind, what the operator
+ * has already been told about and dismissed is worth least; after that, the
+ * surer the evidence the more it is worth. A new sighting has not been
+ * dismissed by anybody. */
+static int standing(bool acked, uint8_t conf)
+{
+    return acked ? 0 : 1 + (int)conf;
+}
+
 /* DEDUPLICATE ON THE ADDRESS WHERE THERE IS ONE, ON THE NAME WHERE THERE IS
  * NOT - and never across the line between an attack and a device. An attack
  * entry carries its VICTIM's address, and the victim may well be a camera
@@ -127,9 +138,8 @@ bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
     if (b->n >= PSG_MAX) {
         /* FULL IS REPORTED, NOT HIDDEN - and a full book must still take the
          * thing that matters most. The lowest-ranked, longest-unheard entry
-         * makes way for anything that outranks it; nothing is evicted for an
-         * equal or lesser thing. Counters stop rising for what could not be
-         * held, and `full` says so. */
+         * makes way for anything that outranks it. Counters stop rising for
+         * what could not be held, and `full` says so. */
         b->full = true;
         int victim = -1;
         for (unsigned i = 0; i < b->n; i++) {
@@ -140,8 +150,50 @@ bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
                 victim = (int)i;
             }
         }
-        if (victim < 0 || rank(cat) <= rank(b->it[victim].cat)) {
+        if (victim < 0 || rank(cat) < rank(b->it[victim].cat)) {
             return false;
+        }
+        if (rank(cat) == rank(b->it[victim].cat)) {
+            /* AMONG EQUALS, THE SURER ONE STAYS.
+             *
+             * Refusing every equal thing meant the order of arrival decided
+             * what the book held. Every tag in range is filed, graded LOW
+             * while it is merely nearby; a day in a city fills the book with
+             * those, and the one tag later graded "following you" - same
+             * kind, so "equal" - was turned away, with nothing left to raise
+             * the alert from. The same for a registry-confirmed camera
+             * behind a book of guesses, and a new attack behind old ones
+             * the operator had already dismissed.
+             *
+             * So an equal thing is taken when something of its kind is
+             * worth less: the least worth keeping goes, and of those the
+             * longest unheard. Nothing makes way for its equal or its
+             * lesser, so an entry that was displaced cannot take the place
+             * back by being heard again, and two things cannot trade one
+             * slot for ever. */
+            const int mine = standing(false, (uint8_t)conf);
+            int low = -1;
+            for (unsigned i = 0; i < b->n; i++) {
+                const psg_item_t *c = &b->it[i];
+                if (rank(c->cat) != rank(cat) ||
+                    standing(c->acked, c->conf) >= mine) {
+                    continue;
+                }
+                if (low < 0) {
+                    low = (int)i;
+                    continue;
+                }
+                const psg_item_t *v = &b->it[low];
+                const int sc = standing(c->acked, c->conf);
+                const int sv = standing(v->acked, v->conf);
+                if (sc < sv || (sc == sv && c->last_us < v->last_us)) {
+                    low = (int)i;
+                }
+            }
+            if (low < 0) {
+                return false;
+            }
+            victim = low;
         }
         it = &b->it[victim];
         const uint16_t gen = (uint16_t)(it->gen + 1u);

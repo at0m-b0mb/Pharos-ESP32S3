@@ -205,6 +205,8 @@ static void hit_dot11(const uint8_t *b, unsigned n)
     pharos_rsn_t rsn;
     memset(&rsn, 0, sizeof rsn);
     (void)pharos_dot11_rsn(body, blen, &rsn);
+    bool w_tkip = false, w_ccmp = false;
+    (void)pharos_dot11_wpa1_pairwise(body, blen, 12u, &w_tkip, &w_ccmp);
 
     pharos_eapol_t eap;
     memset(&eap, 0, sizeof eap);

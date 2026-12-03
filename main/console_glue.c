@@ -666,6 +666,28 @@ static int cli_motion(int argc, char **argv)
     if (pharos_bsp_imu_read(&x, &y, &z)) {
         printf("  raw    : %ld, %ld, %ld mg\n", (long)x, (long)y, (long)z);
     }
+    /* Why a walk was or was not counted: how hard the device was moved in
+     * each of the last twelve five-second stretches, oldest first, then
+     * the bar a swing has to clear and what the swings have been like. */
+    pm_trace_t tr;
+    pharos_sense_trace(&tr);
+    printf("  gravity: %ld mg (estimated)\n", (long)tr.gravity_mg);
+    printf("  swing  :");
+    for (unsigned i = 0; i < PM_TRACE_N; i++) {
+        printf(" %d", (int)tr.peak_mg[i]);
+    }
+    printf(" mg, strongest per 5 s\n");
+    printf("  bar    : %ld mg now (half the recent swing, %d to %d)\n",
+           (long)tr.bar_mg, PM_STEP_FLOOR, PM_STEP_THRESHOLD);
+    printf("  swings : %u over the bar, %u over %d mg, %u at a walking pace\n",
+           (unsigned)tr.crossings, (unsigned)tr.soft_crossings, PM_STEP_FLOOR,
+           (unsigned)tr.paced);
+    printf("  how strong (since boot): <120:%u  <150:%u  <180:%u  <250:%u  more:%u\n",
+           tr.peak_hist[0], tr.peak_hist[1], tr.peak_hist[2], tr.peak_hist[3],
+           tr.peak_hist[4]);
+    printf("  how far apart, ms     : <%d:%u  to %d:%u  to 1200:%u  to 2000:%u  more:%u\n",
+           PM_STEP_MIN_MS, tr.gap_hist[0], PM_STEP_MAX_MS, tr.gap_hist[1], tr.gap_hist[2],
+           tr.gap_hist[3], tr.gap_hist[4]);
     return 0;
 }
 

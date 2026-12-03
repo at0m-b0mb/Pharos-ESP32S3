@@ -21,9 +21,28 @@
 
 static const char *TAG = "audio";
 
-/* 16 kHz mono is plenty for notes. The buffer below is sized from it, and a
- * higher rate would only cost internal RAM the display already needs. */
-#define AUD_RATE   16000
+/* THE SAME CLOCK AS THE MICROPHONE.
+ *
+ * 16 kHz mono is plenty for notes, and that is what this was. But the
+ * speaker and the microphone share one I2S interface on this board, and an
+ * interface has one sample rate: whichever side opens second is refused its
+ * own ("conflict sample_rate" in the log) and the codec layer carries on
+ * regardless. Whisper opens the microphone at 48 kHz and does its
+ * arithmetic at 48 kHz. Opened within a few seconds of a chime - the
+ * speaker is held open that long - it was handed 16 kHz samples, so
+ * everything it measured was a third of the frequency it believed: an
+ * audible 6.3 kHz whistle read as a 19 kHz beacon, and real ultrasound was
+ * not there at all. The other way round, a chime during a Whisper session
+ * played at three times its pitch.
+ *
+ * Seen on the board, not reasoned out: alarm test, then mic.whisper inside
+ * four seconds, and the driver logs the conflict while the lens reports
+ * "listening at 48000 Hz".
+ *
+ * So the notes are rendered at the microphone's rate. It costs three times
+ * the sine arithmetic for the fraction of a second a chime lasts, and no
+ * RAM: the buffer below is counted in samples and is written in chunks. */
+#define AUD_RATE   48000
 #define AUD_CHUNK  512 /* samples rendered per write */
 
 static esp_codec_dev_handle_t s_spk;
@@ -77,7 +96,10 @@ static void play_note(uint16_t hz, uint16_t ms, int32_t peak)
 {
     static int16_t buf[AUD_CHUNK];
     const uint32_t total = ((uint32_t)AUD_RATE * ms) / 1000u;
-    const uint32_t ramp = (total > 200u) ? 100u : (total / 4u ? total / 4u : 1u);
+    /* About six milliseconds, whatever the rate. */
+    const uint32_t ramp_full = (uint32_t)AUD_RATE / 160u;
+    const uint32_t ramp = (total > 2u * ramp_full) ? ramp_full
+                        : (total / 4u ? total / 4u : 1u);
     const float step = (hz ? (2.0f * (float)M_PI * (float)hz / (float)AUD_RATE) : 0.0f);
     float phase = 0.0f;
 

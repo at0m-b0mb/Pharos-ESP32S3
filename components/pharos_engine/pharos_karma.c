@@ -32,6 +32,33 @@ void pk_reset(pk_engine_t *e)
     }
 }
 
+/* Different non-empty names this one address has beaconed. */
+static unsigned names_beaconed(const pk_responder_t *r)
+{
+    unsigned n = 0;
+    for (unsigned k = 0; k < r->n_ssids; k++) {
+        if (r->ssids[k].beaconed) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* What a row holds AGAINST its radio: the names it answered for without
+ * announcing them the way an access point does. Nought for every honest
+ * access point that has been heard beaconing. */
+static unsigned row_evidence(const pk_responder_t *r)
+{
+    const bool parade = names_beaconed(r) >= PK_PARADE_NAMES;
+    unsigned n = 0;
+    for (unsigned k = 0; k < r->n_ssids; k++) {
+        if (r->ssids[k].answered && (!r->ssids[k].beaconed || parade)) {
+            n++;
+        }
+    }
+    return n;
+}
+
 /* `answering`: the radio is being admitted because it ANSWERED a probe.
  *
  * The table holds 16 radios and every access point that beacons takes a
@@ -41,7 +68,16 @@ void pk_reset(pk_engine_t *e)
  * gives up its least-heard row that has never answered anything to a radio
  * that has: what is lost is one distant beaconer's "I announce this name",
  * what is kept is the ability to see the attack at all. A radio that only
- * beacons is still refused when the table is full, as before. */
+ * beacons is still refused when the table is full, as before.
+ *
+ * AND WHEN EVERY ROW HAS ANSWERED SOMETHING. Access points answer probes all
+ * day - one phone's scan and each of them has - so sixteen ordinary ones
+ * made the table permanent, and the bait radio arriving next was turned
+ * away exactly as before. The newcomer then takes the row with the least
+ * held against it: fewest names answered without a proper announcement,
+ * then fewest names, then fewest answers. An honest row's evidence is
+ * nought and a radio being built up as a suspect is by definition not the
+ * least, so the row the verdict is about is never the one given up. */
 static pk_responder_t *responder_admit(pk_engine_t *e, const uint8_t bssid[6],
                                        bool answering)
 {
@@ -58,6 +94,20 @@ static pk_responder_t *responder_admit(pk_engine_t *e, const uint8_t bssid[6],
             pk_responder_t *c = &e->responders[i];
             if (c->responses == 0u && (!r || c->beacons < r->beacons)) {
                 r = c;
+            }
+        }
+        if (!r) {
+            unsigned r_ev = 0;
+            for (unsigned i = 0; i < e->n_responders; i++) {
+                pk_responder_t *c = &e->responders[i];
+                const unsigned ev = row_evidence(c);
+                if (!r || ev < r_ev ||
+                    (ev == r_ev && (c->n_ssids < r->n_ssids ||
+                                    (c->n_ssids == r->n_ssids &&
+                                     c->responses < r->responses)))) {
+                    r = c;
+                    r_ev = ev;
+                }
             }
         }
     }
@@ -299,6 +349,11 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
             continue;
         }
 
+        /* An address that has beaconed several different names is not
+         * announcing networks, it is wearing them: see PK_PARADE_NAMES. */
+        const unsigned shown = names_beaconed(r);
+        const bool parade = shown >= PK_PARADE_NAMES;
+
         unsigned answered = 0, unannounced = 0, echoed = 0, impostor = 0;
         const pk_ssid_t *impostor_of = NULL;
         for (unsigned k = 0; k < r->n_ssids; k++) {
@@ -307,7 +362,7 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
                 continue;
             }
             answered++;
-            if (!s->beaconed) {
+            if (!s->beaconed || parade) {
                 unannounced++;
                 if (s->echoed) {
                     echoed++;
@@ -328,10 +383,13 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
         /* --- BREADTH: how many names does one radio answer for? --------
          * Counted over the *unannounced* ones only. A corporate AP carrying
          * four announced SSIDs scores nothing here, which is the point. */
+        /* For an address parading names the breadth is every name it wore,
+         * heard answering for each or not: the count is the evidence. */
+        const unsigned wide = (parade && shown > unannounced) ? shown : unannounced;
         uint32_t breadth = 0;
-        if (unannounced >= 3) {
-            breadth = 16 + (unannounced - 3) * 6;
-        } else if (unannounced == 2) {
+        if (wide >= 3) {
+            breadth = 16 + (wide - 3) * 6;
+        } else if (wide == 2) {
             breadth = 8;
         }
         if (r->overflow) {
@@ -415,7 +473,11 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
                 score = 44;
             }
         }
-        if (!(families & (PK_FAM_ABSENCE | PK_FAM_IMPOSTOR)) && score > 44) {
+        /* An address heard beaconing several names stands in ABSENCE's
+         * place the same way: it is not a claim about what was never said,
+         * it is several things that were, so a receiver that was mostly
+         * elsewhere may still make it. The hopping ceiling is not lifted. */
+        if (!(families & (PK_FAM_ABSENCE | PK_FAM_IMPOSTOR)) && !parade && score > 44) {
             score = 44;
         }
         if (family_count < 2 && score > 44) {
@@ -448,6 +510,12 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
             out->answered_ssids = (uint8_t)answered;
             out->unannounced = (uint8_t)unannounced;
             out->echoed = (uint8_t)echoed;
+            /* About THIS suspect, so cleared when another takes its place. */
+            out->paraded = parade ? (uint8_t)shown : 0u;
+            out->notes &= (uint8_t)~PK_NOTE_PARADE;
+            if (parade) {
+                out->notes |= PK_NOTE_PARADE;
+            }
             memcpy(out->suspect, r->bssid, 6);
             if (r->overflow) {
                 out->notes |= PK_NOTE_TABLE_FULL;
@@ -465,10 +533,14 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
 
     switch (out->band) {
     case PK_BAND_KARMA_LIKELY:
-        out->headline = "One radio answers to names it never announces";
+        out->headline = (out->notes & PK_NOTE_PARADE)
+                            ? "One address is announcing and answering to many names"
+                            : "One radio answers to names it never announces";
         break;
     case PK_BAND_SUSPICIOUS:
-        out->headline = "A radio is answering for networks it does not advertise";
+        out->headline = (out->notes & PK_NOTE_PARADE)
+                            ? "One address is announcing several different networks"
+                            : "A radio is answering for networks it does not advertise";
         break;
     case PK_BAND_MIXED:
         out->headline = (out->notes & PK_NOTE_MULTI_SSID)
@@ -513,4 +585,17 @@ const char *pk_band_advice(pk_band_t band)
     default:
         return "";
     }
+}
+
+const char *pk_advice(const pk_verdict_t *v)
+{
+    if (!v) {
+        return "";
+    }
+    if (v->band == PK_BAND_SUSPICIOUS && (v->notes & PK_NOTE_PARADE)) {
+        return "One address announced several different network names and "
+               "answered for them. An access point gives each of its networks "
+               "an address of its own. Camp on this channel to be sure.";
+    }
+    return pk_band_advice(v->band);
 }

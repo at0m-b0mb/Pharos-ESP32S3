@@ -870,12 +870,18 @@ static void test_rival_spam_families(void)
     {
         prv_state_t s; prv_verdict_t v;
         prv_reset(&s);
-        /* len, 0xFF, 75 00, then payload; byte p[4] is the model. */
-        uint8_t sam[10] = { 0x02, 0x01, 0x06, 0x06, 0xFF, 0x75, 0x00, 0x42, 0x00, 0x00 };
+        /* The earbuds popup as it is on the air: len, 0xFF, 75 00, ten
+         * fixed bytes, then the three model bytes with a fixed 01 between
+         * the second and third. (This used to build 75 00 42 00 XX and call
+         * the XX the model - a layout nothing sends.) */
+        uint8_t sam[28] = { 0x1B, 0xFF, 0x75, 0x00, 0x42, 0x09, 0x81, 0x02, 0x14,
+                            0x15, 0x03, 0x21, 0x01, 0x09, 0xEE, 0x7A, 0x01, 0x0C,
+                            0x06, 0x3C, 0x94, 0x8E, 0x00, 0x00, 0x00, 0x00, 0xC7,
+                            0x00 };
         for (int i = 0; i < 40; i++) {
             addr[5] = (uint8_t)i;
-            sam[9] = (uint8_t)(0x50 + (i % 10)); /* p[4] of the 0xFF block */
-            prv_observe_ble_adv(&s, addr, NULL, sam, 10, -45,
+            sam[17] = (uint8_t)(0x50 + (i % 10)); /* the model's last byte */
+            prv_observe_ble_adv(&s, addr, NULL, sam, 28, -45,
                                 T0 + (uint64_t)i * 50000ull);
         }
         prv_evaluate(&s, T0 + 2000000ull, &v);
@@ -2145,12 +2151,17 @@ static void test_rival_overheard_spam_gets_a_turn(void)
               "the old way never names it: %u of %u judgements", o.spam_named, o.ticks);
     }
 
-    static const struct { const char *what; unsigned hz; int kind; } k[] = {
-        { "rotating addresses, cycling models, 20/s", 20, SIM_ROTATE_MODELS },
-        { "the same, 10/s", 10, SIM_ROTATE_MODELS },
-        { "one address hammering, 44/s", 44, SIM_ONE_ADDRESS },
-        { "one payload, rotating addresses, 20/s", 20, SIM_ONE_MODEL },
-        { "no payload at all, four names, 40/s", 40, SIM_NAMES },
+    /* `by_ms`: how soon it must be called. One address cycling three models
+     * is found by its rate alone, and through a fifth of the air sixty of
+     * its prompts take about fifteen seconds to count. It used to be called
+     * in two, because the room's three real accessories were counted as
+     * three more of its fakes and made six. */
+    static const struct { const char *what; unsigned hz; int kind; unsigned by_ms; } k[] = {
+        { "rotating addresses, cycling models, 20/s", 20, SIM_ROTATE_MODELS, 15000u },
+        { "the same, 10/s", 10, SIM_ROTATE_MODELS, 15000u },
+        { "one address hammering, 44/s", 44, SIM_ONE_ADDRESS, 18000u },
+        { "one payload, rotating addresses, 20/s", 20, SIM_ONE_MODEL, 15000u },
+        { "no payload at all, four names, 40/s", 40, SIM_NAMES, 15000u },
     };
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
         for (uint32_t seed = 1; seed <= 3; seed++) {
@@ -2168,7 +2179,8 @@ static void test_rival_overheard_spam_gets_a_turn(void)
                                    true, false };
             sim_out_t o;
             rival_sim(&r, seed * 104729u, &o);
-            CHECK(o.first_alarm_ms >= 30000u && o.first_alarm_ms <= 45000u,
+            CHECK(o.first_alarm_ms >= 30000u &&
+                      o.first_alarm_ms <= 30000u + k[i].by_ms,
                   "%s #%u: called %u ms after it began", k[i].what, (unsigned)seed,
                   o.first_alarm_ms - 30000u);
             CHECK(o.gaps <= 1u,

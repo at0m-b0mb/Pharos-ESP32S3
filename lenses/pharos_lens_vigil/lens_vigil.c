@@ -304,9 +304,11 @@ static void vigil_notes_locked(uint64_t now)
             }
             /* Gated exactly as the lens' own verdict is below, so the
              * front page never says "following you" while this screen says
-             * "you have not moved". */
+             * "you have not moved". And by the engine's own test of what
+             * counts: a tag that says its owner is beside it is filed as
+             * nearby, in however many places it was heard. */
             const bool following = (vv.band >= PV_BAND_FOLLOWING) &&
-                                   (t.n_locales >= 2u) &&
+                                   pv_tag_is_follower(&t) &&
                                    pharos_sense_travelled(s_step_mark);
             pharos_sight_tracker(t.addr, (uint8_t)t.kind, following);
         }
@@ -755,11 +757,51 @@ static bool k_vigil_row(unsigned index, struct pharos_lens_row *out)
     default:
         break;
     }
+    index -= 4u;
+
+    /* Tags heard in more than one place that say their owner is beside
+     * them. They are in the list with their places and are not counted
+     * above as following; this is the line that says why. */
+    if (v.n_owner_near) {
+        if (index == 0) {
+            snprintf(out->left, sizeof(out->left), "with their owner");
+            snprintf(out->right, sizeof(out->right), "%u",
+                     (unsigned)v.n_owner_near);
+            out->tone = PHAROS_TONE_DIM;
+            return true;
+        }
+        index--;
+    }
+
+    /* Worth knowing, and not a tracker: a Flipper or a bare serial bridge
+     * heard in the last couple of minutes. A line each, while it is about;
+     * they are not in the list below and are never counted or filed as
+     * tags. */
+    if (v.notes & PV_NOTE_FLIPPER) {
+        if (index == 0) {
+            snprintf(out->left, sizeof(out->left), "%s",
+                     pv_kind_name(PV_KIND_FLIPPER));
+            snprintf(out->right, sizeof(out->right), "in range");
+            out->tone = PHAROS_TONE_WARN;
+            return true;
+        }
+        index--;
+    }
+    if (v.notes & PV_NOTE_SERIAL) {
+        if (index == 0) {
+            snprintf(out->left, sizeof(out->left), "%s",
+                     pv_kind_name(PV_KIND_SERIAL));
+            snprintf(out->right, sizeof(out->right), "in range");
+            out->tone = PHAROS_TONE_WARN;
+            return true;
+        }
+        index--;
+    }
 
     /* The devices themselves, worst first. */
     pv_tag_t t;
     uint32_t mins = 0;
-    if (!pharos_lens_vigil_tag(index - 4u, &t, &mins)) {
+    if (!pharos_lens_vigil_tag(index, &t, &mins)) {
         return false;
     }
     /* 16, not 13. pharos_lens_row.left holds 25 characters and the address
@@ -771,15 +813,17 @@ static bool k_vigil_row(unsigned index, struct pharos_lens_row *out)
     snprintf(out->left, sizeof(out->left), "%.16s %02x:%02x:%02x",
              pv_kind_name(t.kind), t.addr[3], t.addr[4], t.addr[5]);
     if (t.n_locales >= 2) {
-        /* The one fact that turns a neighbour into a follower. */
+        /* The one fact that turns a neighbour into a follower - unless the
+         * tag says its owner is beside it, which is the operator's own keys
+         * or a companion's. Its places are still shown; the colour is kept
+         * for the tags that count. */
         snprintf(out->right, sizeof(out->right), "%up %um",
                  (unsigned)t.n_locales, (unsigned)mins);
-        out->tone = PHAROS_TONE_BAD;
+        out->tone = pv_tag_is_follower(&t) ? PHAROS_TONE_BAD
+                                           : PHAROS_TONE_NEUTRAL;
     } else {
         snprintf(out->right, sizeof(out->right), "%u min", (unsigned)mins);
-        out->tone = (t.kind == PV_KIND_FLIPPER || t.kind == PV_KIND_SERIAL)
-                        ? PHAROS_TONE_WARN
-                        : PHAROS_TONE_NEUTRAL;
+        out->tone = PHAROS_TONE_NEUTRAL;
     }
     return true;
 }

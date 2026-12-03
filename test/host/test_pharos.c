@@ -355,6 +355,82 @@ static void test_dot11_rsn_names_every_common_posture(void)
     CHECK(r.mfp_capable && !r.mfp_required, "capabilities still read");
 }
 
+/* Builds a body: fixed parameters, a name, WMM, then a WPA element holding
+ * `payload` after its OUI and type. */
+static size_t wpa1_body(uint8_t *b, const uint8_t *payload, uint8_t plen)
+{
+    size_t n = 0;
+    memset(b, 0, 12); n = 12;
+    b[n++] = 0; b[n++] = 3; b[n++] = 'a'; b[n++] = 'b'; b[n++] = 'c';
+    b[n++] = 221; b[n++] = 7;
+    b[n++] = 0x00; b[n++] = 0x50; b[n++] = 0xF2; b[n++] = 0x02;
+    b[n++] = 1; b[n++] = 0; b[n++] = 0;
+    b[n++] = 221; b[n++] = (uint8_t)(4u + plen);
+    b[n++] = 0x00; b[n++] = 0x50; b[n++] = 0xF2; b[n++] = 0x01;
+    memcpy(b + n, payload, plen); n += plen;
+    return n;
+}
+
+static void test_dot11_wpa_element_pairwise(void)
+{
+    banner("dot11: what the original WPA element offers a client");
+    uint8_t b[96];
+    bool tkip = true, ccmp = true;
+
+    /* Version 1, group TKIP, two pairwise: TKIP and CCMP. */
+    static const uint8_t both[] = { 1, 0, 0x00, 0x50, 0xF2, 0x02, 2, 0,
+                                    0x00, 0x50, 0xF2, 0x02, 0x00, 0x50, 0xF2, 0x04 };
+    size_t n = wpa1_body(b, both, sizeof both);
+    CHECK(pharos_dot11_wpa1_pairwise(b, n, 12, &tkip, &ccmp) && tkip && ccmp,
+          "TKIP and CCMP both read behind WMM");
+
+    /* Group TKIP, pairwise CCMP only: the group cipher is not an offer. */
+    static const uint8_t ccmp_only[] = { 1, 0, 0x00, 0x50, 0xF2, 0x02, 1, 0,
+                                         0x00, 0x50, 0xF2, 0x04 };
+    n = wpa1_body(b, ccmp_only, sizeof ccmp_only);
+    CHECK(pharos_dot11_wpa1_pairwise(b, n, 12, &tkip, &ccmp) && !tkip && ccmp,
+          "a TKIP group cipher is not TKIP on offer");
+
+    static const uint8_t tkip_only[] = { 1, 0, 0x00, 0x50, 0xF2, 0x02, 1, 0,
+                                         0x00, 0x50, 0xF2, 0x02 };
+    n = wpa1_body(b, tkip_only, sizeof tkip_only);
+    CHECK(pharos_dot11_wpa1_pairwise(b, n, 12, &tkip, &ccmp) && tkip && !ccmp,
+          "pairwise TKIP is read");
+
+    /* Nothing after the version: the default, which is TKIP. */
+    static const uint8_t bare[] = { 1, 0 };
+    n = wpa1_body(b, bare, sizeof bare);
+    CHECK(pharos_dot11_wpa1_pairwise(b, n, 12, &tkip, &ccmp) && tkip && !ccmp,
+          "an element that lists nothing offers the default");
+
+    /* Cut in the middle of the count: present, and nothing claimed. */
+    static const uint8_t cut[] = { 1, 0, 0x00, 0x50, 0xF2, 0x02, 1 };
+    n = wpa1_body(b, cut, sizeof cut);
+    CHECK(pharos_dot11_wpa1_pairwise(b, n, 12, &tkip, &ccmp) && !tkip && !ccmp,
+          "a cut element is present and claims nothing");
+
+    /* A count larger than the bytes: only the bytes are read. */
+    static const uint8_t lie[] = { 1, 0, 0x00, 0x50, 0xF2, 0x02, 200, 0,
+                                   0x00, 0x50, 0xF2, 0x04 };
+    n = wpa1_body(b, lie, sizeof lie);
+    CHECK(pharos_dot11_wpa1_pairwise(b, n, 12, &tkip, &ccmp) && !tkip && ccmp,
+          "a count beyond the element reads only what is there");
+
+    /* Another vendor's suite is not ours to name. */
+    static const uint8_t other[] = { 1, 0, 0x00, 0x50, 0xF2, 0x02, 1, 0,
+                                     0x00, 0x0F, 0xAC, 0x02 };
+    n = wpa1_body(b, other, sizeof other);
+    CHECK(pharos_dot11_wpa1_pairwise(b, n, 12, &tkip, &ccmp) && !tkip && !ccmp,
+          "a suite under another OUI is not read as TKIP");
+
+    /* No WPA element at all (WMM only). */
+    n = wpa1_body(b, both, sizeof both);
+    CHECK(!pharos_dot11_wpa1_pairwise(b, 12 + 5 + 9, 12, &tkip, &ccmp) && !tkip && !ccmp,
+          "no WPA element, no answer");
+    CHECK(!pharos_dot11_wpa1_pairwise(NULL, 0, 12, &tkip, &ccmp), "nothing to read");
+    CHECK(pharos_dot11_wpa1_pairwise(b, n, 12, NULL, NULL), "the flags are optional");
+}
+
 static void test_dot11_wps_behind_another_vendor_element(void)
 {
     banner("dot11: WPS found behind WMM, and not invented");
@@ -541,6 +617,7 @@ int main(void)
     test_round();
     test_dot11_header();
     test_dot11_ies();
+    test_dot11_wpa_element_pairwise();
     test_dot11_wps_behind_another_vendor_element();
     test_dot11_privacy_bit();
     test_dot11_rsn_names_every_common_posture();
@@ -557,6 +634,12 @@ int main(void)
     test_tower();
     test_air();
     test_fan();
+    test_fix_watch();
+    test_fix_harvest();
+    test_fix_tags();
+    test_fix_names();
+    test_fix_estate();
+    test_fix_plumbing();
     test_survey();
     test_ring();
     test_motion();

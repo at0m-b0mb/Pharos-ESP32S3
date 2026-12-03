@@ -27,6 +27,77 @@ void ph_reset(ph_state_t *s)
     }
 }
 
+static void heard_add(ph_state_t *s, const uint8_t mac[6]);
+static bool heard_has(const ph_state_t *s, const uint8_t mac[6]);
+
+/* ---- what is remembered per network: see PH_MAX_NETS ------------------- */
+
+static const ph_net_t *net_find(const ph_net_t *tab, unsigned n, const uint8_t *bssid)
+{
+    for (unsigned i = 0; i < n; i++) {
+        if (mac_eq(tab[i].bssid, bssid)) {
+            return &tab[i];
+        }
+    }
+    return NULL;
+}
+
+/* Note that `bssid` said it again at `t_us`. A full table gives up the
+ * network heard longest ago: both tables are about what was said lately. */
+static void net_note(ph_net_t *tab, unsigned *n, const uint8_t *bssid, uint64_t t_us)
+{
+    ph_net_t *oldest = NULL;
+    for (unsigned i = 0; i < *n; i++) {
+        if (mac_eq(tab[i].bssid, bssid)) {
+            if (t_us > tab[i].us) {
+                tab[i].us = t_us; /* never backwards: it is what ages it */
+            }
+            return;
+        }
+        if (!oldest || tab[i].us < oldest->us) {
+            oldest = &tab[i];
+        }
+    }
+    ph_net_t *e = (*n < PH_MAX_NETS) ? &tab[(*n)++] : oldest;
+    memcpy(e->bssid, bssid, 6);
+    e->us = t_us;
+}
+
+/* A row that was not on the table when its network disconnected everybody
+ * is armed from that disconnect now - if it was inside the window, and if
+ * this row has not already been through it. One disconnect explains one
+ * handshake per client, exactly as a directed one does. */
+static void arm_from_all(const ph_state_t *s, ph_pair_t *p, uint64_t t_us)
+{
+    const ph_net_t *n = net_find(s->all_off, s->all_off_n, p->bssid);
+    if (!n || t_us < n->us || (t_us - n->us) > PH_FORCE_WINDOW_US) {
+        return;
+    }
+    if (p->deauths && p->last_deauth_us >= n->us) {
+        return;
+    }
+    p->deauths++;
+    p->last_deauth_us = n->us;
+    p->deauth_armed = true;
+    p->armed_by_all = true;
+}
+
+/* Entries older than `span_us` leave, and the rest close up. */
+static void net_expire(ph_net_t *tab, unsigned *n, uint64_t now_us, uint64_t span_us)
+{
+    unsigned w = 0;
+    for (unsigned i = 0; i < *n; i++) {
+        if (now_us > tab[i].us && (now_us - tab[i].us) > span_us) {
+            continue;
+        }
+        if (w != i) {
+            tab[w] = tab[i];
+        }
+        w++;
+    }
+    *n = w;
+}
+
 /* Does this row hold anything a verdict or a lead is built from? */
 static bool pair_has_evidence(const ph_pair_t *p)
 {
@@ -85,6 +156,7 @@ static ph_pair_t *pair_get(ph_state_t *s, const uint8_t *bssid, const uint8_t *c
         memcpy(p->bssid, bssid, 6);
         memcpy(p->client, client, 6);
         p->in_use = true;
+        p->client_heard = heard_has(s, client);
     }
     p->last_us = t_us;
     /* Only a channel the radio can be sent to: this is what a lead asks to
@@ -172,16 +244,14 @@ void ph_turn_granted(ph_state_t *s, uint64_t now_us)
     s->ask_next_us = now_us + s->ask_backoff_us;
 }
 
-static void heard_add(ph_state_t *s, const uint8_t mac[6]);
-
 void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
 {
     if (!s || !f) {
         return;
     }
     if (f->flags & PHAROS_DOT11_F_MFP_SEEN) {
-        s->mfp_seen = true;
-        s->mfp_us = t_us;
+        /* Of THIS network, and of no other: see PH_MAX_NETS. */
+        net_note(s->mfp, &s->mfp_n, f->a3, t_us);
     }
 
     if (f->type == PHAROS_FT_MGMT &&
@@ -196,10 +266,15 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
                     s->pairs[i].deauths++;
                     s->pairs[i].last_deauth_us = t_us;
                     s->pairs[i].deauth_armed = true;
+                    s->pairs[i].armed_by_all = true;
                     s->pairs[i].m1_run = 0;
                     s->pairs[i].last_us = t_us;
                 }
             }
+            /* ...and the ones we do not know of yet, when they come back:
+             * see arm_from_all(). A new disconnect is a new drop. */
+            net_note(s->all_off, &s->all_off_n, f->a3, t_us);
+            s->all_claimed = false;
             return;
         }
         /* Directed: the victim is whichever side is not the access point. */
@@ -209,6 +284,7 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
             p->deauths++;
             p->last_deauth_us = t_us;
             p->deauth_armed = true;
+            p->armed_by_all = false;
             /* A disconnect ends a run of repeated message 1s: the next one
              * is a new attempt, not the access point retrying. */
             p->m1_run = 0;
@@ -239,6 +315,7 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
             /* Whether anything comes of it is decided in ph_settle(), by a
              * receiver that either stayed to listen or did not. */
             ap->approach = PH_APPROACH_WAITING;
+            arm_from_all(s, ap, t_us);
             /* Knocked off and straight back: the half of a forced capture a
              * receiver without data frames can see. Not consumed - the
              * handshake, if it is heard, still claims the disconnect. */
@@ -288,6 +365,7 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
     }
 
     if (f->eapol == 1) {
+        arm_from_all(s, p, t_us);
         /* The access point repeating itself? Counted before this message 1
          * replaces the time of the last. */
         const bool repeat = p->m1 && t_us >= p->last_m1_us &&
@@ -320,8 +398,17 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
             if (p->forced && t_us > p->last_forced_us &&
                 t_us - p->last_forced_us > PH_FORCE_BURST_US) {
                 p->forced = 0;
+                p->forced_shared = 0;
             }
             p->forced++;
+            /* Not the first back after a disconnect addressed to everybody:
+             * counted, and sharing that one drop. See PH_MAX_NETS. */
+            if (p->armed_by_all) {
+                if (s->all_claimed) {
+                    p->forced_shared++;
+                }
+                s->all_claimed = true;
+            }
             p->last_forced_us = t_us;
             s->paid = true;
             /* Consume it: one disconnect explains one handshake, not a run. */
@@ -336,6 +423,7 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
         if (p->m1_run >= PH_FAILING_RUN) {
             p->failing_us = t_us;
             p->forced = 0;
+            p->forced_shared = 0;
             p->rejoin = 0;
         }
     } else if (f->eapol == 2) {
@@ -353,6 +441,13 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
 
 static void heard_add(ph_state_t *s, const uint8_t mac[6])
 {
+    /* On every conversation this radio is the client of, where the table
+     * below cannot lose it: see ph_pair_t.client_heard. */
+    for (unsigned i = 0; i < s->n; i++) {
+        if (s->pairs[i].in_use && mac_eq(s->pairs[i].client, mac)) {
+            s->pairs[i].client_heard = true;
+        }
+    }
     for (unsigned i = 0; i < s->heard_n; i++) {
         if (memcmp(s->heard[i], mac, 6) == 0) {
             return;
@@ -431,8 +526,10 @@ void ph_settle(ph_state_t *s, uint64_t now_us)
                  * only unanswered once a client has had time to answer. */
                 q->m1_pending_pmkid = false;
                 /* Never heard this client transmit at all? Then we have no
-                 * standing to call its message 2 missing - see `heard`. */
-                if (heard_has(s, q->client)) {
+                 * standing to call its message 2 missing - see `heard`. Read
+                 * from the row: the table may have turned over twice in the
+                 * two seconds this waited. */
+                if (q->client_heard) {
                     q->pmkid_orphan++;
                     q->last_orphan_us = q->last_m1_us;
                     s->paid = true;
@@ -443,6 +540,7 @@ void ph_settle(ph_state_t *s, uint64_t now_us)
         /* ---- nothing is kept for ever --------------------------------- */
         if (q->forced && older_than(now_us, q->last_forced_us, PH_EVIDENCE_US)) {
             q->forced = 0;
+            q->forced_shared = 0;
         }
         if (q->pmkid_orphan && older_than(now_us, q->last_orphan_us, PH_EVIDENCE_US)) {
             q->pmkid_orphan = 0;
@@ -502,9 +600,11 @@ void ph_settle(ph_state_t *s, uint64_t now_us)
         period_roll(&s->sample_period_us, PH_SAMPLE_US, now_us, &s->m1_total,
                     &s->m1_total_prev, &s->m1_pmkid, &s->m1_pmkid_prev);
     }
-    if (s->mfp_seen && older_than(now_us, s->mfp_us, PH_SAMPLE_US)) {
-        s->mfp_seen = false;
-    }
+    /* A network's protection is believed for as long as the PMKID sample
+     * is. (The other table needs no ageing here: a disconnect addressed to
+     * everybody is only ever consulted inside PH_FORCE_WINDOW_US of its
+     * own stamp, by the frame that asks.) */
+    net_expire(s->mfp, &s->mfp_n, now_us, PH_SAMPLE_US);
 }
 
 uint8_t ph_ceiling(const ph_context_t *ctx)
@@ -667,12 +767,15 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
         /* Say plainly which half of the handshake is even visible. */
         out->notes |= PH_NOTE_PROTECTED;
     }
-    const bool mfp = ctx->mfp_required || s->mfp_seen;
-    if (mfp) {
+    if (ctx->mfp_required) {
         out->notes |= PH_NOTE_MFP;
     }
 
-    uint32_t worst_forced = 0;
+    /* Forced cycles counted as DROPS - the cycles that share one disconnect
+     * addressed to everybody are one between them - and how many of those
+     * were on a network that has shown no 802.11w. `spread` is the clients
+     * a pattern can be read from. See PH_MAX_NETS. */
+    uint32_t worst_forced = 0, drops = 0, drops_open = 0, spread = 0;
     for (unsigned i = 0; i < s->n; i++) {
         const ph_pair_t *p = &s->pairs[i];
         if (!p->in_use) {
@@ -695,6 +798,20 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
         if (p->forced) {
             out->victims++;
             evidence_note(out, p->last_forced_us, p->channel);
+            const uint32_t own = p->forced > p->forced_shared ? p->forced - p->forced_shared
+                                                              : 0u;
+            drops += own;
+            /* Disconnected by name, or more than once. A client that came
+             * back once after a disconnect addressed to everybody was not
+             * picked out by anything. */
+            if (own || p->forced >= 2u) {
+                spread++;
+            }
+            if (ctx->mfp_required || net_find(s->mfp, s->mfp_n, p->bssid)) {
+                out->notes |= PH_NOTE_MFP;
+            } else {
+                drops_open += own;
+            }
         }
         if (p->pmkid_orphan) {
             evidence_note(out, p->last_orphan_us, p->channel);
@@ -728,12 +845,13 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
     uint32_t score = 0;
 
     /* --- family: forced cycles ---------------------------------------- */
-    if (out->forced_cycles >= 2) {
+    if (drops >= 2) {
         out->families |= PH_FAM_FORCED;
-        score += 30 + clamp_u32((out->forced_cycles - 2u) * 6u, 0, 24);
-    } else if (out->forced_cycles == 1) {
+        score += 30 + clamp_u32((drops - 2u) * 6u, 0, 24);
+    } else if (out->forced_cycles) {
         /* Explicitly NOT a family. One disconnect followed by one reconnect is
-         * what a rebooting access point looks like. */
+         * what a rebooting access point looks like - and so is one
+         * disconnect to everybody followed by everybody's. */
         score += 12;
     }
 
@@ -799,16 +917,13 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
         score += 24;
     }
 
-    /* --- family: breadth across victims -------------------------------- */
-    if (out->victims >= 3) {
+    /* --- family: breadth across victims --------------------------------
+     * Of a pattern, so there has to be one: several clients back after a
+     * single disconnect addressed to all of them is what that disconnect
+     * does, not a tool working down a list. */
+    if (spread >= 3) {
         out->families |= PH_FAM_BREADTH;
         score += 16;
-    }
-
-    /* Plain handshake traffic, with none of the above, is worth saying out
-     * loud but is not suspicion. */
-    if (score == 0 && out->handshakes) {
-        score = 20 + clamp_u32(out->handshakes * 2u, 0, 12);
     }
 
     /* --- honesty caps -------------------------------------------------- */
@@ -816,9 +931,25 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
     /* Where 802.11w is in force, a forged disconnect is discarded by the
      * client - so a handshake that follows one is far more likely to be a
      * coincidence than a consequence. Discount the forced evidence hard, and
-     * never let it alone carry the alarm. */
-    if (mfp && (out->families & PH_FAM_FORCED)) {
+     * never let it alone carry the alarm. Only while the family rests on
+     * networks that showed it: two drops on a network that showed none
+     * are a family without any help from the protected ones. */
+    if ((out->families & PH_FAM_FORCED) && drops_open < 2u) {
         score = (score * 65u) / 100u;
+    }
+
+    /* Plain handshake traffic is worth saying out loud but is not
+     * suspicion - and it is a FLOOR, under everything above. It used to
+     * apply only to a score of exactly zero, so one forced cycle (12) read
+     * lower than the same handshake with nothing in front of it (22), and
+     * the device said "no handshake collection in what this sweep heard"
+     * of a sweep in which it had just counted one. More evidence must
+     * never read as less. */
+    if (out->handshakes) {
+        const uint32_t least = 20 + clamp_u32(out->handshakes * 2u, 0, 12);
+        if (score < least) {
+            score = least;
+        }
     }
 
     /* One family, however loud, cannot reach HARVEST LIKELY. Collection is an

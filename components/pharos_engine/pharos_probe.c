@@ -31,16 +31,16 @@ static const char *const k_hospitality[] = {
     "airbnb", "hotel", "hostel", "guesthouse", "_bandb", NULL
 };
 static const char *const k_education[] = {
-    "eduroam", "campus", "univ", "college", "school", "academy", "student",
-    "library-wifi", "uni-", NULL
+    "eduroam", "campus", "univ", "universi", "college", "school", "academy",
+    "student", "library-wifi", "uni-", NULL
 };
 static const char *const k_vehicle[] = {
     "tesla", "mycar", "bmw", "audi connect", "ford", "toyota", "carplay",
     "vw wifi", "onstar", "caravan", "motorhome", NULL
 };
 static const char *const k_workplace[] = {
-    "corp", "-corp", "internal", "staff", "employee", "office", "hq-",
-    "-vpn", "secure-lan", "intranet", "enterprise", NULL
+    "corp", "-corp", "corporate", "internal", "staff", "employee", "office",
+    "hq-", "-vpn", "secure-lan", "intranet", "enterprise", NULL
 };
 static const char *const k_healthcare[] = {
     "nhs", "hospital", "clinic", "surgery", "medical", "health", "dental",
@@ -61,29 +61,89 @@ static char lower(char c)
     return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
 }
 
-/* Case-insensitive substring search over a length-delimited haystack. */
-static bool contains(const char *hay, uint8_t hay_len, const char *needle)
+/* A letter, for the purpose of deciding where a word ends. Every byte of a
+ * UTF-8 character outside ASCII has its top bit set and is taken as a letter:
+ * an accented letter does not end a word, and the curly apostrophe a phone
+ * puts in "Edward's iPhone" is three such bytes, which keeps the possessive
+ * attached to the name it belongs to. */
+static bool is_letter(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           ((unsigned char)c & 0x80u) != 0;
+}
+
+static bool is_upper(char c) { return c >= 'A' && c <= 'Z'; }
+static bool is_lower(char c) { return c >= 'a' && c <= 'z'; }
+
+/* Does a word begin or end between hay[k-1] and hay[k]? The ends of the
+ * name do, and so does anything that is not a letter on either side. Inside
+ * a run of letters only a capital can start a word, the way people squash
+ * names together: "HomeWiFi", "BTHomeHub", "NHSWiFi". */
+static bool word_break(const char *hay, uint8_t hay_len, unsigned k)
+{
+    if (k == 0 || k >= hay_len) {
+        return true;
+    }
+    if (!is_letter(hay[k - 1]) || !is_letter(hay[k])) {
+        return true;
+    }
+    return is_upper(hay[k]) &&
+           (is_lower(hay[k - 1]) || (k + 1u < hay_len && is_lower(hay[k + 1])));
+}
+
+/* A SHORT NEEDLE HAS TO BE A WORD, NOT A RUN OF LETTERS INSIDE ONE.
+ *
+ * "ward" is a hospital ward and it is also the end of Edward, Howard and
+ * Woodward; "ford" is in Stanford, Oxford and Bradford; "staff" opens
+ * Staffordshire and "corp" sits inside Scorpion. Matched anywhere, a phone
+ * that remembers a friend's hotspot was told it names a hospital. Needles
+ * this short are everyday letter sequences, so they only count standing as
+ * a word of their own. The long ones ("hospital", "starbucks") are left to
+ * match anywhere: nothing ordinary contains them, and people do write
+ * "McDonalds" and "PremierInn_Guest". */
+#define PP_WHOLE_WORD_MAX 5u
+
+/* Case-insensitive search over a length-delimited haystack. `whole_words`
+ * holds needles of PP_WHOLE_WORD_MAX letters or fewer to word boundaries. */
+static bool contains(const char *hay, uint8_t hay_len, const char *needle,
+                     bool whole_words)
 {
     const size_t n = strlen(needle);
     if (n == 0 || n > hay_len) {
         return false;
     }
+    const bool as_word = whole_words && n <= PP_WHOLE_WORD_MAX;
     for (uint8_t i = 0; i + n <= hay_len; i++) {
         size_t j = 0;
         while (j < n && lower(hay[i + j]) == lower(needle[j])) {
             j++;
         }
-        if (j == n) {
+        if (j != n) {
+            continue;
+        }
+        if (!as_word) {
             return true;
         }
+        const unsigned end = (unsigned)(i + n);
+        if (!word_break(hay, hay_len, i) || !word_break(hay, hay_len, end)) {
+            continue;
+        }
+        /* "Ward's iPhone" is somebody called Ward. A possessive makes the
+         * word a person's name, which says nothing about a place. */
+        if (end + 1u < hay_len && hay[end] == '\'' && lower(hay[end + 1u]) == 's' &&
+            word_break(hay, hay_len, end + 2u)) {
+            continue;
+        }
+        return true;
     }
     return false;
 }
 
-static bool any(const char *ssid, uint8_t len, const char *const *table)
+static bool any(const char *ssid, uint8_t len, const char *const *table,
+                bool whole_words)
 {
     for (unsigned i = 0; table[i]; i++) {
-        if (contains(ssid, len, table[i])) {
+        if (contains(ssid, len, table[i], whole_words)) {
             return true;
         }
     }
@@ -98,16 +158,19 @@ pp_place_t pp_classify(const char *ssid, uint8_t len)
     /* Most revealing first: a name can match several tables, and the honest
      * answer is the one that narrows a person down the most. "NHS Guest"
      * is healthcare, not generic. */
-    if (any(ssid, len, k_healthcare))  return PP_PLACE_HEALTHCARE;
-    if (any(ssid, len, k_workplace))   return PP_PLACE_WORKPLACE;
-    if (any(ssid, len, k_vehicle))     return PP_PLACE_VEHICLE;
-    if (any(ssid, len, k_education))   return PP_PLACE_EDUCATION;
-    if (any(ssid, len, k_hospitality)) return PP_PLACE_HOSPITALITY;
-    if (any(ssid, len, k_transit))     return PP_PLACE_TRANSIT;
-    if (any(ssid, len, k_telecom))     return PP_PLACE_TELECOM;
-    if (any(ssid, len, k_retail))      return PP_PLACE_RETAIL;
-    if (any(ssid, len, k_home))        return PP_PLACE_HOME;
-    if (any(ssid, len, k_generic))     return PP_PLACE_GENERIC;
+    if (any(ssid, len, k_healthcare, true))  return PP_PLACE_HEALTHCARE;
+    if (any(ssid, len, k_workplace, true))   return PP_PLACE_WORKPLACE;
+    if (any(ssid, len, k_vehicle, true))     return PP_PLACE_VEHICLE;
+    if (any(ssid, len, k_education, true))   return PP_PLACE_EDUCATION;
+    if (any(ssid, len, k_hospitality, true)) return PP_PLACE_HOSPITALITY;
+    if (any(ssid, len, k_transit, true))     return PP_PLACE_TRANSIT;
+    if (any(ssid, len, k_telecom, true))     return PP_PLACE_TELECOM;
+    if (any(ssid, len, k_retail, true))      return PP_PLACE_RETAIL;
+    if (any(ssid, len, k_home, true))        return PP_PLACE_HOME;
+    /* The generic words are left to match anywhere. "guestwifi" saying
+     * nothing is the least revealing reading there is, so being wrong in
+     * that direction accuses nobody. */
+    if (any(ssid, len, k_generic, false))    return PP_PLACE_GENERIC;
     return PP_PLACE_UNKNOWN;
 }
 

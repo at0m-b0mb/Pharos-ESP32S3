@@ -25,7 +25,31 @@ void pq_observe(pq_state_table_t *t, const pq_dwell_t *d)
         c->channel = d->channel;
         t->n_seen++;
     }
-    c->visits++;
+    /* The oldest remembered visit makes way: out of the sums it goes, and
+     * the new one is written where it was. See pq_state_table_t for why
+     * nothing older than PQ_HISTORY visits may have a say. */
+    pq_visit_t *h = &t->hist[d->channel][t->hist_at[d->channel]];
+    if (c->visits >= PQ_HISTORY) {
+        c->frames_total -= h->frames;
+        c->retries_total -= h->retries;
+        c->fcs_fail_total -= h->fcs_fail;
+        c->dwell_ms_total -= h->dwell_ms;
+        c->busy_sum -= h->busy_permil;
+        if (h->noise_floor != 0) {
+            c->floor_sum -= h->noise_floor;
+            c->floor_n--;
+        }
+    } else {
+        c->visits++;
+    }
+    h->dwell_ms = d->dwell_ms;
+    h->frames = d->frames;
+    h->retries = d->retries;
+    h->fcs_fail = d->fcs_fail;
+    h->busy_permil = d->busy_permil;
+    h->noise_floor = d->noise_floor;
+    t->hist_at[d->channel] = (uint8_t)((t->hist_at[d->channel] + 1u) % PQ_HISTORY);
+
     c->frames_total += d->frames;
     c->retries_total += d->retries;
     c->fcs_fail_total += d->fcs_fail;
@@ -57,7 +81,7 @@ uint8_t pq_ceiling(const pq_context_t *ctx)
     return (uint8_t)clamp_u32(c, 30u, 92u);
 }
 
-/* Classify one channel from its accumulated visits. */
+/* Classify one channel from the visits it still remembers. */
 static void classify(pq_channel_t *c)
 {
     if (c->visits < PQ_MIN_SAMPLES) {
@@ -70,12 +94,13 @@ static void classify(pq_channel_t *c)
     const uint32_t secs = c->dwell_ms_total ? c->dwell_ms_total : 1;
     /* Frames per second of actual listening.
      *
-     * THE MULTIPLY MUST BE 64-BIT. These accumulators are never capped or
-     * decayed - pq_observe() only adds - so on a camped sweep frames_total
-     * climbs without bound. `frames_total * 1000u` is an unsigned int product
-     * and wraps once frames_total passes 4,294,967, which on a dense but
-     * perfectly healthy channel at 2000 frames a second is about half an hour
-     * of camping.
+     * THE MULTIPLY MUST BE 64-BIT. When these sums were never taken down,
+     * frames_total climbed without bound on a camped sweep: `frames_total *
+     * 1000u` is an unsigned int product and wraps once frames_total passes
+     * 4,294,967, which on a dense but perfectly healthy channel at 2000
+     * frames a second was about half an hour of camping. The sums are over
+     * PQ_HISTORY visits now and cannot get there, and the arithmetic stays
+     * wide all the same: it costs nothing and does not depend on that.
      *
      * The wrapped value lands in `fps`, which decides `barren` just below, and
      * a loud channel reading barren is DENIAL - "the band is loud and nothing

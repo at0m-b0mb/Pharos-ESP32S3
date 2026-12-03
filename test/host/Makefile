@@ -48,6 +48,12 @@ SRCS := \
   test_wps.c \
   test_air.c \
   test_fan.c \
+  test_fix_watch.c \
+  test_fix_harvest.c \
+  test_fix_tags.c \
+  test_fix_names.c \
+  test_fix_estate.c \
+  test_fix_plumbing.c \
   $(ROOT)/components/pharos_ui/pharos_theme.c \
   $(ROOT)/components/pharos_ui/pharos_style.c \
   $(ROOT)/components/pharos_ui/pharos_halo.c \

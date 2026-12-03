@@ -61,13 +61,24 @@ void pm_observe(pm_engine_t *e, int32_t x_mg, int32_t y_mg, int32_t z_mg,
      * offset, temperature or a slightly-off scale factor moved it - and then
      * a stationary device would read a permanent bias and never be STILL
      * again. A slow leak towards the current magnitude tracks all of that
-     * while being far too slow to follow a step. */
+     * while being far too slow to follow a step.
+     *
+     * THE LEAK HAS TO BE ABLE TO FINISH. Done in whole milli-g it could not:
+     * a sixty-fourth of any gap under 64 mg is nothing, so the estimate
+     * stopped up to 63 mg short of the truth and stayed there. The device
+     * is switched on in a hand and then set down, the seed is whatever the
+     * hand was doing, and a bias that size is wider than the whole of the
+     * stillness band - a device lying on a desk read as moving for as long
+     * as it lay there. So the estimate is kept in sixty-fourths of a
+     * milli-g, where the same sum always arrives. The magnitude is at most
+     * 65535, so sixty-four of them sit easily in 32 bits. */
     if (!e->gravity_seeded) {
-        e->gravity_mg = mag;
+        e->gravity_acc = mag * 64;
         e->gravity_seeded = true;
     } else {
-        e->gravity_mg += (mag - e->gravity_mg) / 64;
+        e->gravity_acc += mag - e->gravity_acc / 64;
     }
+    e->gravity_mg = e->gravity_acc / 64;
     const int32_t filtered = mag - e->gravity_mg;
 
     /* When stillness ended, for still_for_s. Tracked here rather than derived
@@ -88,6 +99,53 @@ void pm_observe(pm_engine_t *e, int32_t x_mg, int32_t y_mg, int32_t z_mg,
         e->strong_move_us = t_us;
     }
 
+    /* The trace. A new stretch every five seconds; a gap (the task was not
+     * running) starts again from here without filling in the silence. */
+    if (!e->trace_us || t_us < e->trace_us) {
+        e->trace_us = t_us;
+    }
+    while (t_us - e->trace_us >= PM_TRACE_US) {
+        e->trace_us += PM_TRACE_US;
+        e->trace_head = (uint8_t)((e->trace_head + 1u) % PM_TRACE_N);
+        e->trace_peak[e->trace_head] = 0;
+        if (t_us - e->trace_us >= PM_TRACE_US * PM_TRACE_N) {
+            memset(e->trace_peak, 0, sizeof(e->trace_peak));
+            e->trace_us = t_us;
+        }
+    }
+    if (filtered > e->trace_peak[e->trace_head]) {
+        e->trace_peak[e->trace_head] = (int16_t)(filtered > 32767 ? 32767 : filtered);
+    }
+    if (!e->soft_above && filtered > PM_STEP_FLOOR) {
+        e->soft_above = true;
+        e->soft_crossings++;
+        e->soft_peak = filtered;
+        if (e->soft_us) {
+            const uint64_t gap_ms = (t_us - e->soft_us) / 1000ull;
+            const unsigned b = gap_ms < PM_STEP_MIN_MS    ? 0u
+                             : gap_ms <= PM_STEP_MAX_MS   ? 1u
+                             : gap_ms <= 1200u            ? 2u
+                             : gap_ms <= 2000u            ? 3u
+                                                          : 4u;
+            if (e->gap_hist[b] < 0xFFFFu) {
+                e->gap_hist[b]++;
+            }
+        }
+        e->soft_us = t_us;
+    } else if (e->soft_above) {
+        if (filtered > e->soft_peak) {
+            e->soft_peak = filtered;
+        }
+        if (filtered < PM_STEP_FLOOR / 3) {
+            e->soft_above = false;
+            const int32_t p = e->soft_peak;
+            const unsigned b = p < 120 ? 0u : p < 150 ? 1u : p < 180 ? 2u : p < 250 ? 3u : 4u;
+            if (e->peak_hist[b] < 0xFFFFu) {
+                e->peak_hist[b]++;
+            }
+        }
+    }
+
     e->recent[e->head] = filtered;
     e->head = (e->head + 1u) % PM_WINDOW;
     if (e->n < PM_WINDOW) {
@@ -100,12 +158,30 @@ void pm_observe(pm_engine_t *e, int32_t x_mg, int32_t y_mg, int32_t z_mg,
      * and counting zero crossings would count noise. Requiring the swing to
      * exceed a body-sized threshold AND arrive in the gait band rejects both -
      * a hand waving is too fast, a slow sway too slow. */
-    if (!e->above && filtered > PM_STEP_THRESHOLD) {
+    /* The bar: half of what recent swings have reached, between the floor
+     * and the old fixed threshold. Two seconds with no swing and the last
+     * walk is forgotten. */
+    if (e->step_env && e->last_step_us && t_us - e->last_step_us > PM_STEP_ENV_US &&
+        !e->above) {
+        e->step_env = 0;
+    }
+    int32_t bar = e->step_env / 2;
+    if (bar < PM_STEP_FLOOR) bar = PM_STEP_FLOOR;
+    if (bar > PM_STEP_THRESHOLD) bar = PM_STEP_THRESHOLD;
+
+    if (e->above && filtered > e->step_peak) {
+        e->step_peak = filtered;
+    }
+    if (!e->above && filtered > bar) {
         e->above = true;
+        e->step_peak = filtered;
+        e->step_bar = bar;
+        e->crossings++;
         if (e->last_step_us) {
             const uint64_t dt_us = t_us - e->last_step_us;
             const uint32_t dt_ms = (uint32_t)(dt_us / 1000ull);
             if (dt_ms >= PM_STEP_MIN_MS && dt_ms <= PM_STEP_MAX_MS) {
+                e->paced++;
                 e->step_intervals_ms += dt_ms;
                 e->step_interval_n++;
                 e->recent_ms[e->recent_head] = (uint16_t)dt_ms;
@@ -146,9 +222,12 @@ void pm_observe(pm_engine_t *e, int32_t x_mg, int32_t y_mg, int32_t z_mg,
         } else {
             e->last_step_us = t_us;
         }
-    } else if (e->above && filtered < PM_STEP_THRESHOLD / 3) {
-        /* Hysteresis on the way down, so one peak is one crossing. */
+    } else if (e->above && filtered < e->step_bar / 3) {
+        /* Hysteresis on the way down, so one peak is one crossing. And the
+         * swing that just ended moves the bar: a quarter of the way towards
+         * its height, or straight to it for the first of a walk. */
         e->above = false;
+        e->step_env = e->step_env ? (3 * e->step_env + e->step_peak) / 4 : e->step_peak;
     }
 }
 
@@ -269,4 +348,28 @@ bool pm_has_travelled(const pm_engine_t *e, uint32_t since_steps)
     /* At least twenty steps beyond the reference: enough that somebody has
      * genuinely gone somewhere rather than shifted in a chair. */
     return (e->steps - since_steps) >= 20u;
+}
+
+void pm_trace(const pm_engine_t *e, pm_trace_t *out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!e) {
+        return;
+    }
+    for (unsigned i = 0; i < PM_TRACE_N; i++) {
+        out->peak_mg[i] = e->trace_peak[(e->trace_head + 1u + i) % PM_TRACE_N];
+    }
+    out->crossings = e->crossings;
+    out->soft_crossings = e->soft_crossings;
+    out->paced = e->paced;
+    out->gravity_mg = e->gravity_mg;
+    int32_t bar = e->step_env / 2;
+    if (bar < PM_STEP_FLOOR) bar = PM_STEP_FLOOR;
+    if (bar > PM_STEP_THRESHOLD) bar = PM_STEP_THRESHOLD;
+    out->bar_mg = bar;
+    memcpy(out->peak_hist, e->peak_hist, sizeof(out->peak_hist));
+    memcpy(out->gap_hist, e->gap_hist, sizeof(out->gap_hist));
 }

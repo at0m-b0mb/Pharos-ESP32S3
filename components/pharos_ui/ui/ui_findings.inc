@@ -211,7 +211,7 @@ static int alert_candidate(void)
     return best;
 }
 
-/* EVERY WATCH WITH A LATCH, NOTED ONCE PER EPISODE AND DATED BY THE LATCH.
+/* EVERY WATCH WITH A FINDING, NOTED ONCE PER EPISODE AND DATED BY IT.
  *
  * Run from the main loop on every tick, after the tower has reported and
  * before alert_check: this used to live inside paint_home, so an attack
@@ -219,7 +219,17 @@ static int alert_candidate(void)
  * written to the book and never alerted (found on the bench 2026-12-01).
  * The name carries the victim network when the watch knew it, and that
  * network's address keys the entry, so a flood that keeps raising its peak
- * is one entry that stays - not a card that pops back on every new high. */
+ * is one entry that stays - not a card that pops back on every new high.
+ *
+ * It reads the watch's EPISODE (ptw_watch_t::ep_state), not its high-water
+ * mark. The mark only moves when a reading beats it, so a second attack
+ * that scored what the first had - and they saturate - was never noted
+ * here, never reopened and never announced. */
+/* The glass says an attack has stopped after the same silence the tower
+ * needs before it will call an episode over: what was shown as ended is
+ * what gets announced when it starts again. */
+_Static_assert(ATTACK_QUIET_US == PTW_EPISODE_QUIET_US,
+               "the card's STOPPED and the tower's end of an episode must agree");
 static void attack_latch_tick(void)
 {
     static const struct { const char *id; const char *say; } k_attack[] = {
@@ -233,25 +243,19 @@ static void attack_latch_tick(void)
         { "rf.rival",      "somebody else's radio" },
         { "mic.whisper",   "an inaudible tracker" },
     };
-    static uint64_t s_noted_peak_us[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
+    static uint64_t s_noted_ep_us[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
     static uint32_t s_noted_gen[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
-    static bool s_episode_closed[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
-    const uint64_t now = (uint64_t)esp_timer_get_time();
     for (unsigned wi = 0; wi < s_tower.n; wi++) {
         const ptw_watch_t *w = &s_tower.w[wi];
-        /* AN EPISODE CLOSES WHEN THE AIR HAS BEEN QUIET, for a watch that
-         * counts hostile frames; for the others only an acknowledgement
-         * closes it (the entry's own acked flag). The next note after a
-         * closed episode is a new one: announced again, dated afresh. */
-        if (w->hostile_us && now > w->hostile_us &&
-            now - w->hostile_us > ATTACK_QUIET_US) {
-            s_episode_closed[wi] = true;
-        }
-        if (w->peak_state < PTW_ELEVATED ||
-            (w->peak_us == s_noted_peak_us[wi] && s_watch_subject[wi].gen == s_noted_gen[wi])) {
+        /* Something to note: the episode began or rose, or its victim
+         * changed. The tower decides when one episode has ended and another
+         * begun (the air quiet and the reading back down, for a watch that
+         * counts hostile frames; for the others only an acknowledgement). */
+        if (w->ep_state < PTW_ELEVATED ||
+            (w->ep_us == s_noted_ep_us[wi] && s_watch_subject[wi].gen == s_noted_gen[wi])) {
             continue;
         }
-        s_noted_peak_us[wi] = w->peak_us;
+        s_noted_ep_us[wi] = w->ep_us;
         s_noted_gen[wi] = s_watch_subject[wi].gen;
         const char *say = NULL;
         for (unsigned i = 0; i < sizeof(k_attack) / sizeof(k_attack[0]); i++) {
@@ -263,19 +267,25 @@ static void attack_latch_tick(void)
         if (!say) {
             continue;
         }
-        const ph_conf_t c = (w->peak_state >= PTW_ALARM) ? PH_CONF_HIGH : PH_CONF_MED;
+        /* Graded by THIS episode: a network attacked for certain an hour
+         * ago does not lend a merely possible second attack its certainty. */
+        const ph_conf_t c = (w->ep_state >= PTW_ALARM) ? PH_CONF_HIGH : PH_CONF_MED;
         char nm[PSG_NAME];
         const bool subj = s_watch_subject[wi].known;
         ph_attack_name(w->id, say, subj ? s_watch_subject[wi].ssid : NULL,
                        subj ? s_watch_subject[wi].channel : 0u, nm, sizeof nm);
         const uint8_t *addr = subj ? s_watch_subject[wi].addr : NULL;
         const int had = psg_find(&s_sight, PCAT_ATTACK, nm, addr);
-        if (had >= 0 && (s_episode_closed[wi] || s_sight.it[had].acked)) {
-            psg_reopen(&s_sight, had, w->peak_us);
+        /* THE NEXT NOTE AFTER AN EPISODE ENDED IS A NEW ONE: announced
+         * again, dated afresh. The entry is an earlier episode's if it was
+         * last written before this one began - or if somebody has already
+         * said "seen" to it. */
+        if (had >= 0 && (s_sight.it[had].acked ||
+                         ptw_episode_since(&s_tower, wi, s_sight.it[had].last_us))) {
+            psg_reopen(&s_sight, had, w->ep_us);
             ESP_LOGI(TAG, "attack again: %s", nm);
         }
-        s_episode_closed[wi] = false;
-        sight_note(PCAT_ATTACK, c, nm, addr, w->peak_us, w->id);
+        sight_note(PCAT_ATTACK, c, nm, addr, w->ep_us, w->id);
     }
 }
 

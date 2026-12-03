@@ -175,15 +175,70 @@ typedef enum {
  *
  * This was appended twenty lines below, after the PV_BREDR_BLIND discussion,
  * and reused bit 4 - the one PV_NOTE_FLIPPER already holds. Nothing misreported
- * on the glass only because the engine never sets PV_NOTE_FLIPPER yet, though
- * pv_classify() already recognises a Flipper: the moment that note is wired up,
- * "too little time to judge" would also have announced a Flipper in the room.
+ * on the glass only because the engine did not set PV_NOTE_FLIPPER then. It
+ * does now, and with the shared bit every "too little time to judge" would
+ * also have announced a Flipper in the room.
  * The console already exports `notes` as a raw word, where bit 4 cannot be
  * decoded either way.
  *
  * Keep every note in this block so the next one added is placed against a
  * visible list. test_style asserts the bits stay distinct, for every engine. */
 #define PV_NOTE_SHORT     (1u << 6) /* too little time to judge         */
+#define PV_NOTE_OWNER_NEAR (1u << 7) /* a tag saying its owner is near has
+                                      * been with you in two places or more;
+                                      * listed, and not counted as following */
+
+/* A FLIPPER AND A SERIAL BRIDGE ARE NOTED, NOT TABLED.
+ *
+ * Both are worth knowing about and neither is an item tracker. In the tag
+ * table they were scored by places like one, so the operator's own Flipper
+ * in a pocket, or the module in their own project box, became "a tag
+ * followed you across several places" by the third stop. They are kept out
+ * of the table, as a shop beacon is, and the two notes above say that one is
+ * about - for this long after it was last heard, the same patience the
+ * device list gives a silent device. Naming them as hardware is Rival's
+ * job. */
+#define PV_TOOL_HEARD_US (120ull * 1000000ull)
+
+/* WHAT A TAG THAT SAYS ITS OWNER IS NEAR MAY SCORE.
+ *
+ * Two of the networks let a tag say "my owner is beside me": Find My sends
+ * its short message (PV_FINDMY_NEARBY_LEN) and the cross-vendor standard
+ * sets the low bit of its owner byte. The operator's own AirTag, their
+ * earbuds and a companion's keys all say it, and all of them are with the
+ * operator in every place by definition - so scored by places alone, a
+ * person with an AirTag on their keys was told they were being followed
+ * every day, and marking it as theirs lasted the fifteen minutes until its
+ * address rotated.
+ *
+ * So such a tag is scored as SEEN and no higher (this many points), however
+ * many places it has, and is not counted as following. It is NOT hidden: it
+ * stays in the table and on the list with its places, and the verdict says
+ * how many there are (n_owner_near, PV_NOTE_OWNER_NEAR).
+ *
+ * THE TRADE, WRITTEN DOWN. The claim is the tag's own word, so what does
+ * believing it cost?
+ *
+ *   - A tag planted on somebody is away from its owner. A Find My tag in
+ *     that state sends the long message, by itself: the short one carries no
+ *     key, so the network cannot locate a tag that sends only it, and a tag
+ *     that sends both from one address is remembered as separated. Nothing
+ *     that can be found through Find My fits under this allowance.
+ *   - The cross-vendor bit is set by the accessory, and a tag with altered
+ *     firmware could lie. But whoever can alter the firmware can leave the
+ *     element out and be invisible to this engine altogether; the lie buys
+ *     them nothing they did not have.
+ *   - What IS given up: somebody tailing the operator in person, with their
+ *     own tag in their pocket, reads as SEEN rather than FOLLOWING. That is
+ *     a person following, not a planted tracker; the tag is still on the
+ *     list with every place it was heard in, and "check your bag" would have
+ *     been the wrong advice for it.
+ *
+ * The allowance is as narrow as the statement. Only the exact published
+ * shapes earn it; a Find My message of any other length, a cut-short one, a
+ * frame that also carries another tracker signature, or a tag that has ever
+ * advertised without the claim, is scored in full. */
+#define PV_OWNER_NEAR_CAP 44u
 
 /* WHAT THIS RADIO CANNOT SEE, STATED IN THE HEADER SO NOBODY HAS TO GUESS.
  *
@@ -215,7 +270,48 @@ typedef struct {
     uint8_t n_locales;
     int8_t best_rssi;
     uint64_t first_us, last_us;
+    /* Every advertisement heard from this address said its owner was near.
+     * See PV_OWNER_NEAR_CAP. */
+    bool owner_near;
+    /* Sightings not yet credited to a place: PV_HELD_*. */
+    uint8_t held;
 } pv_tag_t;
+
+/* A SIGHTING BELONGS TO THE PLACE ITS WINDOW IS JUDGED TO BE.
+ *
+ * A caller that listens in windows (pv_observe_locale_swept) only learns
+ * where a window was when it ends, and a move is only accepted a window
+ * after that. Crediting each sighting to the place current when it was heard
+ * therefore credited everything heard in the first two windows after walking
+ * in somewhere to the place just LEFT - and the same tag to the new place
+ * once the move was confirmed. Every tag in every room was "with you in two
+ * places" within a minute of arriving.
+ *
+ * So for such a caller a sighting is held until its window is decided:
+ *
+ *   PV_HELD_OPEN  heard in the window still being listened to.
+ *   PV_HELD_HERE  heard in a window that read as the current place. It
+ *                 waits one window more, because the window in which
+ *                 somebody walks from one place into the next holds both
+ *                 landscapes and reads as the old one.
+ *   PV_HELD_MOVE  heard in a window that read as somewhere else, waiting on
+ *                 the next to confirm it.
+ *
+ * The next window reads as the current place too: HERE and MOVE go to the
+ * current place (a lone odd window was a flicker, not a journey). The move
+ * is confirmed: what was heard in the confirming window goes to the new
+ * place, and HERE and MOVE - the windows the place changed in, either of
+ * which may hold both sides of the door - are credited to neither. A third
+ * landscape arrives instead: what came before it was somewhere passed
+ * through, and is credited nowhere. A window that is no picture of anywhere
+ * (camped, or next to nothing heard) credits nowhere either.
+ *
+ * Nothing real is lost by any of the refusals: a tag that is travelling
+ * with somebody is heard in the windows on both sides of them, and in the
+ * one that confirms the move. */
+#define PV_HELD_OPEN (1u << 0)
+#define PV_HELD_HERE (1u << 1)
+#define PV_HELD_MOVE (1u << 2)
 
 typedef struct {
     pv_tag_t tags[PV_MAX_TAGS];
@@ -233,6 +329,12 @@ typedef struct {
     unsigned cur_locale;
     uint32_t pend_sig[PV_SIG_WORDS];  /* a different place, seen once */
     unsigned pend_n;
+    /* The caller hands in windows of listening (pv_observe_locale_swept),
+     * so sightings wait for their window: see PV_HELD_OPEN. */
+    bool windowed;
+
+    /* When a Flipper and a bare serial bridge were last heard, or 0. */
+    uint64_t flipper_us, serial_us;
 
     /* What the accelerometer says about whether anybody went anywhere. True
      * by default, so a board with no IMU behaves exactly as it did before
@@ -251,6 +353,8 @@ typedef struct {
 
     uint8_t n_tags;        /* trackers seen at all              */
     uint8_t n_following;   /* ... present in 2+ locales         */
+    uint8_t n_owner_near;  /* ... in 2+ locales, saying their owner
+                            * is beside them: not in n_following */
     uint8_t n_locales;     /* distinct places so far            */
 
     uint8_t worst_addr[6];
@@ -269,7 +373,12 @@ bool pv_mark_known(pv_state_t *s, const uint8_t addr[6]);
 
 /* Feed the current access-point landscape. `sig` is any stable summary of the
  * audible BSSIDs (the lens supplies a hash); when it differs enough from the
- * current one, a new locale begins. */
+ * current one, a new locale begins.
+ *
+ * This is the landscape AS IT STANDS: a sighting is credited to whichever
+ * place is current when it is heard. A caller that gathers the landscape
+ * over a window of listening must use pv_observe_locale_swept instead, which
+ * credits the window's sightings to the place the window turns out to be. */
 void pv_observe_locale(pv_state_t *s, uint32_t sig, uint64_t t_us);
 /* The same, with the whole landscape. The one-word form fills word 0. */
 void pv_observe_locale_wide(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
@@ -289,7 +398,11 @@ void pv_observe_locale_wide(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
  * the band. Under PV_LOCALE_SWEPT_MIN_PERMIL the window is not a picture of
  * anywhere and is set aside whole: it starts no place, confirms none and
  * refutes none. So a move made during a camp is noticed late - when the
- * sweep resumes - and never invented. */
+ * sweep resumes - and never invented.
+ *
+ * A caller of this hands in WINDOWS, each closed by one call, and from its
+ * first call on a sighting waits for its window to be judged before it is
+ * credited to a place: see PV_HELD_OPEN. */
 void pv_observe_locale_swept(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
                              uint16_t swept_permil, uint64_t t_us);
 
@@ -333,6 +446,12 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len);
  * actually search a bag. */
 bool pv_tag_at(const pv_state_t *s, unsigned index, uint64_t now_us,
                pv_tag_t *out, uint32_t *minutes);
+
+/* Does this tag count as having stayed with you: heard in two places or
+ * more, and not saying its owner is beside it? The one test behind
+ * n_following, the order of the list, and what a caller may file as
+ * "following you". */
+bool pv_tag_is_follower(const pv_tag_t *t);
 
 const char *pv_kind_name(pv_kind_t k);
 const char *pv_band_name(pv_band_t b);

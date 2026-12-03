@@ -171,5 +171,12 @@ void test_air(void);
 
 /* Suite defined in test_fan.c */
 void test_fan(void);
+void test_fix_watch(void);
+void test_fix_harvest(void);
+void test_fix_tags(void);
+void test_fix_names(void);
+void test_fix_estate(void);
+void test_fix_plumbing(void);
+
 
 #endif /* PHAROS_TEST_SUPPORT_H */

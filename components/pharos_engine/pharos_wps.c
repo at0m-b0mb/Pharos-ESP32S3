@@ -260,3 +260,84 @@ const char *pwps_model(const pwps_info_t *w, char *buf, unsigned cap)
     }
     return buf;
 }
+
+/* ---- who has already introduced themselves ---------------------------- */
+
+void pwps_seen_reset(pwps_seen_t *t)
+{
+    if (t) {
+        t->n = 0;
+    }
+}
+
+static int seen_find(const pwps_seen_t *t, const uint8_t bssid[6])
+{
+    for (uint8_t i = 0; i < t->n; i++) {
+        if (memcmp(t->bssid[i], bssid, 6) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+bool pwps_seen_want(const pwps_seen_t *t, const uint8_t bssid[6], bool is_beacon)
+{
+    if (!t || !bssid) {
+        return false;
+    }
+    const int i = seen_find(t, bssid);
+    if (i < 0) {
+        /* A newcomer. With the table full only a probe response is worth
+         * the walk: it is rare, and it is the frame that can displace an
+         * EMPTY row. A beacon would be parsed ten times a second for an
+         * answer there may be nowhere to keep. */
+        return t->n < PWPS_SEEN_N || !is_beacon;
+    }
+    if (t->state[i] == PWPS_SEEN_FULL) {
+        return false;
+    }
+    return !is_beacon;
+}
+
+bool pwps_seen_note(pwps_seen_t *t, const uint8_t bssid[6], const pwps_info_t *w)
+{
+    if (!t || !bssid || !w || !w->present) {
+        return false;
+    }
+    char model[32];
+    const char *m = pwps_model(w, model, sizeof(model));
+    const bool has_cfg = w->config_methods != 0;
+    const bool says = (m && m[0]) || w->manufacturer[0] || pwps_pin_exposed(w);
+    const uint8_t now = !says ? PWPS_SEEN_EMPTY
+                      : has_cfg ? PWPS_SEEN_FULL : PWPS_SEEN_PARTIAL;
+
+    int i = seen_find(t, bssid);
+    if (i < 0) {
+        if (t->n < PWPS_SEEN_N) {
+            i = (int)t->n++;
+        } else if (says) {
+            for (uint8_t k = 0; k < t->n; k++) {
+                if (t->state[k] == PWPS_SEEN_EMPTY) {
+                    i = (int)k;
+                    break;
+                }
+            }
+        }
+        if (i < 0) {
+            /* Nowhere to remember it, so it is not announced either: an
+             * access point that cannot be marked as done would be
+             * announced on every probe response for ever. */
+            return false;
+        }
+        memcpy(t->bssid[i], bssid, 6);
+        t->state[i] = now;
+        return says;
+    }
+    /* Known. It is announced again only for moving up: from nothing to
+     * something, or from a plate without config methods to one with. */
+    if (now > t->state[i]) {
+        t->state[i] = now;
+        return true;
+    }
+    return false;
+}

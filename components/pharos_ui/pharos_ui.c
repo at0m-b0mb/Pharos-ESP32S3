@@ -423,20 +423,27 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
                 screen_wake(true);
             } else if (!s_last_input_us) {
                 s_last_input_us = now;
-            } else if (!s_tower_on && s_tower.n && !s_ring_paused_by_hand &&
-                       (s_view == VIEW_LIVE || s_view == VIEW_DETAIL ||
-                        s_view == VIEW_OPENED) &&
-                       now - s_last_input_us > CHECK_IDLE_US) {
+            } else if (s_tower.n && s_view != VIEW_GUIDE &&
+                       ptw_left_open(s_tower_on, s_ring_paused_by_hand,
+                                     pharos_lens_active() ? pharos_lens_active()->id : NULL,
+                                     now - s_last_input_us, CHECK_IDLE_US) != PTW_IDLE_NO) {
                 /* BACK ON GUARD BY ITSELF. A check opened by hand stops the
                  * rotation, and nothing ever started it again: left on one
                  * detector's face for the afternoon, the device watched for
                  * one thing. Two minutes without a touch and it returns to
                  * where the check was opened from and resumes. Finding a
                  * transmitter and the drills are things somebody is doing,
-                 * not things left open, and are exempt. */
+                 * not things left open, and are exempt.
+                 *
+                 * Whichever of the check's pages was left showing: this
+                 * used to list three of them, and a check left on its "who
+                 * and what" page stayed open, and the ring stopped, until
+                 * somebody touched the glass. The rule is ptw_left_open's. */
                 const pharos_lens_t *open = pharos_lens_active();
-                const bool exempt = open && (strcmp(open->id, "wifi.locate") == 0 ||
-                                             strncmp(open->id, "train.", 6) == 0);
+                const bool exempt =
+                    ptw_left_open(s_tower_on, s_ring_paused_by_hand,
+                                  open ? open->id : NULL, now - s_last_input_us,
+                                  CHECK_IDLE_US) == PTW_IDLE_BUSY;
                 if (!exempt) {
                     s_last_input_us = now;
                     if (s_stop > 0 && (unsigned)s_stop < UI_MODE_N && k_modes[s_stop].members) {

@@ -24,6 +24,17 @@ void ps_reset(ps_baseline_t *b)
     }
 }
 
+/* The grade of what a network asks for, WPS left out. See ps_record_t. */
+static uint8_t posture_score(const pc_ap_t *ap)
+{
+    pc_ap_t asks = *ap;
+    asks.wps_present = false;
+    asks.wps_pin = false;
+    pc_verdict_t v;
+    pc_grade(&asks, &v);
+    return v.score;
+}
+
 /* Snapshot one observed AP into a baseline record, grading it as we go so the
  * comparison later is against a number rather than a re-derivation. */
 static void record_of(ps_record_t *r, const pc_ap_t *ap)
@@ -38,6 +49,8 @@ static void record_of(ps_record_t *r, const pc_ap_t *ap)
     pc_verdict_t v;
     pc_grade(ap, &v);
     r->grade_score = v.score;
+    r->posture_score = posture_score(ap);
+    r->wps = ap->wps_present || ap->wps_pin;
     r->mfp = ap->rsn.mfp_capable || ap->rsn.mfp_required;
     r->open = (v.caps_applied & (PC_CAP_OPEN | PC_CAP_WEP)) != 0;
     r->graded = (v.grade != PC_GRADE_UNGRADED);
@@ -53,6 +66,7 @@ unsigned ps_adopt(ps_baseline_t *b, const pc_ap_t *aps, unsigned n, uint64_t t_u
     for (unsigned i = 0; i < n && b->n < PS_MAX_BASELINE; i++) {
         record_of(&b->aps[b->n++], &aps[i]);
     }
+    b->truncated = n > PS_MAX_BASELINE;
     b->adopted = b->n > 0;
     b->adopted_us = t_us;
     return b->n;
@@ -64,7 +78,7 @@ unsigned ps_learn(ps_baseline_t *b, const pc_ap_t *aps, unsigned n)
         return 0;
     }
     unsigned added = 0;
-    for (unsigned i = 0; i < n && b->n < PS_MAX_BASELINE; i++) {
+    for (unsigned i = 0; i < n; i++) {
         bool held = false;
         for (unsigned k = 0; k < b->n; k++) {
             if (memcmp(b->aps[k].bssid, aps[i].bssid, 6) == 0) {
@@ -77,10 +91,15 @@ unsigned ps_learn(ps_baseline_t *b, const pc_ap_t *aps, unsigned n)
                 break;
             }
         }
-        if (!held) {
-            record_of(&b->aps[b->n++], &aps[i]);
-            added++;
+        if (held) {
+            continue;
         }
+        if (b->n >= PS_MAX_BASELINE) {
+            b->truncated = true; /* here, and not remembered: say so */
+            continue;
+        }
+        record_of(&b->aps[b->n++], &aps[i]);
+        added++;
     }
     return added;
 }
@@ -165,7 +184,15 @@ void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,
         pc_grade(ap, &v);
         const bool now_open = (v.caps_applied & (PC_CAP_OPEN | PC_CAP_WEP)) != 0;
         const bool now_mfp = ap->rsn.mfp_capable || ap->rsn.mfp_required;
+        const uint8_t now_posture = posture_score(ap);
 
+        if (!was && b->truncated) {
+            /* Not in a baseline that could not hold everything: it may be
+             * new, it may be one of the radios left out. Nothing is claimed
+             * either way, and the verdict says why. */
+            out->notes |= PS_NOTE_BASELINE_CUT;
+            continue;
+        }
         if (!was) {
             /* A radio we have not seen here before. Ordinary on its own -
              * estates grow, neighbours move in - so it scores low unless it is
@@ -244,18 +271,19 @@ void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,
         const bool comparable = was->graded && v.grade != PC_GRADE_UNGRADED;
         if (!comparable) {
             /* fall through to the channel and name checks below */
-        } else if (was->grade_score > v.score || (was->mfp && !now_mfp) ||
+        } else if (was->posture_score > now_posture || (was->mfp && !now_mfp) ||
             (!was->open && now_open)) {
             /* THE finding that matters. An AP that dropped protection is
              * either a misconfiguration or somebody wearing its address, and
-             * both need a human today. */
+             * both need a human today. Decided on what the network asks
+             * for, not on the whole grade: see ps_record_t.posture_score. */
             uint32_t sev;
             if (!was->open && now_open) {
                 sev = 90; /* was protected, now needs no key at all */
             } else if (was->mfp && !now_mfp) {
                 sev = 75; /* lost 802.11w: deauth attacks work again */
             } else {
-                sev = 40u + clamp_u32((uint32_t)(was->grade_score - v.score), 0, 40);
+                sev = 40u + clamp_u32((uint32_t)(was->posture_score - now_posture), 0, 40);
             }
             ps_finding_t *f = add_finding(out, PS_CHANGE_DOWNGRADE, ap->bssid,
                                           ap->ssid, ap->ssid_len);
@@ -268,7 +296,7 @@ void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,
             }
             out->n_downgrade++;
             if (sev > worst) worst = sev;
-        } else if (v.score > was->grade_score) {
+        } else if (now_posture > was->posture_score) {
             ps_finding_t *f = add_finding(out, PS_CHANGE_UPGRADE, ap->bssid,
                                           ap->ssid, ap->ssid_len);
             if (f) {
@@ -278,6 +306,10 @@ void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,
             }
             out->n_upgrade++;
             if (worst < 5) worst = 5;
+        }
+
+        if (!was->wps && (ap->wps_present || ap->wps_pin)) {
+            out->notes |= PS_NOTE_WPS_HEARD;
         }
 
         if (was->channel != ap->channel && ap->channel) {
@@ -364,7 +396,9 @@ void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,
         break;
     case PS_BAND_UNCHANGED:
     default:
-        out->headline = "The estate looks as you left it";
+        out->headline = (out->notes & PS_NOTE_BASELINE_CUT)
+                            ? "More radios here than the baseline holds - a new one would not show"
+                            : "The estate looks as you left it";
         break;
     }
 }

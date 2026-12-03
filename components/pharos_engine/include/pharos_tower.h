@@ -139,6 +139,33 @@ typedef struct {
      * happening, which is the question somebody looking at a red screen
      * asks next. Only ever moves forward; never cleared by acknowledge. */
     uint64_t hostile_us;
+
+    /* THE EPISODE NOW IN PROGRESS, WHICH IS NOT THE WORST EVER.
+     *
+     * The mark above only moves when a reading beats it, and scores
+     * saturate at the ceiling: so the second attack on a network read
+     * exactly what the first had, moved nothing, and was never announced.
+     * Nobody had pressed anything, the air had been quiet for an hour, and
+     * the device watched the same network taken down again in silence.
+     *
+     * An episode is what is announced. It ends when the watch's own frame
+     * clock has been quiet for PTW_EPISODE_QUIET_US AND its reading has
+     * come back down below ELEVATED; the next reading at ELEVATED or worse
+     * with frames arriving again begins a new one, with its own mark,
+     * starting from nothing. Inside one episode the mark only rises,
+     * exactly as the high-water mark does, so an attack that is simply
+     * still going on is one episode however its score wobbles - and so is
+     * a finding that stands while the radio is away from its channel. A
+     * watch with no frame clock has one episode until it is acknowledged:
+     * there is nothing to say it ended.
+     *
+     * ep_us is when this episode began or last rose (0: none), ep_began_us
+     * when it began. */
+    ptw_state_t ep_state;
+    uint8_t ep_score;
+    uint64_t ep_us;
+    uint64_t ep_began_us;
+    bool ep_over; /* ended: the next evidence with frames is a new episode */
 } ptw_watch_t;
 
 typedef struct {
@@ -154,6 +181,9 @@ typedef struct {
      * .hold): evidence is arriving now. Such a hold is not capped by
      * PTW_MAX_HOLD_SLICES - it lasts while the lens keeps asking. */
     bool lens_hold;
+    /* The slice (named by when it began) whose watch has already been asked
+     * to start - see ptw_start_due. */
+    uint64_t asked_us;
 } ptw_state_st;
 
 /* The one-line answer the middle of the dial shows. */
@@ -202,7 +232,10 @@ int ptw_arm_every(ptw_state_st *s, const char *id, const char *name,
                   uint8_t period);
 
 /* A watch just reported. `score` and `ceiling` are the engine's own numbers;
- * `state` is what the lens makes of them. */
+ * `state` is what the lens makes of them. When the same reading carries a
+ * hostile-frame time, give that to ptw_hostile FIRST: the episode is decided
+ * from the frame clock, and a reading judged against the previous reading's
+ * clock is one reading late. */
 void ptw_report(ptw_state_st *s, const char *id, ptw_state_t state,
                 uint8_t score, uint8_t ceiling, uint64_t now_us);
 
@@ -219,6 +252,45 @@ ptw_freshness_t ptw_freshness(const ptw_state_st *s, unsigned i, uint64_t now_us
  * because walking away from an attack in progress to keep a rota tidy is the
  * one thing a rotation must never do. */
 int ptw_turn(ptw_state_st *s, uint64_t now_us, bool hold, bool *changed);
+
+/* WHICH WATCH MUST BE STARTED NOW, or NULL when the right one already has
+ * the radio (or has been asked once this slice and did not start).
+ *
+ * `who` and `changed` are what ptw_turn just returned; `live_id` is the lens
+ * holding the radio, NULL when nobody is.
+ *
+ * The caller used to start a lens only when the turn CHANGED hands. A ring
+ * of one never changes hands, so once anything had stopped its only watch -
+ * a check opened by hand and closed again, the idle return, a console stop -
+ * nothing ever started it again: the glass said "watching" and the radio
+ * was off until the next boot. And with several watches, a ring resumed in
+ * the middle of a slice sat deaf until that slice ran out.
+ *
+ * So the question is not "did the turn change" but "is the watch whose turn
+ * it is the one on the radio". If it is not, it is started - once per slice,
+ * so a watch that cannot start is not hammered twenty times a second; the
+ * next slice asks again. */
+const char *ptw_start_due(ptw_state_st *s, int who, bool changed,
+                          const char *live_id);
+
+/* A CHECK OPENED BY HAND AND THEN LEFT. Opening one pauses the ring, and a
+ * device left on one detector's pages for the afternoon watches for one
+ * thing. After `limit_us` without a touch it goes back on guard - from
+ * whichever of that check's pages was left showing; the rule used to name
+ * three of them and the fourth never came back.
+ *
+ * PTW_IDLE_BUSY is the two things somebody is DOING rather than has left
+ * open - walking toward a transmitter, running a drill - and the caller
+ * waits another `limit_us` before asking again. A ring that is running, a
+ * ring its owner paused from its own labelled row, and a ring with no lens
+ * open at all are none of this function's business: PTW_IDLE_NO. */
+typedef enum {
+    PTW_IDLE_NO = 0,
+    PTW_IDLE_BUSY,
+    PTW_IDLE_RETURN,
+} ptw_idle_t;
+ptw_idle_t ptw_left_open(bool ring_on, bool paused_by_hand, const char *open_id,
+                         uint64_t idle_us, uint64_t limit_us);
 
 /* CHOOSING WHAT THE RING WATCHES.
  *
@@ -249,11 +321,24 @@ void ptw_summarise(const ptw_state_st *s, uint64_t now_us, ptw_summary_t *out);
 
 /* Clear every latched finding. The operator saying "I have seen it" - the only
  * thing that clears a high-water mark, because time passing is not the same as
- * somebody having looked. */
+ * somebody having looked. The episode in progress is cleared with it, so
+ * whatever is heard next is announced as new. */
 void ptw_acknowledge(ptw_state_st *s);
 
 /* A watch heard a hostile frame at `us`; the newest is kept. */
 void ptw_hostile(ptw_state_st *s, const char *id, uint64_t us);
+
+/* How long a watch's frame clock must be silent before its episode can be
+ * over. The same fifteen seconds after which the glass says the attack
+ * stopped: what the owner was told had ended is announced when it starts
+ * again. */
+#define PTW_EPISODE_QUIET_US 15000000ull
+
+/* Did watch i's current episode begin after `noted_us`? Whoever keeps a
+ * record of an attack asks this with the time the record was last written:
+ * true means the record belongs to an earlier episode and this one is to be
+ * announced and dated afresh. */
+bool ptw_episode_since(const ptw_state_st *s, unsigned i, uint64_t noted_us);
 
 /* The newest hostile frame any watch heard within `within_us` of now, or
  * -1: "is an attack live right now", for the glass and the acknowledge. */
@@ -288,6 +373,14 @@ uint64_t ptw_grab_last(const ptw_grabs_t *g);
  * Returns true when the watch is armed (whether or not the cursor moved:
  * the caller switches lenses by the LIVE lens, which may differ). */
 bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us);
+
+/* TAKE THE RADIO OUT OF TURN FOR `id`, WITHIN THE BUDGET. True when the
+ * hand-over happened, and only then is it charged: a grab for a watch that
+ * is switched off hands nothing over, and charging for it spent the budget
+ * the armed watches needed - with Watch off, a deauthentication flood used
+ * four hand-overs in five on nobody, and refused Harvest the radio during
+ * the one attack it exists to confirm. */
+bool ptw_grab(ptw_state_st *s, ptw_grabs_t *g, const char *id, uint64_t now_us);
 
 const char *ptw_state_name(ptw_state_t st);
 

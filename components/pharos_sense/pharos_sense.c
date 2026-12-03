@@ -100,6 +100,19 @@ void pharos_sense_motion(pm_verdict_t *out)
     xSemaphoreGive(s_lock);
 }
 
+void pharos_sense_trace(pm_trace_t *out)
+{
+    if (!out) {
+        return;
+    }
+    if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(20)) != pdTRUE) {
+        memset(out, 0, sizeof(*out));
+        return;
+    }
+    pm_trace(&s_engine, out);
+    xSemaphoreGive(s_lock);
+}
+
 uint32_t pharos_sense_steps(void)
 {
     pm_verdict_t v;

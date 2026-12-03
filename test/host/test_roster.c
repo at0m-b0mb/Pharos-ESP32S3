@@ -514,8 +514,11 @@ static void test_roster_ble_random_address_has_no_vendor(void)
     CHECK(st->randomised_mac, "a random static address is known to be random");
     CHECK(st->vendor == NULL, "and no vendor is read out of its random bytes");
     CHECK(st->klass != RD_CAMERA, "nor is a phone published as a camera");
-    CHECK((st->exposure & RD_EXP_FIXED_MAC) == 0,
-          "and it is not called trackable");
+    /* Random in how it was chosen, and it never changes: the top two bits
+     * 11 are the static kind, which a device keeps. It is as trackable as
+     * a burned-in address and is said to be. */
+    CHECK((st->exposure & RD_EXP_FIXED_MAC) != 0,
+          "but it does not rotate, so it is called trackable");
 
     CHECK(rpa->randomised_mac, "a resolvable private address likewise");
     CHECK(rpa->vendor == NULL, "with no vendor invented for it");
