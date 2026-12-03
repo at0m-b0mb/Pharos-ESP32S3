@@ -14,7 +14,23 @@
  * replied to YET. Every pre-existing call here means "the sweep ended", which
  * is exactly what a stamp far past the grace window expresses. The cases that
  * care about the timing say so with a real timestamp instead. */
-#define SWEEP_END 0x7FFFFFFFFFFFFFFFull
+/* ...AND IT NOW AGES WHAT IT KEEPS, so "the sweep ended" can no longer be the
+ * end of time: settled at the last microsecond there is, everything the test
+ * just fed would be two minutes stale and forgotten. A minute is past every
+ * grace period here and inside every memory. */
+#define SWEEP_END 60000000ull
+
+/* THE RECEIVER THESE CASES ASSUME. The engine bills an absence - a message 2
+ * that never came, a client that joined and never spoke - only if it was
+ * told the receiver stayed on the channel to hear it (ph_hearing). Everything
+ * below that is not about that rule describes a receiver that heard it all,
+ * and says so here, once. The cases about the rule use ph_reset() and state
+ * their own hearing. */
+static void h_reset(ph_state_t *s)
+{
+    ph_reset(s);
+    ph_hearing(s, PH_HEAR_EVERYTHING, 0);
+}
 
 /* ---- frame construction ---------------------------------------------- */
 
@@ -291,11 +307,16 @@ static void test_eapol_parser(void)
  * address of a function's return value in C. */
 static pharos_ev_dot11_t g_evpool[4];
 static unsigned g_evnext;
+/* The channel the receiver was on when the next frames were heard. 0, the
+ * default, is a capture that did not say - which only PH_HEAR_EVERYTHING
+ * can vouch for. */
+static uint8_t g_ev_channel;
 
 static pharos_ev_dot11_t *ev_slot(void)
 {
     pharos_ev_dot11_t *f = &g_evpool[g_evnext++ % 4u];
     memset(f, 0, sizeof(*f));
+    f->channel = g_ev_channel;
     return f;
 }
 
@@ -379,7 +400,7 @@ static void test_harvest_band_steering_is_not_a_harvest(void)
     static const uint8_t ap[6] = { 0x3c, 0x22, 0xfb, 0, 0, 0x01 };
     static const uint8_t lap[6] = { 0x34, 0x13, 0xe8, 0, 0, 0x02 };
     ph_state_t s;
-    ph_reset(&s);
+    h_reset(&s);
     uint64_t t = 1000000ull;
     for (int steer = 0; steer < 6; steer++) {
         ph_observe(&s, ev_deauth(lap, ap), t);
@@ -398,7 +419,7 @@ static void test_harvest_band_steering_is_not_a_harvest(void)
           ph_band_name(v.band), (unsigned)v.forced_cycles);
 
     /* ...six kicks in half a minute are the attack. */
-    ph_reset(&s);
+    h_reset(&s);
     t = 1000000ull;
     for (int k = 0; k < 6; k++) {
         ph_observe(&s, ev_deauth(lap, ap), t);
@@ -420,7 +441,7 @@ static void test_harvest_routers_do_not_fill_the_heard_table(void)
     banner("harvest: thirty routers heard first do not deafen it to clients");
     static const uint8_t ap[6] = { 0x3c, 0x22, 0xfb, 0, 0, 0x01 };
     ph_state_t s;
-    ph_reset(&s);
+    h_reset(&s);
     uint64_t t = 1000000ull;
     for (int r = 0; r < 30; r++) {
         pharos_ev_dot11_t *b = ev_slot();
@@ -471,7 +492,7 @@ static void test_harvest_one_pmkid_is_a_tuesday(void)
      * fast roaming work - so this accused an ordinary roam of being an
      * attack, on a network nobody was touching. */
     ph_state_t s;
-    ph_reset(&s);
+    h_reset(&s);
 
     const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x60 };
     const uint8_t cl[6] = { 0xaa, 0xbb, 0xcc, 0x01, 0x02, 0x03 };
@@ -498,7 +519,7 @@ static void test_harvest_unheard_client_is_not_evidence(void)
      * talking to may be in a pocket. Counting that silence as an abandoned
      * handshake measures our own antenna, not an attacker. */
     ph_state_t s;
-    ph_reset(&s);
+    h_reset(&s);
 
     const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x61 };
     const uint8_t cl[6] = { 0xaa, 0xbb, 0xcc, 0x01, 0x02, 0x04 };
@@ -520,7 +541,7 @@ static void test_harvest_repeated_pmkid_still_fires(void)
 
     /* The fix must not blind the lens to the thing it exists for. */
     ph_state_t s;
-    ph_reset(&s);
+    h_reset(&s);
 
     const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x62 };
     for (unsigned i = 0; i < 4u; i++) {
@@ -563,7 +584,7 @@ static void test_harvest_touch_and_go(void)
      * receiver open at the exact moment it passes. The association request
      * before it is MANAGEMENT: unencrypted, always delivered, unskippable. */
     ph_state_t s;
-    ph_reset(&s);
+    h_reset(&s);
     const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x70 };
 
     for (unsigned i = 0; i < 2u; i++) {
@@ -573,6 +594,13 @@ static void test_harvest_touch_and_go(void)
 
     ph_context_t ctx = { .dwell_permil = 1000, .yield_permil = 1000 };
     ph_verdict_t v;
+    /* Not yet: a client that associated a millisecond ago has not had time
+     * to send anything. */
+    ph_settle(&s, 500000ull);
+    ph_evaluate(&s, &ctx, &v);
+    CHECK(v.touch_and_go == 0, "half a second of silence is not \"never\" (%u)",
+          (unsigned)v.touch_and_go);
+    ph_settle(&s, 2000ull + PH_USE_LISTEN_US);
     ph_evaluate(&s, &ctx, &v);
 
     CHECK(v.assoc_reqs == 2, "both approaches are seen");
@@ -603,7 +631,7 @@ static void test_harvest_a_real_client_is_not_a_harvester(void)
      * What separates them from a harvester is that they go on to do
      * something. */
     ph_state_t s;
-    ph_reset(&s);
+    h_reset(&s);
     const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x71 };
 
     for (unsigned i = 0; i < 4u; i++) {
@@ -614,6 +642,7 @@ static void test_harvest_a_real_client_is_not_a_harvester(void)
 
     ph_context_t ctx = { .dwell_permil = 1000, .yield_permil = 1000 };
     ph_verdict_t v;
+    ph_settle(&s, SWEEP_END);
     ph_evaluate(&s, &ctx, &v);
 
     CHECK(v.assoc_reqs == 4, "all four approaches are seen");
@@ -626,13 +655,14 @@ static void test_harvest_one_failed_join_is_not_an_attack(void)
     banner("harvest: one failed join is a wrong password, not a harvester");
 
     ph_state_t s;
-    ph_reset(&s);
+    h_reset(&s);
     const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x72 };
     const uint8_t cl[6] = { 0x0b, 0xad, 0x00, 0x00, 0x00, 0x01 };
     ph_observe(&s, ev_assoc(ap, cl), 1000);
 
     ph_context_t ctx = { .dwell_permil = 1000, .yield_permil = 1000 };
     ph_verdict_t v;
+    ph_settle(&s, SWEEP_END);
     ph_evaluate(&s, &ctx, &v);
 
     CHECK(v.touch_and_go == 1, "it is counted");
@@ -652,7 +682,7 @@ static void test_harvest_no_pmkid_offered_is_a_finding(void)
      * the clientless attack simply does not work against an AP that hands out
      * no PMKIDs - and it was being drawn as an empty cell. */
     ph_state_t s;
-    ph_reset(&s);
+    h_reset(&s);
     const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x80 };
     const uint8_t cl[6] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
 
@@ -702,7 +732,7 @@ static void test_harvest_one_radio_many_networks(void)
      *
      * A client associates with the network it belongs to. It does not shop. */
     ph_state_t s;
-    ph_reset(&s);
+    h_reset(&s);
     const uint8_t collector[6] = { 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01 };
     for (unsigned i = 0; i < 6u; i++) {
         const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, (uint8_t)i };
@@ -720,7 +750,7 @@ static void test_harvest_one_radio_many_networks(void)
     /* THE NEGATIVE. The same number of approaches, spread across a crowd of
      * ordinary phones, is a cafe - and must not score the same. */
     ph_state_t cafe;
-    ph_reset(&cafe);
+    h_reset(&cafe);
     for (unsigned i = 0; i < 6u; i++) {
         const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, (uint8_t)i };
         const uint8_t phone[6] = { 0xAA, 0xBB, 0xCC, 0x00, 0x00, (uint8_t)i };
@@ -759,7 +789,7 @@ static void test_harvest_a_tick_between_m1_and_m2_is_not_an_orphan(void)
     /* One phone roaming twice on a network with nobody attacking it. Each
      * roam is association, message 1 with a PMKID, a tick, then message 2 and
      * data - which is exactly how fast roaming works. */
-    ph_reset(&s);
+    h_reset(&s);
     for (unsigned i = 0; i < 2u; i++) {
         const uint64_t base = 1000000ull + (uint64_t)i * 30000000ull;
         ph_observe(&s, ev_assoc(AP, STA), base);
@@ -783,7 +813,7 @@ static void test_harvest_a_tick_between_m1_and_m2_is_not_an_orphan(void)
     /* AND THE DETECTION STILL WORKS. The grace window must not become a way
      * to never be caught: a solicitation left outstanding past it is still
      * orphaned, which is the whole point of the measure. */
-    ph_reset(&s);
+    h_reset(&s);
     for (unsigned i = 0; i < 2u; i++) {
         const uint8_t cl[6] = { 0x0d, 0x0e, 0x0a, 0x0d, 0x00, (uint8_t)i };
         const uint64_t base = 1000000ull + (uint64_t)i * 30000000ull;
@@ -802,7 +832,7 @@ static void test_harvest_a_tick_between_m1_and_m2_is_not_an_orphan(void)
     /* A CLOCK THAT GOES BACKWARDS MUST NOT BILL EITHER. Three producers with
      * their own clocks reach this engine; now_us earlier than the stamp would
      * wrap the subtraction into an enormous age. */
-    ph_reset(&s);
+    h_reset(&s);
     ph_observe(&s, ev_from_client(AP, STA), 5000000ull);
     ph_observe(&s, ev_eapol(1, true, AP, STA), 5100000ull);
     ph_settle(&s, 1000ull);
@@ -811,8 +841,920 @@ static void test_harvest_a_tick_between_m1_and_m2_is_not_an_orphan(void)
 }
 
 
+/* ---- LISTENING ALL THE TIME ---------------------------------------------
+ *
+ * Everything above describes a receiver that heard it all. These are about
+ * the one that does not: kept all day, overhearing under other lenses,
+ * hopping. Each uses ph_reset() and states its own hearing. */
+
+static const ph_pair_t *pair_of(const ph_state_t *s, const uint8_t *bssid,
+                                const uint8_t *client)
+{
+    for (unsigned i = 0; i < s->n; i++) {
+        if (s->pairs[i].in_use && memcmp(s->pairs[i].bssid, bssid, 6) == 0 &&
+            memcmp(s->pairs[i].client, client, 6) == 0) {
+            return &s->pairs[i];
+        }
+    }
+    return NULL;
+}
+
+static ph_context_t ctx_at(uint64_t now_us)
+{
+    ph_context_t c = ctx_of(1000, false);
+    c.now_us = now_us;
+    return c;
+}
+
+/* A CAFE AT NINE IN THE MORNING. Six phones join the network over two
+ * minutes while the receiver is on other channels, under a lens that takes
+ * no data frames. Billed the way a single turn was billed, each of them
+ * "joined and never used it", and two of those are SUSPECTED. */
+static void test_harvest_a_silence_nobody_listened_to_is_not_evidence(void)
+{
+    banner("harvest: a silence nobody listened to is not evidence");
+    static const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x90 };
+    ph_state_t s;
+    ph_verdict_t v;
+    uint64_t t = 0;
+
+    ph_reset(&s); /* told nothing about its hearing: it vouches for nothing */
+    g_ev_channel = 6;
+    for (unsigned i = 0; i < 6u; i++) {
+        const uint8_t phone[6] = { 0xa0, 0xb0, 0xc0, 0x00, 0x00, (uint8_t)i };
+        t = 1000000ull + (uint64_t)i * 20000000ull;
+        ph_observe(&s, ev_assoc(ap, phone), t);
+        ph_settle(&s, t + 3000000ull);
+    }
+    ph_context_t c = ctx_at(t + 3000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK_EQ(v.assoc_reqs, 6);
+    CHECK(v.touch_and_go == 0, "none of them is \"never used it\" (%u)",
+          (unsigned)v.touch_and_go);
+    CHECK_EQ(v.approaches_unknown, 6);
+    CHECK(!(v.families & PH_FAM_TOUCH_GO), "the family stays dark");
+    CHECK(v.band < PH_BAND_SUSPECTED, "and nobody is accused (%s %u)",
+          ph_band_name(v.band), v.score);
+    CHECK(!(v.notes & PH_NOTE_LEAD) && !v.ask_turn,
+          "one phone every twenty seconds is not worth the radio either");
+
+    /* The control: the same six, heard by a receiver that stayed. This is
+     * what the rule changes, and the only thing. */
+    h_reset(&s);
+    for (unsigned i = 0; i < 6u; i++) {
+        const uint8_t phone[6] = { 0xa0, 0xb0, 0xc0, 0x00, 0x00, (uint8_t)i };
+        t = 1000000ull + (uint64_t)i * 20000000ull;
+        ph_observe(&s, ev_assoc(ap, phone), t);
+        ph_settle(&s, t + 3000000ull);
+    }
+    ph_evaluate(&s, &c, &v);
+    CHECK_EQ(v.touch_and_go, 6);
+    CHECK(v.families & PH_FAM_TOUCH_GO, "listened to, the same six are the family");
+    g_ev_channel = 0;
+}
+
+/* THE RECEIVER HOPS. It is on the channel when the client joins and gone a
+ * third of a second later; when it comes back the client is quiet, which is
+ * what an idle phone is. */
+static void test_harvest_a_hop_interrupts_the_wait(void)
+{
+    banner("harvest: a hop during the wait leaves the outcome unknown");
+    static const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x91 };
+    static const uint8_t c0[6] = { 0xa1, 0, 0, 0, 0, 0x01 };
+    static const uint8_t c1[6] = { 0xa1, 0, 0, 0, 0, 0x02 };
+    static const uint8_t c2[6] = { 0xa1, 0, 0, 0, 0, 0x03 };
+    static const uint8_t c3[6] = { 0xa1, 0, 0, 0, 0, 0x04 };
+    ph_state_t s;
+    ph_verdict_t v;
+    ph_context_t c = ctx_of(1000, false);
+
+    ph_reset(&s);
+    g_ev_channel = 6;
+    ph_hearing(&s, 6, 1000000ull);
+    ph_observe(&s, ev_assoc(ap, c0), 1200000ull);
+    ph_hearing(&s, 7, 1500000ull); /* gone */
+    ph_settle(&s, 1600000ull);
+    ph_hearing(&s, 6, 4000000ull); /* back, and it stays this time */
+    ph_settle(&s, 10000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.touch_and_go == 0, "coming back to a quiet client proves nothing (%u)",
+          (unsigned)v.touch_and_go);
+    CHECK_EQ(v.approaches_unknown, 1);
+
+    /* AWAY AND BACK BETWEEN TWO JUDGEMENTS. The engine is judged four times
+     * a second and a hop lasts a fifth of one: it can be told "channel 6"
+     * before and "channel 6" after with a whole lap in between. The arrival
+     * time is what gives the gap away. */
+    {
+        static const uint8_t c4[6] = { 0xa1, 0, 0, 0, 0, 0x05 };
+        ph_hearing(&s, 6, 11000000ull);
+        ph_observe(&s, ev_assoc(ap, c4), 11200000ull);
+        ph_hearing(&s, 6, 13800000ull); /* same channel, a later arrival */
+        ph_settle(&s, 14000000ull);
+        ph_evaluate(&s, &c, &v);
+        CHECK(v.touch_and_go == 0, "the same channel after a lap away is a new visit (%u)",
+              (unsigned)v.touch_and_go);
+        CHECK_EQ(v.approaches_unknown, 2);
+    }
+
+    /* Standing still: on the channel from before the join until two seconds
+     * after it. */
+    ph_hearing(&s, 6, 20000000ull);
+    ph_observe(&s, ev_assoc(ap, c1), 21000000ull);
+    ph_hearing(&s, 6, 20000000ull);
+    ph_settle(&s, 21500000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.touch_and_go == 0, "half a second in, it is still waiting (%u)",
+          (unsigned)v.touch_and_go);
+    ph_hearing(&s, 6, 20000000ull);
+    ph_settle(&s, 21000000ull + PH_USE_LISTEN_US);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.touch_and_go == 1, "listened to for the whole wait, it counts (%u)",
+          (unsigned)v.touch_and_go);
+
+    /* Standing on channel 6 says nothing about a join on channel 11. */
+    g_ev_channel = 11;
+    ph_observe(&s, ev_assoc(ap, c2), 30000000ull);
+    ph_hearing(&s, 6, 20000000ull);
+    ph_settle(&s, 34000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.touch_and_go == 1, "another channel's silence was not heard (%u)",
+          (unsigned)v.touch_and_go);
+
+    /* And on the channel, but under a lens that takes no data frames, there
+     * is no frame the client could have sent that would have been heard. */
+    g_ev_channel = 6;
+    ph_hearing(&s, PH_HEAR_NOTHING, 0);
+    ph_observe(&s, ev_assoc(ap, c3), 40000000ull);
+    ph_hearing(&s, PH_HEAR_NOTHING, 0);
+    ph_settle(&s, 44000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.touch_and_go == 1, "no data frames, no \"never sent one\" (%u)",
+          (unsigned)v.touch_and_go);
+    CHECK_EQ(v.approaches_unknown, 4);
+    g_ev_channel = 0;
+}
+
+/* The same rule for the message 2 that never came. */
+static void test_harvest_an_unanswered_pmkid_needs_a_listener(void)
+{
+    banner("harvest: a message 2 sent to an empty room is not missing");
+    static const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x92 };
+    ph_state_t s;
+    ph_verdict_t v;
+
+    ph_reset(&s);
+    g_ev_channel = 6;
+    for (unsigned i = 0; i < 2u; i++) {
+        const uint8_t cl[6] = { 0xa2, 0, 0, 0, 0, (uint8_t)i };
+        const uint64_t base = 1000000ull + (uint64_t)i * 5000000ull;
+        ph_hearing(&s, 6, base);
+        ph_observe(&s, ev_from_client(ap, cl), base + 100000ull);
+        ph_observe(&s, ev_eapol(1, true, ap, cl), base + 200000ull);
+        ph_hearing(&s, 9, base + 400000ull); /* the hop */
+        ph_settle(&s, base + 450000ull);
+        ph_settle(&s, base + 4000000ull);
+    }
+    ph_context_t c = ctx_at(10000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.pmkid_orphans == 0, "nobody stayed for the answer (%u)",
+          (unsigned)v.pmkid_orphans);
+    CHECK(!(v.families & PH_FAM_PMKID), "so the family stays dark");
+    /* ...but two of them are worth standing still for. */
+    CHECK(v.notes & PH_NOTE_LEAD, "two unheard answers are a lead");
+    CHECK(v.ask_turn && v.want_channel == 6, "and the radio is asked for, on ch%u",
+          (unsigned)v.want_channel);
+    CHECK(v.score < 45, "a lead scores nothing by itself (%u)", v.score);
+
+    /* Camped, the next two are judged. */
+    for (unsigned i = 0; i < 2u; i++) {
+        const uint8_t cl[6] = { 0xa2, 0, 0, 0, 1, (uint8_t)i };
+        const uint64_t base = 20000000ull + (uint64_t)i * 5000000ull;
+        ph_hearing(&s, 6, 19000000ull);
+        ph_observe(&s, ev_from_client(ap, cl), base + 100000ull);
+        ph_observe(&s, ev_eapol(1, true, ap, cl), base + 200000ull);
+        ph_hearing(&s, 6, 19000000ull);
+        ph_settle(&s, base + 200000ull + PH_PMKID_GRACE_US);
+    }
+    c = ctx_at(28000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK_EQ(v.pmkid_orphans, 2);
+    CHECK(v.families & PH_FAM_PMKID, "heard by a receiver that stayed, they count");
+    g_ev_channel = 0;
+}
+
+/* NOTHING IS KEPT FOR EVER. A finding has to end when the attack does, and
+ * two unrelated events an hour apart are not a pattern. */
+static void test_harvest_nothing_is_kept_for_ever(void)
+{
+    banner("harvest: evidence is forgotten two minutes after it was last seen");
+    ph_state_t s;
+    ph_verdict_t v;
+    ph_context_t c = ctx_of(1000, false);
+
+    h_reset(&s);
+    uint64_t t = 0;
+    for (int i = 0; i < 5; i++) {
+        t = 10000000ull * (uint64_t)(i + 1);
+        ph_observe(&s, ev_deauth(STA, AP), t);
+        ph_observe(&s, ev_eapol(1, false, AP, STA), t + 400000ull);
+        ph_observe(&s, ev_eapol(2, false, AP, STA), t + 420000ull);
+    }
+    ph_settle(&s, t + 1000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK_EQ(v.band, PH_BAND_HARVEST_LIKELY);
+
+    /* Still there a minute on - a finding must not blink out either. */
+    ph_settle(&s, t + 60000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK_EQ(v.forced_cycles, 5);
+
+    ph_settle(&s, t + PH_EVIDENCE_US + 2000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 0, "the cycles are forgotten (%u)", (unsigned)v.forced_cycles);
+    CHECK(v.band < PH_BAND_SUSPECTED, "and the finding with them (%s %u)",
+          ph_band_name(v.band), v.score);
+    CHECK(v.handshakes == 0 && v.band == PH_BAND_QUIET,
+          "the handshakes too: this is a quiet room again (%s, %u seen)",
+          ph_band_name(v.band), (unsigned)v.handshakes);
+    CHECK(s.n == 0, "and the conversation has left the table (%u rows)", s.n);
+
+    /* THE VICTIM STAYS, THE EVIDENCE GOES. A client that is still on the
+     * network keeps its row - it roams, it re-keys - and the cycles from
+     * two minutes ago must not ride along with it for as long as it does. */
+    h_reset(&s);
+    for (int i = 0; i < 5; i++) {
+        t = 10000000ull * (uint64_t)(i + 1);
+        ph_observe(&s, ev_deauth(STA, AP), t);
+        ph_observe(&s, ev_eapol(1, false, AP, STA), t + 400000ull);
+    }
+    ph_observe(&s, ev_eapol(1, false, AP, STA), t + 100000000ull); /* an ordinary re-key */
+    ph_observe(&s, ev_eapol(2, false, AP, STA), t + 100020000ull);
+    ph_settle(&s, t + 400000ull + PH_EVIDENCE_US + 1000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(s.n == 1, "the client is still on the table (%u rows)", s.n);
+    CHECK(v.forced_cycles == 0, "without the cycles it was forced through (%u)",
+          (unsigned)v.forced_cycles);
+    CHECK(v.band < PH_BAND_SUSPECTED, "so the finding is over (%s)", ph_band_name(v.band));
+
+    /* The same for answers that never came, and for joins nothing came of:
+     * each is forgotten on its own clock, not when its row happens to go. */
+    {
+        static const uint8_t c1[6] = { 0xa5, 0, 0, 0, 0, 1 };
+        static const uint8_t c2[6] = { 0xa5, 0, 0, 0, 0, 2 };
+        static const uint8_t c3[6] = { 0xa5, 0, 0, 0, 0, 3 };
+        h_reset(&s);
+        ph_observe(&s, ev_from_client(AP, c1), 1000000ull);
+        ph_observe(&s, ev_from_client(AP, c2), 1000000ull);
+        ph_observe(&s, ev_eapol(1, true, AP, c1), 1100000ull);
+        ph_observe(&s, ev_eapol(1, true, AP, c2), 1100000ull);
+        ph_observe(&s, ev_assoc(AP, c3), 1100000ull);
+        ph_settle(&s, 1100000ull + PH_PMKID_GRACE_US + PH_USE_LISTEN_US);
+        ph_evaluate(&s, &c, &v);
+        CHECK_EQ(v.pmkid_orphans, 2);
+        CHECK_EQ(v.touch_and_go, 1);
+        /* All three are still about a minute and a half later. */
+        ph_observe(&s, ev_eapol(1, false, AP, c1), 100000000ull);
+        ph_observe(&s, ev_eapol(2, false, AP, c1), 100020000ull);
+        ph_observe(&s, ev_eapol(1, false, AP, c2), 100000000ull);
+        ph_observe(&s, ev_eapol(2, false, AP, c2), 100020000ull);
+        ph_observe(&s, ev_deauth(c3, AP), 100000000ull);
+        ph_settle(&s, 1100000ull + PH_EVIDENCE_US + 1000000ull);
+        ph_evaluate(&s, &c, &v);
+        CHECK(pair_of(&s, AP, c1) && pair_of(&s, AP, c3), "the rows are still there");
+        CHECK(v.pmkid_orphans == 0, "the unanswered requests are not (%u)",
+              (unsigned)v.pmkid_orphans);
+        CHECK(v.touch_and_go == 0, "nor is the join nothing came of (%u)",
+              (unsigned)v.touch_and_go);
+    }
+
+    /* Two clients steered to another band, an hour apart: one cycle each,
+     * and never "two forced cycles". */
+    h_reset(&s);
+    static const uint8_t other[6] = { 0x02, 0xCC, 0xDD, 0x00, 0x00, 0x77 };
+    ph_observe(&s, ev_deauth(STA, AP), 10000000ull);
+    ph_observe(&s, ev_eapol(1, false, AP, STA), 10400000ull);
+    for (uint64_t now = 11000000ull; now < 3600000000ull; now += 30000000ull) {
+        ph_settle(&s, now);
+    }
+    ph_observe(&s, ev_deauth(other, AP), 3600000000ull);
+    ph_observe(&s, ev_eapol(1, false, AP, other), 3600400000ull);
+    ph_settle(&s, 3601000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 1, "an hour apart is one, not two (%u)",
+          (unsigned)v.forced_cycles);
+    CHECK(!(v.families & PH_FAM_FORCED), "so no family");
+
+    /* "This network hands out no PMKIDs" is about the message 1s heard
+     * lately, not about a place the device left an hour ago. */
+    h_reset(&s);
+    for (unsigned i = 0; i < PH_PMKID_SAMPLE + 1u; i++) {
+        ph_observe(&s, ev_eapol(1, false, AP, STA), 1000000ull + i * 1000000ull);
+    }
+    ph_settle(&s, 10000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.notes & PH_NOTE_NO_PMKID, "premise: the sample says none offered");
+    ph_settle(&s, 10000000ull + PH_SAMPLE_US + 1000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(!(v.notes & PH_NOTE_NO_PMKID), "ten minutes on, it claims nothing");
+}
+
+/* A FULL TABLE USED TO BE THE END OF LISTENING. */
+static void test_harvest_a_full_table_makes_room(void)
+{
+    banner("harvest: a full table gives up its quietest row, never its evidence");
+    ph_state_t s;
+    ph_verdict_t v;
+    ph_context_t c = ctx_of(1000, false);
+    h_reset(&s);
+
+    /* A busy morning: twenty-four clients join, normally. */
+    for (unsigned i = 0; i < PH_MAX_PAIRS; i++) {
+        uint8_t sta[6] = { 0x02, 0x11, 0x22, 0x33, 0x00, (uint8_t)i };
+        ph_observe(&s, ev_eapol(1, false, AP, sta), 1000000ull + 1000ull * i);
+        ph_observe(&s, ev_eapol(2, false, AP, sta), 1020000ull + 1000ull * i);
+    }
+    CHECK_EQ(s.n, PH_MAX_PAIRS);
+
+    /* Ten seconds later somebody starts forcing a client the table has
+     * never seen. */
+    for (int i = 0; i < 3; i++) {
+        const uint64_t t = 12000000ull + 5000000ull * (uint64_t)i;
+        ph_observe(&s, ev_deauth(STA, AP), t);
+        ph_observe(&s, ev_eapol(1, false, AP, STA), t + 400000ull);
+    }
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 3, "the victim was let in (%u cycles)",
+          (unsigned)v.forced_cycles);
+    CHECK(!(v.notes & PH_NOTE_FULL), "and nothing was turned away");
+
+    /* Then a crowd arrives all at once. The rows it can take are the quiet
+     * old ones; the victim's is not one of them. */
+    for (unsigned i = 0; i < 60u; i++) {
+        uint8_t sta[6] = { 0x02, 0x44, 0x55, 0x66, 0x00, (uint8_t)i };
+        ph_observe(&s, ev_eapol(1, false, AP, sta), 30000000ull + 1000ull * i);
+    }
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 3, "the evidence is still there (%u cycles)",
+          (unsigned)v.forced_cycles);
+    CHECK(memcmp(v.worst_client, STA, 6) == 0, "and still names the victim");
+    CHECK(v.notes & PH_NOTE_FULL, "and a table with nothing left to give up says so");
+
+    /* WHICH ROW GOES. The one unheard for longest: the client that spoke a
+     * moment ago is the one most likely to be spoken about next. */
+    h_reset(&s);
+    uint8_t first[6] = { 0x02, 0x77, 0x88, 0x99, 0x00, 0 };
+    uint8_t last[6] = { 0x02, 0x77, 0x88, 0x99, 0x00, (uint8_t)(PH_MAX_PAIRS - 1u) };
+    for (unsigned i = 0; i < PH_MAX_PAIRS; i++) {
+        uint8_t sta[6] = { 0x02, 0x77, 0x88, 0x99, 0x00, (uint8_t)i };
+        ph_observe(&s, ev_eapol(1, false, AP, sta), 1000000ull * (i + 1u));
+        ph_observe(&s, ev_eapol(2, false, AP, sta), 1000000ull * (i + 1u) + 20000ull);
+    }
+    ph_observe(&s, ev_eapol(1, false, AP, STA), 40000000ull);
+    CHECK(pair_of(&s, AP, STA) != NULL, "the newcomer has a row");
+    CHECK(pair_of(&s, AP, first) == NULL, "taken from the client unheard for longest");
+    CHECK(pair_of(&s, AP, last) != NULL, "and not from the one heard most recently");
+}
+
+/* A JOIN THAT KEEPS FAILING IS NOT A CAPTURE. A plug with last year's
+ * password: joins, is sent message 1 three times because its answers do not
+ * verify, is disconnected by the access point, comes straight back. Replayed
+ * against every release before this, that was HARVEST LIKELY 78 in 21 s. */
+static uint64_t failing_attempt(ph_state_t *s, const uint8_t *ap, const uint8_t *cl,
+                                uint64_t t, int m1s)
+{
+    ph_observe(s, ev_assoc(ap, cl), t);
+    for (int r = 0; r < m1s; r++) {
+        ph_observe(s, ev_eapol(1, false, ap, cl), t + 50000ull + (uint64_t)r * 1000000ull);
+        ph_observe(s, ev_eapol(2, false, ap, cl), t + 70000ull + (uint64_t)r * 1000000ull);
+    }
+    ph_observe(s, ev_deauth(cl, ap), t + 3100000ull);
+    return t + 3100000ull;
+}
+
+static void test_harvest_a_join_that_keeps_failing_is_not_a_capture(void)
+{
+    banner("harvest: a device with an old password, retrying for ever, is not a capture");
+    static const uint8_t ap[6] = { 0xac, 0x22, 0x0b, 1, 2, 3 };
+    static const uint8_t plug[6] = { 0x24, 0x6f, 0x28, 9, 9, 9 };
+    ph_state_t s;
+    ph_verdict_t v;
+    ph_context_t c;
+
+    static const uint64_t gaps[2] = { 300000ull, 2000000ull };
+    for (unsigned g = 0; g < 2u; g++) {
+        h_reset(&s);
+        uint64_t t = 1000000ull;
+        unsigned worst_band = 0, most_forced = 0;
+        for (int k = 0; k < 30; k++) {
+            t = failing_attempt(&s, ap, plug, t, 3) + gaps[g];
+            ph_settle(&s, t);
+            c = ctx_at(t);
+            ph_evaluate(&s, &c, &v);
+            worst_band = (unsigned)v.band > worst_band ? (unsigned)v.band : worst_band;
+            most_forced = v.forced_cycles > most_forced ? v.forced_cycles : most_forced;
+        }
+        CHECK(worst_band < (unsigned)PH_BAND_SUSPECTED,
+              "back in %u ms, thirty times: never a finding (%s)", (unsigned)(gaps[g] / 1000ull),
+              ph_band_name((ph_band_t)worst_band));
+        CHECK(most_forced == 0, "and no cycle was left standing (%u)", most_forced);
+        CHECK_EQ(v.failing_joins, 1);
+        CHECK(v.rejoins == 0 && !(v.notes & PH_NOTE_LEAD) && !v.ask_turn,
+              "nor is it a lead, nor worth the radio");
+        CHECK(strstr(v.headline, "failing to join") != NULL, "it is called what it is: \"%s\"",
+              v.headline);
+    }
+
+    /* OVERHEARD FIRST, UNDERSTOOD LATER. A hopping receiver catches the
+     * disconnect and one message 1 of each attempt and nothing else, so it
+     * credits cycles - correctly, on what it heard - and asks for the
+     * radio. Camped, it hears the access point repeat itself, and what was
+     * credited is taken back. */
+    ph_reset(&s);
+    g_ev_channel = 6;
+    uint64_t t = 1000000ull;
+    for (int k = 0; k < 5; k++) {
+        ph_observe(&s, ev_deauth(plug, ap), t);
+        ph_observe(&s, ev_assoc(ap, plug), t + 300000ull);
+        ph_observe(&s, ev_eapol(1, false, ap, plug), t + 400000ull);
+        t += 3400000ull;
+    }
+    ph_settle(&s, t);
+    c = ctx_at(t);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 5 && v.rejoins == 5 && v.ask_turn,
+          "five overheard look like five cycles, and ask");
+    ph_hearing(&s, 6, t);
+    t = failing_attempt(&s, ap, plug, t + 100000ull, 3) + 300000ull;
+    ph_settle(&s, t);
+    c = ctx_of(1000, false);
+    c.now_us = t;
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 0 && v.rejoins == 0 && v.band < PH_BAND_SUSPECTED,
+          "one attempt heard in full takes them back (%u, %u, %s)",
+          (unsigned)v.forced_cycles, (unsigned)v.rejoins, ph_band_name(v.band));
+    CHECK(!v.ask_turn, "and it stops asking");
+    g_ev_channel = 0;
+
+    /* WHAT MUST STILL COUNT. A victim knows the passphrase, so its handshake
+     * goes through - with one message 1 lost and repeated, even so. */
+    h_reset(&s);
+    for (int k = 0; k < 9; k++) {
+        const uint8_t cl[6] = { 0x3c, 0x71, 0xbf, 0, 0, (uint8_t)(k % 3) };
+        const uint64_t b = 1000000ull + (uint64_t)k * 1200000ull;
+        ph_observe(&s, ev_deauth(cl, ap), b);
+        ph_observe(&s, ev_assoc(ap, cl), b + 300000ull);
+        ph_observe(&s, ev_eapol(1, false, ap, cl), b + 360000ull);
+        ph_observe(&s, ev_eapol(1, false, ap, cl), b + 460000ull); /* one repeat */
+        ph_observe(&s, ev_eapol(2, false, ap, cl), b + 475000ull);
+        ph_observe(&s, ev_eapol(3, false, ap, cl), b + 490000ull);
+        ph_observe(&s, ev_eapol(4, false, ap, cl), b + 500000ull);
+        t = b + 600000ull;
+    }
+    ph_settle(&s, t);
+    c = ctx_at(t);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 9 && v.band == PH_BAND_HARVEST_LIKELY,
+          "handshakes that complete, one repeat each: all nine count (%u, %s)",
+          (unsigned)v.forced_cycles, ph_band_name(v.band));
+    CHECK_EQ(v.failing_joins, 0);
+
+    /* Three complete handshakes inside three seconds are three handshakes,
+     * not one that failed three times: message 3 says each went through. */
+    h_reset(&s);
+    for (int k = 0; k < 4; k++) {
+        const uint64_t b = 1000000ull + (uint64_t)k * 800000ull;
+        ph_observe(&s, ev_eapol(1, false, ap, plug), b);
+        ph_observe(&s, ev_eapol(2, false, ap, plug), b + 20000ull);
+        ph_observe(&s, ev_eapol(3, false, ap, plug), b + 40000ull);
+        ph_observe(&s, ev_eapol(4, false, ap, plug), b + 60000ull);
+    }
+    ph_settle(&s, 5000000ull);
+    c = ctx_at(5000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.failing_joins == 0, "re-keying four times running is not failing");
+
+    /* Three message 1s twenty seconds apart are three joins, not one that
+     * failed three times - this receiver often hears only messages 1 and 2
+     * of a handshake that went through perfectly well. The client is then
+     * attacked, and that must count. */
+    h_reset(&s);
+    for (int k = 0; k < 3; k++) {
+        ph_observe(&s, ev_eapol(1, false, ap, plug), 1000000ull + (uint64_t)k * 20000000ull);
+        ph_observe(&s, ev_eapol(2, false, ap, plug), 1020000ull + (uint64_t)k * 20000000ull);
+    }
+    t = 45000000ull;
+    for (int k = 0; k < 6; k++) {
+        ph_observe(&s, ev_deauth(plug, ap), t);
+        ph_observe(&s, ev_eapol(1, false, ap, plug), t + 400000ull);
+        ph_observe(&s, ev_eapol(2, false, ap, plug), t + 420000ull);
+        t += 4000000ull;
+    }
+    ph_settle(&s, t);
+    c = ctx_at(t);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.failing_joins == 0 && v.forced_cycles == 6,
+          "joins far apart are not the access point repeating itself (%u cycles)",
+          (unsigned)v.forced_cycles);
+
+    /* A flood that knocks the client off MID-handshake: message 1 keeps
+     * coming, but every one has a disconnect before it. Those are attempts,
+     * not the access point's retries, and they count. */
+    h_reset(&s);
+    for (int k = 0; k < 6; k++) {
+        const uint64_t b = 1000000ull + (uint64_t)k * 900000ull;
+        ph_observe(&s, ev_deauth(plug, ap), b);
+        ph_observe(&s, ev_eapol(1, false, ap, plug), b + 300000ull);
+        ph_observe(&s, ev_eapol(2, false, ap, plug), b + 320000ull);
+        t = b + 400000ull;
+    }
+    ph_settle(&s, t);
+    c = ctx_at(t);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 6 && v.failing_joins == 0,
+          "six disconnects, six handshakes begun: six cycles (%u)", (unsigned)v.forced_cycles);
+    /* The same six, knocked off by a disconnect aimed at everybody. */
+    static const uint8_t all[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    h_reset(&s);
+    ph_observe(&s, ev_from_client(ap, plug), 500000ull);
+    ph_observe(&s, ev_eapol(1, false, ap, plug), 600000ull);
+    for (int k = 0; k < 6; k++) {
+        const uint64_t b = 1000000ull + (uint64_t)k * 900000ull;
+        ph_observe(&s, ev_deauth(all, ap), b);
+        ph_observe(&s, ev_eapol(1, false, ap, plug), b + 300000ull);
+        t = b + 400000ull;
+    }
+    ph_settle(&s, t);
+    c = ctx_at(t);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 6 && v.failing_joins == 0, "broadcast: the same (%u)",
+          (unsigned)v.forced_cycles);
+
+    /* AND IT IS NOT A PARDON FOR EVER. The plug's password is fixed; a
+     * minute later somebody starts on it in earnest. */
+    h_reset(&s);
+    t = failing_attempt(&s, ap, plug, 1000000ull, 3);
+    t += PH_FORCE_BURST_US + 1000000ull;
+    for (int k = 0; k < 6; k++) {
+        ph_observe(&s, ev_deauth(plug, ap), t);
+        ph_observe(&s, ev_eapol(1, false, ap, plug), t + 400000ull);
+        ph_observe(&s, ev_eapol(2, false, ap, plug), t + 420000ull);
+        ph_observe(&s, ev_eapol(3, false, ap, plug), t + 440000ull);
+        t += 4000000ull;
+    }
+    ph_settle(&s, t);
+    c = ctx_at(t);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 6 && v.band >= PH_BAND_SUSPECTED,
+          "a minute after its last failure it is a victim like any other (%u, %s)",
+          (unsigned)v.forced_cycles, ph_band_name(v.band));
+    /* Inside that minute it was not. */
+    h_reset(&s);
+    t = failing_attempt(&s, ap, plug, 1000000ull, 3) + 5000000ull;
+    for (int k = 0; k < 6; k++) {
+        ph_observe(&s, ev_deauth(plug, ap), t);
+        ph_observe(&s, ev_assoc(ap, plug), t + 300000ull);
+        ph_observe(&s, ev_eapol(1, false, ap, plug), t + 400000ull);
+        t += 4000000ull;
+    }
+    ph_settle(&s, t);
+    c = ctx_at(t);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.forced_cycles == 0 && v.rejoins == 0, "inside it, nothing is credited (%u, %u)",
+          (unsigned)v.forced_cycles, (unsigned)v.rejoins);
+}
+
+/* "HANDSHAKES SEEN" MEANS LATELY. One ordinary handshake a minute kept the
+ * old counter alive for ever - each one renewed the lease on all of them -
+ * and on the board the row had climbed to its cap within ten minutes of
+ * a quiet room and stayed there. */
+static void test_harvest_counts_are_of_lately(void)
+{
+    banner("harvest: a handshake a minute for an hour is not sixty handshakes");
+    ph_state_t s;
+    ph_verdict_t v;
+    h_reset(&s);
+    uint32_t most = 0, most_m1 = 0;
+    uint64_t t = 1000000ull;
+    for (int m = 0; m < 60; m++) {
+        ph_observe(&s, ev_eapol(1, false, AP, STA), t);
+        ph_observe(&s, ev_eapol(2, false, AP, STA), t + 20000ull);
+        ph_observe(&s, ev_eapol(3, false, AP, STA), t + 40000ull);
+        ph_settle(&s, t + 1000000ull);
+        ph_context_t c = ctx_at(t + 1000000ull);
+        ph_evaluate(&s, &c, &v);
+        most = v.handshakes > most ? v.handshakes : most;
+        most_m1 = v.m1_seen > most_m1 ? v.m1_seen : most_m1;
+        t += 60000000ull;
+    }
+    /* Two periods are counted, this one and the one before: one period
+     * alone would forget a handshake the moment the period turned. */
+    CHECK(most >= 3u && most <= 4u, "three or four minutes' worth at most (%u)", (unsigned)most);
+    CHECK(most_m1 >= 11u && most_m1 <= 20u, "and eleven to twenty in the PMKID sample (%u)",
+          (unsigned)most_m1);
+    CHECK(v.band == PH_BAND_HANDSHAKES && v.score < 32u, "an ordinary room (%s %u)",
+          ph_band_name(v.band), v.score);
+    /* A clock that goes backwards rolls nothing and loses nothing. */
+    ph_observe(&s, ev_eapol(1, false, AP, STA), 5ull);
+    ph_settle(&s, t);
+    ph_context_t c = ctx_at(t);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.handshakes >= 1u && v.handshakes <= 5u, "a stray timestamp does no harm (%u)",
+          (unsigned)v.handshakes);
+}
+
+/* WHAT IS OVERHEARD ASKS; IT DOES NOT ACCUSE. */
+static void test_harvest_a_lead_asks_for_the_radio(void)
+{
+    banner("harvest: a lead asks for the radio, and asks less when it comes to nothing");
+    static const uint8_t collector[6] = { 0xde, 0xad, 0xbe, 0xef, 0x00, 0x09 };
+    ph_state_t s;
+    ph_verdict_t v;
+    ph_context_t c;
+
+    ph_reset(&s);
+    g_ev_channel = 6;
+    /* One radio approaches two networks while the receiver is elsewhere. */
+    for (unsigned i = 0; i < 2u; i++) {
+        const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x51, (uint8_t)i };
+        ph_observe(&s, ev_assoc(ap, collector), 1000000ull + i * 500000ull);
+    }
+    ph_settle(&s, 1600000ull);
+    c = ctx_at(1600000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.notes & PH_NOTE_LEAD, "one radio, two networks, outcome unheard: a lead");
+    CHECK(v.ask_turn && v.want_channel == 6, "it asks for channel %u",
+          (unsigned)v.want_channel);
+    CHECK(v.touch_and_go == 0 && v.score < 45, "and accuses nobody (%u)", v.score);
+
+    /* Handed the radio. Until half a minute has passed it does not ask
+     * again, whatever it overhears. */
+    ph_turn_granted(&s, 2000000ull);
+    c = ctx_at(3000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK((v.notes & PH_NOTE_LEAD) && !v.ask_turn, "just had a turn: it waits");
+
+    /* The turn confirmed nothing. A new lead after the wait is asked about;
+     * the wait after THAT is twice as long. */
+    {
+        const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x51, 0x02 };
+        ph_observe(&s, ev_assoc(ap, collector), 33000000ull);
+    }
+    ph_settle(&s, 33100000ull);
+    c = ctx_at(33100000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.ask_turn, "thirty seconds on, a new lead asks");
+    ph_turn_granted(&s, 34000000ull);
+    CHECK(s.ask_backoff_us == 2u * PH_ASK_MIN_US, "a turn for nothing doubles the wait");
+    {
+        const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x51, 0x03 };
+        ph_observe(&s, ev_assoc(ap, collector), 70000000ull);
+    }
+    ph_settle(&s, 70100000ull);
+    c = ctx_at(70100000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK((v.notes & PH_NOTE_LEAD) && !v.ask_turn, "inside the doubled wait: no");
+    c = ctx_at(34000000ull + 2u * PH_ASK_MIN_US);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.ask_turn, "after it: yes");
+
+    /* Standing on the channel it wanted, it has nothing to ask for. */
+    ph_hearing(&s, 6, 95000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(!v.ask_turn, "already there");
+
+    /* Camped, the collector comes again and this time it is judged. A turn
+     * that confirmed something puts the wait back to the minimum. */
+    ph_turn_granted(&s, 95000000ull);
+    for (unsigned i = 0; i < 2u; i++) {
+        const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x52, (uint8_t)i };
+        ph_observe(&s, ev_assoc(ap, collector), 96000000ull + i * 200000ull);
+    }
+    ph_hearing(&s, 6, 95000000ull);
+    ph_settle(&s, 96200000ull + PH_USE_LISTEN_US);
+    c = ctx_at(96200000ull + PH_USE_LISTEN_US);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.touch_and_go == 2, "judged by a receiver that was there (%u)",
+          (unsigned)v.touch_and_go);
+    CHECK(v.families & PH_FAM_REACH, "with the reach that made it a lead");
+    CHECK(v.band == PH_BAND_HARVEST_LIKELY, "two families: %s %u",
+          ph_band_name(v.band), v.score);
+    ph_turn_granted(&s, 200000000ull);
+    CHECK(s.ask_backoff_us == PH_ASK_MIN_US, "a turn that paid resets the wait");
+
+    /* Three phones joining one network inside half a minute, unheard: also
+     * worth a look. Two are not. */
+    ph_reset(&s);
+    g_ev_channel = 11;
+    static const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x53, 0x00 };
+    for (unsigned i = 0; i < 2u; i++) {
+        const uint8_t ph[6] = { 0xa3, 0, 0, 0, 0, (uint8_t)i };
+        ph_observe(&s, ev_assoc(ap, ph), 1000000ull + i * 1000000ull);
+    }
+    ph_settle(&s, 2500000ull);
+    c = ctx_at(2500000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(!(v.notes & PH_NOTE_LEAD), "two joins nobody listened to: nothing");
+    {
+        const uint8_t ph[6] = { 0xa3, 0, 0, 0, 0, 0x09 };
+        ph_observe(&s, ev_assoc(ap, ph), 3000000ull);
+    }
+    ph_settle(&s, 3100000ull);
+    c = ctx_at(3100000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK((v.notes & PH_NOTE_LEAD) && v.want_channel == 11, "three: a lead on ch%u",
+          (unsigned)v.want_channel);
+    /* ...and half a minute later it is old news. */
+    ph_settle(&s, 3000000ull + PH_LEAD_US + 1000000ull);
+    c = ctx_at(3000000ull + PH_LEAD_US + 1000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(!(v.notes & PH_NOTE_LEAD) && !v.ask_turn, "a lead goes stale");
+    g_ev_channel = 0;
+}
+
+/* WHAT IS HEARD COUNTS WHEREVER IT IS HEARD. A disconnect and the handshake
+ * after it need no silence to be judged - but overheard while hopping the
+ * ceiling is low, so the finding asks to be confirmed. */
+static void test_harvest_a_finding_overheard_asks_to_be_confirmed(void)
+{
+    banner("harvest: forced cycles overheard while hopping count, and ask for a camp");
+    ph_state_t s;
+    ph_verdict_t v;
+    ph_reset(&s); /* hopping, under somebody else's plan */
+    g_ev_channel = 6;
+    uint64_t t = 0;
+
+    /* One cycle is a router rebooting. It is not a finding, and what is not
+     * a finding does not take the radio from the other watches. */
+    {
+        ph_observe(&s, ev_deauth(STA, AP), 1000000ull);
+        ph_observe(&s, ev_eapol(1, false, AP, STA), 1400000ull);
+        ph_settle(&s, 1500000ull);
+        ph_context_t one = ctx_of(80, false);
+        one.now_us = 1500000ull;
+        ph_evaluate(&s, &one, &v);
+        CHECK(v.forced_cycles == 1 && !v.ask_turn && !(v.notes & PH_NOTE_LEAD),
+              "one cycle asks for nothing (score %u)", v.score);
+        ph_reset(&s);
+    }
+    for (int i = 0; i < 5; i++) {
+        t = 2000000ull * (uint64_t)(i + 1);
+        ph_observe(&s, ev_deauth(STA, AP), t);
+        ph_observe(&s, ev_eapol(1, false, AP, STA), t + 400000ull);
+    }
+    ph_settle(&s, t + 500000ull);
+    ph_context_t c = ctx_of(80, false); /* a thirteenth of the air */
+    c.now_us = t + 500000ull;
+    ph_evaluate(&s, &c, &v);
+    CHECK_EQ(v.forced_cycles, 5);
+    CHECK(v.band == PH_BAND_SUSPECTED, "heard, so it counts - as far as hopping allows (%s %u/%u)",
+          ph_band_name(v.band), v.score, v.ceiling);
+    CHECK(v.ask_turn && v.want_channel == 6, "and it asks to camp on ch%u",
+          (unsigned)v.want_channel);
+    CHECK(v.evidence_channel == 6 && v.evidence_us == t + 400000ull,
+          "naming where and when");
+
+    /* A ring that is losing frames pulls the ceiling under the line. The
+     * finding can no longer be shown as one - and it still asks, because
+     * the turn it asks for is the only thing that would lift it. */
+    {
+        ph_context_t lossy = ctx_of(10, false); /* a sliver of the air, and */
+        lossy.yield_permil = 300;               /* most of that dropped     */
+        lossy.now_us = t + 500000ull;
+        ph_evaluate(&s, &lossy, &v);
+        CHECK(v.ceiling < 45u && v.band < PH_BAND_SUSPECTED,
+              "frames being lost: held under the line (%u/%u)", v.score, v.ceiling);
+        CHECK(v.ask_turn && v.want_channel == 6, "and asking all the same");
+    }
+
+    /* Camped there, with the same frames, it is the alarm - and it has
+     * stopped asking. */
+    ph_hearing(&s, 6, t + 600000ull);
+    c = ctx_of(1000, false);
+    c.now_us = t + 1000000ull;
+    ph_evaluate(&s, &c, &v);
+    CHECK_EQ(v.band, PH_BAND_HARVEST_LIKELY);
+    CHECK(!v.ask_turn, "already standing there");
+
+    /* Away again, and the attack over: ten seconds after the last cycle the
+     * finding is still shown and no longer worth the radio. */
+    ph_hearing(&s, PH_HEAR_NOTHING, 0);
+    c.now_us = t + 400000ull + PH_LIVE_US + 1000000ull;
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.score >= 45 && !v.ask_turn, "over: shown, not asked about (%u)", v.score);
+    g_ev_channel = 0;
+}
+
+/* Knocked off and straight back in, with no handshake heard: what a forced
+ * capture looks like to a receiver that is being given no data frames. */
+static void test_harvest_a_rejoin_without_its_handshake_is_a_lead(void)
+{
+    banner("harvest: a disconnect and a rejoin, handshake unheard, is a lead not a cycle");
+    static const uint8_t ap[6] = { 0x10, 0x20, 0x30, 0x40, 0x54, 0x00 };
+    ph_state_t s;
+    ph_verdict_t v;
+    ph_reset(&s);
+    g_ev_channel = 1;
+    for (unsigned i = 0; i < 2u; i++) {
+        const uint8_t cl[6] = { 0xa4, 0, 0, 0, 0, (uint8_t)i };
+        const uint64_t t = 1000000ull + (uint64_t)i * 4000000ull;
+        ph_observe(&s, ev_deauth(cl, ap), t);
+        ph_observe(&s, ev_assoc(ap, cl), t + 800000ull);
+    }
+    ph_settle(&s, 6000000ull);
+    ph_context_t c = ctx_at(6000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK_EQ(v.rejoins, 2);
+    CHECK(v.forced_cycles == 0 && v.score < 45, "no handshake was heard: no cycle (%u)",
+          v.score);
+    CHECK((v.notes & PH_NOTE_LEAD) && v.ask_turn && v.want_channel == 1,
+          "but it is worth standing on ch%u", (unsigned)v.want_channel);
+
+    /* With the handshake heard it is a forced cycle, counted as one - and
+     * there is nothing left to go and find out. */
+    ph_reset(&s);
+    for (unsigned i = 0; i < 2u; i++) {
+        const uint8_t cl[6] = { 0xa4, 0, 0, 0, 2, (uint8_t)i };
+        const uint64_t t = 1000000ull + (uint64_t)i * 4000000ull;
+        ph_observe(&s, ev_deauth(cl, ap), t);
+        ph_observe(&s, ev_assoc(ap, cl), t + 800000ull);
+        ph_observe(&s, ev_eapol(1, false, ap, cl), t + 900000ull);
+        ph_observe(&s, ev_eapol(2, false, ap, cl), t + 920000ull);
+    }
+    ph_settle(&s, 6000000ull);
+    c = ctx_at(6000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK_EQ(v.forced_cycles, 2);
+    CHECK(!(v.notes & PH_NOTE_LEAD), "heard in full: a cycle, not a lead");
+
+    /* A rejoin long after the disconnect is a phone coming home. */
+    ph_reset(&s);
+    for (unsigned i = 0; i < 2u; i++) {
+        const uint8_t cl[6] = { 0xa4, 0, 0, 0, 1, (uint8_t)i };
+        const uint64_t t = 1000000ull + (uint64_t)i * 8000000ull;
+        ph_observe(&s, ev_deauth(cl, ap), t);
+        ph_observe(&s, ev_assoc(ap, cl), t + PH_FORCE_WINDOW_US + 500000ull);
+    }
+    ph_settle(&s, 14000000ull);
+    c = ctx_at(14000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.rejoins == 0 && !(v.notes & PH_NOTE_LEAD), "not tight: not a rejoin (%u)",
+          (unsigned)v.rejoins);
+    g_ev_channel = 0;
+}
+
+/* One radio that approached three networks and used ONE of them has used
+ * one. The first row with its address used to take the credit, whichever
+ * network the frame was for. */
+static void test_harvest_using_one_network_is_not_using_three(void)
+{
+    banner("harvest: a data frame is credited to the network it was sent to");
+    static const uint8_t roamer[6] = { 0xa5, 0, 0, 0, 0, 0x01 };
+    static const uint8_t n0[6] = { 0x10, 0x20, 0x30, 0x40, 0x55, 0x00 };
+    static const uint8_t n1[6] = { 0x10, 0x20, 0x30, 0x40, 0x55, 0x01 };
+    static const uint8_t n2[6] = { 0x10, 0x20, 0x30, 0x40, 0x55, 0x02 };
+    ph_state_t s;
+    ph_verdict_t v;
+    ph_context_t c = ctx_of(1000, false);
+    h_reset(&s);
+    ph_observe(&s, ev_assoc(n0, roamer), 1000000ull);
+    ph_observe(&s, ev_assoc(n1, roamer), 1100000ull);
+    ph_observe(&s, ev_assoc(n2, roamer), 1200000ull);
+    ph_observe(&s, ev_from_client(n1, roamer), 1500000ull);
+    ph_settle(&s, 1200000ull + PH_USE_LISTEN_US);
+    ph_evaluate(&s, &c, &v);
+    const ph_pair_t *p0 = pair_of(&s, n0, roamer);
+    const ph_pair_t *p1 = pair_of(&s, n1, roamer);
+    const ph_pair_t *p2 = pair_of(&s, n2, roamer);
+    CHECK(p0 && p1 && p2, "all three conversations are kept");
+    if (p0 && p1 && p2) {
+        CHECK(p1->approach == PH_APPROACH_USED, "the one it used is used");
+        CHECK(p0->approach == PH_APPROACH_UNUSED && p2->approach == PH_APPROACH_UNUSED,
+              "the other two are not (%u, %u)", (unsigned)p0->approach,
+              (unsigned)p2->approach);
+    }
+    CHECK_EQ(v.touch_and_go, 2);
+
+    /* And "never used it" is withdrawn by the first frame that shows it did,
+     * however late. */
+    ph_observe(&s, ev_from_client(n0, roamer), 9000000ull);
+    ph_evaluate(&s, &c, &v);
+    CHECK(v.touch_and_go == 1, "a late frame still counts (%u)", (unsigned)v.touch_and_go);
+}
+
 void test_harvest(void)
 {
+    test_harvest_a_silence_nobody_listened_to_is_not_evidence();
+    test_harvest_a_hop_interrupts_the_wait();
+    test_harvest_an_unanswered_pmkid_needs_a_listener();
+    test_harvest_nothing_is_kept_for_ever();
+    test_harvest_a_full_table_makes_room();
+    test_harvest_a_join_that_keeps_failing_is_not_a_capture();
+    test_harvest_counts_are_of_lately();
+    test_harvest_a_lead_asks_for_the_radio();
+    test_harvest_a_finding_overheard_asks_to_be_confirmed();
+    test_harvest_a_rejoin_without_its_handshake_is_a_lead();
+    test_harvest_using_one_network_is_not_using_three();
     test_harvest_band_steering_is_not_a_harvest();
     test_harvest_routers_do_not_fill_the_heard_table();
     test_eapol_pmkid_must_be_a_real_kde();
@@ -833,7 +1775,7 @@ void test_harvest(void)
     ph_context_t camped = ctx_of(1000, false);
 
     /* Silence. */
-    ph_reset(&s);
+    h_reset(&s);
     ph_evaluate(&s, &camped, &v);
     CHECK_EQ(v.band, PH_BAND_QUIET);
     CHECK_EQ(v.score, 0);
@@ -842,7 +1784,7 @@ void test_harvest(void)
 
     /* Ordinary joins: handshakes with nothing forcing them. This is what a
      * normal office looks like and it must never alarm. */
-    ph_reset(&s);
+    h_reset(&s);
     for (int i = 0; i < 6; i++) {
         uint8_t sta[6] = { 0x02, 0xCC, 0xDD, 0x00, 0x00, (uint8_t)i };
         ph_observe(&s, ev_eapol(1, false, AP, sta), 1000000ull * (uint64_t)i);
@@ -857,7 +1799,7 @@ void test_harvest(void)
 
     /* One disconnect then one handshake: an access point rebooting looks
      * exactly like this. It must NOT be a family, and must not alarm. */
-    ph_reset(&s);
+    h_reset(&s);
     ph_observe(&s, ev_deauth(STA, AP), 1000000ull);
     ph_observe(&s, ev_eapol(1, false, AP, STA), 1500000ull);
     ph_observe(&s, ev_eapol(2, false, AP, STA), 1520000ull);
@@ -869,7 +1811,7 @@ void test_harvest(void)
           ph_band_name(v.band));
 
     /* A handshake long after a disconnect is not caused by it. */
-    ph_reset(&s);
+    h_reset(&s);
     ph_observe(&s, ev_deauth(STA, AP), 1000000ull);
     ph_observe(&s, ev_eapol(1, false, AP, STA), 1000000ull + PH_FORCE_WINDOW_US + 1);
     ph_settle(&s, SWEEP_END);
@@ -877,7 +1819,7 @@ void test_harvest(void)
     CHECK_EQ(v.forced_cycles, 0);
 
     /* THE detection: repeated forcing of one victim. */
-    ph_reset(&s);
+    h_reset(&s);
     for (int i = 0; i < 5; i++) {
         const uint64_t t = 10000000ull * (uint64_t)i;
         ph_observe(&s, ev_deauth(STA, AP), t);
@@ -895,7 +1837,7 @@ void test_harvest(void)
           "advice names the actual fix");
 
     /* Breadth: the same pattern across several victims is a tool sweeping. */
-    ph_reset(&s);
+    h_reset(&s);
     for (int c = 0; c < 4; c++) {
         uint8_t sta[6] = { 0x02, 0xCC, 0xDD, 0x00, 0x00, (uint8_t)(0x40 + c) };
         for (int i = 0; i < 2; i++) {
@@ -918,7 +1860,7 @@ void test_harvest(void)
      * on a quiet home network: one ordinary roam, 46/96, "somebody is
      * collecting your handshakes". PMKID in message 1 is how fast roaming
      * works; one of them is a Tuesday. */
-    ph_reset(&s);
+    h_reset(&s);
     for (unsigned i = 0; i < 2u; i++) {
         const uint8_t cl[6] = { 0x0d, 0x0e, 0x0a, 0x0d, 0x00, (uint8_t)i };
         ph_observe(&s, ev_from_client(AP, cl), 900000ull + i);
@@ -933,7 +1875,7 @@ void test_harvest(void)
     CHECK(strstr(v.headline, "PMKID") != NULL, "headline: %s", v.headline);
 
     /* But a PMKID that IS answered is just a modern client connecting. */
-    ph_reset(&s);
+    h_reset(&s);
     ph_observe(&s, ev_eapol(1, true, AP, STA), 1000000ull);
     ph_observe(&s, ev_eapol(2, false, AP, STA), 1050000ull);
     ph_settle(&s, SWEEP_END);
@@ -944,7 +1886,7 @@ void test_harvest(void)
 
     /* A broadcast disconnect arms every known conversation on that AP - which
      * is exactly what it does on the air. */
-    ph_reset(&s);
+    h_reset(&s);
     {
         const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
         uint8_t s1[6] = { 0x02, 0xCC, 0xDD, 0x00, 0x00, 0x11 };
@@ -970,7 +1912,7 @@ void test_harvest(void)
         ph_state_t s2;
         ph_verdict_t open_v, mfp_v;
         ph_context_t mfp_ctx = ctx_of(1000, true);
-        ph_reset(&s2);
+        h_reset(&s2);
         for (int i = 0; i < 5; i++) {
             const uint64_t t = 10000000ull * (uint64_t)i;
             ph_observe(&s2, ev_deauth(STA, AP), t);
@@ -1005,7 +1947,7 @@ void test_harvest(void)
     {
         ph_state_t s4;
         ph_verdict_t air_v, open_v;
-        ph_reset(&s4);
+        h_reset(&s4);
         for (int i = 0; i < 5; i++) {
             const uint64_t t = 10000000ull * (uint64_t)(i + 1);
             ph_observe(&s4, ev_deauth_mfp(STA, AP), t);
@@ -1029,7 +1971,7 @@ void test_harvest(void)
          *    strictly higher: that difference IS the 65% discount. */
         {
             ph_state_t s5;
-            ph_reset(&s5);
+            h_reset(&s5);
             for (int i = 0; i < 5; i++) {
                 const uint64_t t = 10000000ull * (uint64_t)(i + 1);
                 ph_observe(&s5, ev_deauth(STA, AP), t);
@@ -1070,7 +2012,7 @@ void test_harvest(void)
         /* A single family cannot reach the alarm band, however loud. */
         ph_state_t s3;
         ph_verdict_t v3;
-        ph_reset(&s3);
+        h_reset(&s3);
         for (int i = 0; i < 40; i++) {
             ph_observe(&s3, ev_eapol(1, true, AP, STA), 1000000ull * (uint64_t)i);
             ph_settle(&s3, SWEEP_END);
@@ -1085,7 +2027,7 @@ void test_harvest(void)
     {
         ph_state_t big;
         ph_verdict_t bv;
-        ph_reset(&big);
+        h_reset(&big);
         for (unsigned i = 0; i < PH_MAX_PAIRS + 10u; i++) {
             uint8_t sta[6] = { 0x02, 0x11, 0x22, 0x33, (uint8_t)(i >> 8), (uint8_t)i };
             ph_observe(&big, ev_eapol(1, false, AP, sta), 1000ull * i);

@@ -43,6 +43,7 @@ STATE_SRCS := fuzz_state.c \
   $(ROOT)/components/pharos_engine/pharos_census.c \
   $(ROOT)/components/pharos_engine/pharos_twin.c \
   $(ROOT)/components/pharos_engine/pharos_flood.c \
+  $(ROOT)/components/pharos_engine/pharos_harvest.c \
   $(ROOT)/components/pharos_engine/pharos_vigil.c
 
 ITERS ?= 200000

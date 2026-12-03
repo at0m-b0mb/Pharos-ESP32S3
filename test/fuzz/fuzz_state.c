@@ -36,6 +36,7 @@
 #include "pharos_census.h"
 #include "pharos_dot11.h"
 #include "pharos_flood.h"
+#include "pharos_harvest.h"
 #include "pharos_twin.h"
 #include "pharos_vigil.h"
 
@@ -59,6 +60,11 @@ static struct {
     unsigned vigil_no_move;
     unsigned vigil_following;
     unsigned top_band;
+    unsigned harvest_deaf;     /* a deaf stream that held joins or PMKID requests */
+    unsigned harvest_unknown;  /* ...and an outcome was marked unknown             */
+    unsigned harvest_billed;   /* a listened-to stream billed a silence           */
+    unsigned harvest_asked;    /* a turn was asked for                            */
+    unsigned harvest_full;     /* the table filled                                */
 } g_hit;
 
 #define CHECK(cond, ...)                                                       \
@@ -630,6 +636,173 @@ static void drive_vigil(void)
     }
 }
 
+/* HARVEST, FROM A HOSTILE AIR AND A HOSTILE CLOCK.
+ *
+ * Harvest listens all the time now, which means it keeps state for hours
+ * instead of seconds: rows that age, a table that evicts, evidence that
+ * expires, a record of where the receiver was. Every one of those is
+ * arithmetic on timestamps a stream can make go backwards.
+ *
+ * Three invariants matter beyond not crashing:
+ *   - the keystone, as for every engine (see check_honest);
+ *   - A SILENCE NOBODY LISTENED TO IS NEVER BILLED. A receiver that was
+ *     never told it was on a channel has no standing to say a client did
+ *     not answer or did not use the network, whatever else it heard;
+ *   - whatever was heard, an hour of nothing ends it. */
+static void drive_harvest(void)
+{
+    static ph_state_t s;
+    ph_reset(&s);
+    /* Small pools, so the same conversations recur and the table fills. */
+    static const uint8_t k_ap[4][6] = {
+        { 0xAC, 0x22, 0x0B, 0x10, 0x20, 0x30 }, { 0xAC, 0x22, 0x0B, 0x10, 0x20, 0x31 },
+        { 0x3C, 0x71, 0xBF, 0x01, 0x02, 0x03 }, { 0x02, 0xDE, 0xAD, 0xBE, 0xEF, 0x01 },
+    };
+    const unsigned mode = rnd_below(3); /* 0 deaf, 1 hears everything, 2 anything */
+    if (mode == 1u) {
+        ph_hearing(&s, PH_HEAR_EVERYTHING, 0);
+    }
+    uint64_t t = (uint64_t)rnd_below(1000000) + 1ull, newest = t;
+    const unsigned steps = 1u + rnd_below(48);
+    bool absences_possible = false;
+
+    for (unsigned i = 0; i < steps; i++) {
+        pharos_ev_dot11_t f;
+        memset(&f, 0, sizeof(f));
+        uint8_t ap[6], cl[6];
+        memcpy(ap, k_ap[rnd_below(4)], 6);
+        if (rnd_below(8) == 0) {
+            for (unsigned k = 0; k < 6u; k++) { cl[k] = (uint8_t)rnd(); }
+        } else {
+            const uint8_t pool[6] = { 0x02, 0x66, 0x6E, 0x00, 0x00, (uint8_t)rnd_below(9) };
+            memcpy(cl, pool, 6);
+        }
+        static const uint8_t k_ch[8] = { 1, 6, 6, 6, 11, 0, 14, 200 };
+        f.channel = k_ch[rnd_below(8)];
+        f.rssi = (int8_t)(-(int)rnd_below(100));
+        memcpy(f.a3, ap, 6);
+        switch (rnd_below(8)) {
+        case 0: /* a disconnect: to the client, from it, or to everybody */
+            f.type = PHAROS_FT_MGMT;
+            f.subtype = rnd_below(2) ? PHAROS_ST_DEAUTH : PHAROS_ST_DISASSOC;
+            if (rnd_below(4) == 0) {
+                memset(f.a1, 0xFF, 6);
+                memcpy(f.a2, ap, 6);
+            } else if (rnd_below(2)) {
+                memcpy(f.a1, cl, 6);
+                memcpy(f.a2, ap, 6);
+            } else {
+                memcpy(f.a1, ap, 6);
+                memcpy(f.a2, cl, 6);
+            }
+            if (rnd_below(6) == 0) { f.flags |= PHAROS_DOT11_F_MFP_SEEN; }
+            break;
+        case 1:
+        case 2: /* a join */
+            f.type = PHAROS_FT_MGMT;
+            f.subtype = rnd_below(2) ? PHAROS_ST_ASSOC_REQ : PHAROS_ST_REASSOC_REQ;
+            memcpy(f.a1, ap, 6);
+            memcpy(f.a2, cl, 6);
+            absences_possible = true;
+            break;
+        case 3: /* data, either way */
+            f.type = PHAROS_FT_DATA;
+            memcpy(f.a1, rnd_below(2) ? ap : cl, 6);
+            memcpy(f.a2, memcmp(f.a1, ap, 6) == 0 ? cl : ap, 6);
+            break;
+        case 4: /* a beacon */
+            f.type = PHAROS_FT_MGMT;
+            f.subtype = PHAROS_ST_BEACON;
+            memset(f.a1, 0xFF, 6);
+            memcpy(f.a2, ap, 6);
+            if (rnd_below(4) == 0) { f.flags |= PHAROS_DOT11_F_MFP_SEEN; }
+            break;
+        default: /* a handshake message, numbered as a stranger pleases */
+            f.type = PHAROS_FT_DATA;
+            f.eapol = (uint8_t)(1u + rnd_below(5));
+            if (f.eapol == 1u || f.eapol == 3u) {
+                memcpy(f.a1, cl, 6);
+                memcpy(f.a2, ap, 6);
+            } else {
+                memcpy(f.a1, ap, 6);
+                memcpy(f.a2, cl, 6);
+            }
+            if (rnd_below(2)) {
+                f.flags |= PHAROS_DOT11_F_PMKID;
+                absences_possible = absences_possible || f.eapol == 1u;
+            }
+            break;
+        }
+        t = hostile_time(t);
+        newest = t > newest ? t : newest;
+        ph_observe(&s, &f, t);
+
+        if (mode == 2u && rnd_below(3) == 0) {
+            static const uint8_t k_on[6] = { 6, 6, 1, 0, 200, PH_HEAR_EVERYTHING };
+            /* Including an arrival time that has not happened yet. */
+            ph_hearing(&s, k_on[rnd_below(6)],
+                       rnd_below(8) ? t - (t < 9000000ull ? t : (uint64_t)rnd_below(9000000))
+                                    : t + 5000000ull);
+        }
+        if (rnd_below(12) == 0) {
+            ph_turn_granted(&s, hostile_time(t));
+        }
+        const uint64_t now = rnd_below(4) ? t + (uint64_t)rnd_below(6000000) : hostile_time(t);
+        newest = now > newest ? now : newest;
+        ph_settle(&s, now);
+
+        ph_context_t ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.dwell_permil = (uint16_t)rnd_below(1400);  /* including impossible */
+        ctx.yield_permil = (uint16_t)rnd_below(1400);
+        ctx.mfp_required = rnd_below(8) == 0;
+        ctx.now_us = rnd_below(16) ? now : 0ull;
+        ph_verdict_t v;
+        memset(&v, 0xAA, sizeof(v));
+        ph_evaluate(&s, &ctx, &v);
+
+        check_honest(v.score, v.raw_score, v.ceiling, "harvest");
+        CHECK(s.n <= PH_MAX_PAIRS, "harvest holds %u rows of %u", s.n, (unsigned)PH_MAX_PAIRS);
+        CHECK(v.headline != NULL, "harvest published a NULL headline");
+        CHECK(ph_band_name(v.band) != NULL, "harvest band %u has no name", (unsigned)v.band);
+        CHECK(!v.ask_turn || (v.want_channel >= 1u && v.want_channel <= 14u),
+              "harvest asked to camp on channel %u", (unsigned)v.want_channel);
+        CHECK(v.band != PH_BAND_HARVEST_LIKELY || v.families != 0u,
+              "harvest alarmed with no family of evidence");
+        if (v.notes & PH_NOTE_FULL) { g_hit.harvest_full++; }
+        if (v.ask_turn) { g_hit.harvest_asked++; }
+        if (mode == 0u) {
+            CHECK(v.touch_and_go == 0u && v.pmkid_orphans == 0u,
+                  "harvest billed a silence it never listened to (%u unused, %u unanswered)",
+                  (unsigned)v.touch_and_go, (unsigned)v.pmkid_orphans);
+            CHECK(!(v.families & (PH_FAM_PMKID | PH_FAM_TOUCH_GO)),
+                  "harvest raised an absence family while deaf (%02x)", v.families);
+            if (absences_possible) { g_hit.harvest_deaf++; }
+            if (v.approaches_unknown) { g_hit.harvest_unknown++; }
+        } else if (v.touch_and_go || v.pmkid_orphans) {
+            g_hit.harvest_billed++;
+        }
+    }
+
+    /* An hour after the newest thing it was told, twice over (the first pass
+     * settles what was still waiting, the second sweeps it away). */
+    ph_settle(&s, newest + 3600000000ull);
+    ph_settle(&s, newest + 3600000000ull + 1000000ull);
+    ph_context_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.dwell_permil = 1000;
+    ctx.yield_permil = 1000;
+    ctx.now_us = newest + 3600000000ull + 1000000ull;
+    ph_verdict_t v;
+    ph_evaluate(&s, &ctx, &v);
+    CHECK(v.band == PH_BAND_QUIET && v.score == 0u,
+          "an hour of nothing left harvest at %s %u", ph_band_name(v.band), v.score);
+    CHECK(!v.ask_turn, "and still asking for the radio");
+    unsigned live = 0;
+    for (unsigned i = 0; i < s.n; i++) { live += s.pairs[i].in_use ? 1u : 0u; }
+    CHECK(live == 0u, "and holding %u conversations", live);
+}
+
 int main(int argc, char **argv)
 {
     unsigned long iters = (argc > 1) ? strtoul(argv[1], NULL, 10) : 50000ul;
@@ -650,6 +823,7 @@ int main(int argc, char **argv)
         drive_census();
         drive_flood();
         drive_vigil();
+        drive_harvest();
     }
 
     check_grade_monotonicity();
@@ -673,9 +847,19 @@ int main(int argc, char **argv)
      * suite (test_vigil_movement_gates_following); what this harness proves
      * is the mechanism underneath it - that without a move the CEILING never
      * permits the accusation, across every stream it can build. */
+    printf("  states reached: harvest-deaf=%u harvest-unknown=%u harvest-billed=%u "
+           "harvest-asked=%u harvest-full=%u\n",
+           g_hit.harvest_deaf, g_hit.harvest_unknown, g_hit.harvest_billed,
+           g_hit.harvest_asked, g_hit.harvest_full);
+    /* harvest-billed is what makes harvest-deaf mean something: the same
+     * generator, listened to, DOES produce billed silences - so their
+     * absence in the deaf streams is the rule holding, not the generator
+     * being unable to make one. */
     if (g_hit.aegis_single == 0u || g_hit.census_uncapped == 0u ||
         g_hit.flood_short_window == 0u || g_hit.flood_thin_dwell == 0u ||
-        g_hit.vigil_no_move == 0u) {
+        g_hit.vigil_no_move == 0u || g_hit.harvest_deaf == 0u ||
+        g_hit.harvest_unknown == 0u || g_hit.harvest_billed == 0u ||
+        g_hit.harvest_asked == 0u || g_hit.harvest_full == 0u) {
         printf("  WARNING: a guarded invariant was never exercised\n");
         return 1;
     }

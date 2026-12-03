@@ -27,24 +27,149 @@ void ph_reset(ph_state_t *s)
     }
 }
 
-static ph_pair_t *pair_get(ph_state_t *s, const uint8_t *bssid, const uint8_t *client)
+/* Does this row hold anything a verdict or a lead is built from? */
+static bool pair_has_evidence(const ph_pair_t *p)
 {
+    return p->forced || p->pmkid_orphan || p->m1_pending_pmkid || p->m1_unknown ||
+           p->rejoin || p->approach == PH_APPROACH_WAITING ||
+           p->approach == PH_APPROACH_UNUSED || p->approach == PH_APPROACH_UNKNOWN;
+}
+
+/* A FULL TABLE USED TO BE THE END OF LISTENING. Twenty-four conversations
+ * is a few minutes of a busy room; kept all day, the table filled once and
+ * every later client - the one being attacked included - was turned away.
+ * The row that makes way is the one unheard for longest that carries no
+ * evidence. A row heard within the force window is never taken: a
+ * disconnect may be waiting there for its handshake. With nothing to give
+ * up the table really is full, and the verdict says so. */
+static ph_pair_t *pair_evict(ph_state_t *s, uint64_t t_us)
+{
+    ph_pair_t *old = NULL;
+    for (unsigned i = 0; i < s->n; i++) {
+        ph_pair_t *q = &s->pairs[i];
+        if (!q->in_use || pair_has_evidence(q)) {
+            continue;
+        }
+        if (t_us < q->last_us || (t_us - q->last_us) <= PH_FORCE_WINDOW_US) {
+            continue;
+        }
+        if (!old || q->last_us < old->last_us) {
+            old = q;
+        }
+    }
+    return old;
+}
+
+static ph_pair_t *pair_get(ph_state_t *s, const uint8_t *bssid, const uint8_t *client,
+                           const pharos_ev_dot11_t *f, uint64_t t_us)
+{
+    ph_pair_t *p = NULL;
     for (unsigned i = 0; i < s->n; i++) {
         if (s->pairs[i].in_use && mac_eq(s->pairs[i].bssid, bssid) &&
             mac_eq(s->pairs[i].client, client)) {
-            return &s->pairs[i];
+            p = &s->pairs[i];
+            break;
         }
     }
-    if (s->n >= PH_MAX_PAIRS) {
-        s->full = true;
-        return NULL;
+    if (!p) {
+        if (s->n < PH_MAX_PAIRS) {
+            p = &s->pairs[s->n++];
+        } else {
+            p = pair_evict(s, t_us);
+            if (!p) {
+                s->full = true;
+                return NULL;
+            }
+        }
+        memset(p, 0, sizeof(*p));
+        memcpy(p->bssid, bssid, 6);
+        memcpy(p->client, client, 6);
+        p->in_use = true;
     }
-    ph_pair_t *p = &s->pairs[s->n++];
-    memset(p, 0, sizeof(*p));
-    memcpy(p->bssid, bssid, 6);
-    memcpy(p->client, client, 6);
-    p->in_use = true;
+    p->last_us = t_us;
+    /* Only a channel the radio can be sent to: this is what a lead asks to
+     * camp on. */
+    if (f->channel >= 1u && f->channel <= 14u) {
+        p->channel = f->channel;
+    }
     return p;
+}
+
+/* Was the receiver on this channel, taking data frames, from `from_us`
+ * until now? See ph_hearing(): a hop or a change of lens is a new arrival,
+ * so "since before the event" means "without a break since the event". */
+static bool listening_from(const ph_state_t *s, uint8_t ch, uint64_t from_us)
+{
+    if (s->listen_ch == PH_HEAR_NOTHING) {
+        return false;
+    }
+    if (s->listen_ch != PH_HEAR_EVERYTHING && (ch == 0u || s->listen_ch != ch)) {
+        return false;
+    }
+    return s->listen_since_us <= from_us;
+}
+
+/* Is this conversation a join that keeps failing? See PH_FAILING_RUN. */
+static bool pair_failing(const ph_pair_t *p, uint64_t t_us)
+{
+    return p->failing_us && t_us >= p->failing_us &&
+           (t_us - p->failing_us) <= PH_FORCE_BURST_US;
+}
+
+/* Roll a this-period / last-period pair of counters forward to `t_us`. */
+static void period_roll(uint64_t *start_us, uint64_t span_us, uint64_t t_us,
+                        uint32_t *now_a, uint32_t *prev_a, uint32_t *now_b,
+                        uint32_t *prev_b)
+{
+    if (*start_us == 0u || t_us < *start_us) {
+        if (*start_us == 0u) {
+            *start_us = t_us ? t_us : 1u;
+        }
+        return; /* a clock that went backwards rolls nothing */
+    }
+    if (t_us - *start_us < span_us) {
+        return;
+    }
+    const bool skipped = (t_us - *start_us) >= 2u * span_us;
+    *prev_a = skipped ? 0u : *now_a;
+    *now_a = 0;
+    if (now_b) {
+        *prev_b = skipped ? 0u : *now_b;
+        *now_b = 0;
+    }
+    *start_us = skipped ? t_us : *start_us + span_us;
+}
+
+static bool listening_on(const ph_state_t *s, uint8_t ch)
+{
+    return s->listen_ch == PH_HEAR_EVERYTHING ||
+           (s->listen_ch != PH_HEAR_NOTHING && ch != 0u && s->listen_ch == ch);
+}
+
+void ph_hearing(ph_state_t *s, uint8_t channel, uint64_t since_us)
+{
+    if (!s) {
+        return;
+    }
+    s->listen_ch = channel;
+    s->listen_since_us = (channel == PH_HEAR_NOTHING) ? 0u : since_us;
+}
+
+void ph_turn_granted(ph_state_t *s, uint64_t now_us)
+{
+    if (!s) {
+        return;
+    }
+    if (s->paid || s->ask_backoff_us == 0u) {
+        s->ask_backoff_us = PH_ASK_MIN_US;
+    } else {
+        s->ask_backoff_us *= 2u;
+        if (s->ask_backoff_us > PH_ASK_MAX_US) {
+            s->ask_backoff_us = PH_ASK_MAX_US;
+        }
+    }
+    s->paid = false;
+    s->ask_next_us = now_us + s->ask_backoff_us;
 }
 
 static void heard_add(ph_state_t *s, const uint8_t mac[6]);
@@ -56,6 +181,7 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
     }
     if (f->flags & PHAROS_DOT11_F_MFP_SEEN) {
         s->mfp_seen = true;
+        s->mfp_us = t_us;
     }
 
     if (f->type == PHAROS_FT_MGMT &&
@@ -70,17 +196,22 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
                     s->pairs[i].deauths++;
                     s->pairs[i].last_deauth_us = t_us;
                     s->pairs[i].deauth_armed = true;
+                    s->pairs[i].m1_run = 0;
+                    s->pairs[i].last_us = t_us;
                 }
             }
             return;
         }
         /* Directed: the victim is whichever side is not the access point. */
         const uint8_t *client = mac_eq(f->a1, f->a3) ? f->a2 : f->a1;
-        ph_pair_t *p = pair_get(s, f->a3, client);
+        ph_pair_t *p = pair_get(s, f->a3, client, f, t_us);
         if (p) {
             p->deauths++;
             p->last_deauth_us = t_us;
             p->deauth_armed = true;
+            /* A disconnect ends a run of repeated message 1s: the next one
+             * is a new attempt, not the access point retrying. */
+            p->m1_run = 0;
         }
         return;
     }
@@ -101,10 +232,22 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
      * always delivered, and impossible for a PMKID attack to skip. */
     if (f->type == PHAROS_FT_MGMT &&
         (f->subtype == PHAROS_ST_ASSOC_REQ || f->subtype == PHAROS_ST_REASSOC_REQ)) {
-        ph_pair_t *ap = pair_get(s, f->a1, f->a2); /* a1 = AP, a2 = client */
+        ph_pair_t *ap = pair_get(s, f->a1, f->a2, f, t_us); /* a1 = AP, a2 = client */
         if (ap) {
             ap->assoc_req++;
-            ap->data_since_assoc = false;
+            ap->assoc_us = t_us;
+            /* Whether anything comes of it is decided in ph_settle(), by a
+             * receiver that either stayed to listen or did not. */
+            ap->approach = PH_APPROACH_WAITING;
+            /* Knocked off and straight back: the half of a forced capture a
+             * receiver without data frames can see. Not consumed - the
+             * handshake, if it is heard, still claims the disconnect. */
+            if (ap->deauth_armed && t_us >= ap->last_deauth_us &&
+                (t_us - ap->last_deauth_us) <= PH_FORCE_WINDOW_US &&
+                !pair_failing(ap, t_us)) {
+                ap->rejoin++;
+                ap->last_rejoin_us = t_us;
+            }
         }
         return;
     }
@@ -112,11 +255,19 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
     /* Data FROM a client that has associated is the network being used, which
      * is exactly what a harvester never does. */
     if (f->type == PHAROS_FT_DATA) {
+        /* TO THE NETWORK IT JOINED, not merely from that address: one radio
+         * that approached three networks and used one of them has used one.
+         * The first row with the client's address used to take the credit
+         * and the loop stopped there, whichever network the frame was for.
+         * A frame heard late still counts - "never used it" is withdrawn by
+         * the first frame that shows it did. */
         for (unsigned i = 0; i < s->n; i++) {
             ph_pair_t *q = &s->pairs[i];
-            if (q->in_use && q->assoc_req && memcmp(q->client, f->a2, 6) == 0) {
-                q->data_since_assoc = true;
-                break;
+            if (q->in_use && q->approach != PH_APPROACH_NONE &&
+                mac_eq(q->client, f->a2) &&
+                (mac_eq(q->bssid, f->a1) || mac_eq(q->bssid, f->a3))) {
+                q->approach = PH_APPROACH_USED;
+                q->last_us = t_us;
             }
         }
     }
@@ -131,14 +282,22 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
     const bool from_ap = (f->eapol == 1 || f->eapol == 3);
     const uint8_t *bssid = from_ap ? f->a2 : f->a1;
     const uint8_t *client = from_ap ? f->a1 : f->a2;
-    ph_pair_t *p = pair_get(s, bssid, client);
+    ph_pair_t *p = pair_get(s, bssid, client, f, t_us);
     if (!p) {
         return;
     }
 
     if (f->eapol == 1) {
+        /* The access point repeating itself? Counted before this message 1
+         * replaces the time of the last. */
+        const bool repeat = p->m1 && t_us >= p->last_m1_us &&
+                            (t_us - p->last_m1_us) <= PH_M1_RETRY_US;
+        p->m1_run = (uint8_t)(repeat ? (p->m1_run < 255u ? p->m1_run + 1u : 255u) : 1u);
         p->m1++;
-        s->handshakes++;
+        s->handshakes++; /* into the current period: ph_settle() rolls them */
+        if (t_us > s->last_hs_us) {
+            s->last_hs_us = t_us; /* never backwards: it is what ages the counts */
+        }
         s->m1_total++;
         if (f->flags & PHAROS_DOT11_F_PMKID) {
             s->m1_pmkid++;
@@ -154,7 +313,8 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
         /* Did a disconnect just precede this handshake? That ordering, tightly
          * spaced, is the forced cycle. */
         if (p->deauth_armed && t_us >= p->last_deauth_us &&
-            (t_us - p->last_deauth_us) <= PH_FORCE_WINDOW_US) {
+            (t_us - p->last_deauth_us) <= PH_FORCE_WINDOW_US &&
+            !pair_failing(p, t_us)) {
             /* Inside a burst it accumulates; minutes after the last one it
              * starts over. See PH_FORCE_BURST_US. */
             if (p->forced && t_us > p->last_forced_us &&
@@ -163,8 +323,20 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
             }
             p->forced++;
             p->last_forced_us = t_us;
+            s->paid = true;
             /* Consume it: one disconnect explains one handshake, not a run. */
             p->deauth_armed = false;
+        }
+        /* THE KEY DOES NOT FIT. The access point has now said message 1
+         * PH_FAILING_RUN times running to a client that keeps answering
+         * wrongly or not at all. Whatever disconnects surround this, they
+         * are the access point giving up on a join, not somebody collecting
+         * a handshake - and what was credited before the repeats showed it
+         * is taken back. */
+        if (p->m1_run >= PH_FAILING_RUN) {
+            p->failing_us = t_us;
+            p->forced = 0;
+            p->rejoin = 0;
         }
     } else if (f->eapol == 2) {
         p->m2++;
@@ -172,6 +344,10 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
         if (p->m1_pending_pmkid) {
             p->m1_pending_pmkid = false; /* completed: an ordinary client */
         }
+    } else {
+        /* Message 3 or 4: the handshake is going through, so the message 1
+         * before it was not a retry of anything. */
+        p->m1_run = 0;
     }
 }
 
@@ -202,6 +378,11 @@ static bool heard_has(const ph_state_t *s, const uint8_t mac[6])
     return false;
 }
 
+static bool older_than(uint64_t now_us, uint64_t t_us, uint64_t span_us)
+{
+    return now_us > t_us && (now_us - t_us) > span_us;
+}
+
 void ph_settle(ph_state_t *s, uint64_t now_us)
 {
     if (!s) {
@@ -209,31 +390,120 @@ void ph_settle(ph_state_t *s, uint64_t now_us)
     }
     for (unsigned i = 0; i < s->n; i++) {
         ph_pair_t *q = &s->pairs[i];
-        if (!q->in_use || !q->m1_pending_pmkid) {
+        if (!q->in_use) {
             continue;
         }
-        /* TOO SOON TO CALL IT UNANSWERED.
+
+        /* THE APPROACH: DID ANYTHING COME OF IT, AND WERE WE THERE TO SEE?
          *
-         * The lens settles on every tick - twenty times a second - and this
-         * retired the latch on the first one, so a message 2 arriving twenty
-         * milliseconds later found nothing left to complete. An ordinary roam
-         * on an ordinary WPA2 network was therefore billed as a PMKID orphan,
-         * which is the evidence this lens offers that somebody is collecting
-         * credentials to crack offline. Nothing decrements it afterwards.
-         *
-         * A solicitation is only unanswered once a client has had time to
-         * answer. The pair has always recorded when the message 1 arrived;
-         * nothing read it until now. */
-        if (now_us < q->last_m1_us ||
-            (now_us - q->last_m1_us) < PH_PMKID_GRACE_US) {
+         * "Joined and never used it" is a claim about two seconds of
+         * silence, and a receiver that left the channel during them has not
+         * heard silence - it has heard nothing. That outcome is UNKNOWN, and
+         * it stays unknown: coming back later and finding the client quiet
+         * proves only that an idle phone is idle. */
+        if (q->approach == PH_APPROACH_WAITING) {
+            if (!listening_from(s, q->channel, q->assoc_us)) {
+                q->approach = PH_APPROACH_UNKNOWN;
+            } else if (now_us >= q->assoc_us &&
+                       (now_us - q->assoc_us) >= PH_USE_LISTEN_US) {
+                q->approach = PH_APPROACH_UNUSED;
+                s->paid = true;
+            }
+        }
+
+        if (q->m1_pending_pmkid) {
+            /* THE SAME RULE FOR THE MESSAGE 2 THAT NEVER CAME. The receiver
+             * has to have stayed for the whole grace period, or the answer
+             * was simply sent to an empty room. */
+            if (!listening_from(s, q->channel, q->last_m1_us)) {
+                q->m1_pending_pmkid = false;
+                q->m1_unknown = true;
+                q->m1_unknown_us = q->last_m1_us;
+            } else if (now_us >= q->last_m1_us &&
+                       (now_us - q->last_m1_us) >= PH_PMKID_GRACE_US) {
+                /* TOO SOON TO CALL IT UNANSWERED, until now.
+                 *
+                 * The lens settles on every tick - twenty times a second -
+                 * and this once retired the latch on the first one, so a
+                 * message 2 arriving twenty milliseconds later found nothing
+                 * left to complete. An ordinary roam on an ordinary WPA2
+                 * network was billed as a PMKID orphan. A solicitation is
+                 * only unanswered once a client has had time to answer. */
+                q->m1_pending_pmkid = false;
+                /* Never heard this client transmit at all? Then we have no
+                 * standing to call its message 2 missing - see `heard`. */
+                if (heard_has(s, q->client)) {
+                    q->pmkid_orphan++;
+                    q->last_orphan_us = q->last_m1_us;
+                    s->paid = true;
+                }
+            }
+        }
+
+        /* ---- nothing is kept for ever --------------------------------- */
+        if (q->forced && older_than(now_us, q->last_forced_us, PH_EVIDENCE_US)) {
+            q->forced = 0;
+        }
+        if (q->pmkid_orphan && older_than(now_us, q->last_orphan_us, PH_EVIDENCE_US)) {
+            q->pmkid_orphan = 0;
+        }
+        if (q->m1_unknown && older_than(now_us, q->m1_unknown_us, PH_LEAD_US)) {
+            q->m1_unknown = false;
+        }
+        if (q->rejoin && older_than(now_us, q->last_rejoin_us, PH_EVIDENCE_US)) {
+            q->rejoin = 0;
+        }
+        if (q->approach != PH_APPROACH_NONE && q->approach != PH_APPROACH_WAITING &&
+            older_than(now_us, q->assoc_us, PH_EVIDENCE_US)) {
+            q->approach = PH_APPROACH_NONE;
+            q->assoc_req = 0;
+        }
+        if (older_than(now_us, q->last_us, PH_PAIR_STALE_US) && !q->m1_pending_pmkid &&
+            q->approach != PH_APPROACH_WAITING) {
+            q->in_use = false;
+        }
+    }
+
+    /* Close the gaps the rows that left have made: everything else here
+     * walks 0..n and a table that only ever grew was full within minutes. */
+    unsigned w = 0;
+    for (unsigned i = 0; i < s->n; i++) {
+        if (!s->pairs[i].in_use) {
             continue;
         }
-        q->m1_pending_pmkid = false;
-        /* Never heard this client transmit at all? Then we have no standing
-         * to call its message 2 missing - see the note on `heard`. */
-        if (heard_has(s, q->client)) {
-            q->pmkid_orphan++;
+        if (w != i) {
+            s->pairs[w] = s->pairs[i];
         }
+        w++;
+    }
+    if (w < s->n) {
+        memset(&s->pairs[w], 0, (size_t)(s->n - w) * sizeof(s->pairs[0]));
+        s->n = w;
+        s->full = false;
+    }
+
+    /* Two minutes after the last handshake none of them is "lately"; and
+     * while they keep coming, each is still only counted for a period or
+     * two. Without the second half, one handshake a minute kept every
+     * handshake since morning on the count. */
+    if (older_than(now_us, s->last_hs_us, PH_EVIDENCE_US)) {
+        s->handshakes = 0;
+        s->handshakes_prev = 0;
+        s->hs_period_us = 0;
+    } else {
+        period_roll(&s->hs_period_us, PH_EVIDENCE_US, now_us, &s->handshakes,
+                    &s->handshakes_prev, NULL, NULL);
+    }
+    if (older_than(now_us, s->last_hs_us, PH_SAMPLE_US)) {
+        s->m1_total = s->m1_total_prev = 0;
+        s->m1_pmkid = s->m1_pmkid_prev = 0;
+        s->sample_period_us = 0;
+    } else {
+        period_roll(&s->sample_period_us, PH_SAMPLE_US, now_us, &s->m1_total,
+                    &s->m1_total_prev, &s->m1_pmkid, &s->m1_pmkid_prev);
+    }
+    if (s->mfp_seen && older_than(now_us, s->mfp_us, PH_SAMPLE_US)) {
+        s->mfp_seen = false;
     }
 }
 
@@ -263,6 +533,98 @@ static ph_band_t band_of(uint8_t score)
     return PH_BAND_QUIET;
 }
 
+/* The newest thing that scored, and where: what "still going on" and "which
+ * channel to stand on" are read from. */
+static void evidence_note(ph_verdict_t *out, uint64_t t_us, uint8_t channel)
+{
+    if (t_us >= out->evidence_us) {
+        out->evidence_us = t_us;
+        out->evidence_channel = channel;
+    }
+}
+
+static bool lead_fresh(uint64_t now_us, uint64_t t_us)
+{
+    return now_us == 0u || now_us < t_us || (now_us - t_us) <= PH_LEAD_US;
+}
+
+/* WHAT WAS OVERHEARD THAT ONLY STANDING STILL CAN JUDGE.
+ *
+ * One phone joining a network while the receiver is elsewhere is every
+ * minute of every day, and asking for the radio each time would take it
+ * from the watches that are using it. A lead is the unknown outcome that
+ * already has the collector's shape:
+ *
+ *   - one radio that approached two networks or more, with what it did on
+ *     at least one of them unheard. A client joins the network it belongs
+ *     to; it does not shop;
+ *   - three approaches on one channel, inside half a minute, with nobody
+ *     listening for what followed any of them;
+ *   - two PMKID requests whose answers nobody was listening for;
+ *   - two clients (or one, twice) knocked off and asking straight back in,
+ *     with no handshake heard - which is what a forced capture looks like
+ *     to a receiver that is not being given data frames.
+ *
+ * Returns the channel to camp on, 0 for none. */
+static uint8_t lead_channel(const ph_state_t *s, uint64_t now_us)
+{
+    uint8_t ch_unknown[15];
+    memset(ch_unknown, 0, sizeof(ch_unknown));
+    unsigned m1_unknown = 0, rejoins = 0;
+    uint8_t m1_ch = 0, rejoin_ch = 0, shop_ch = 0;
+    uint64_t m1_us = 0, rejoin_us = 0;
+
+    for (unsigned i = 0; i < s->n; i++) {
+        const ph_pair_t *p = &s->pairs[i];
+        if (!p->in_use) {
+            continue;
+        }
+        const bool unknown = (p->approach == PH_APPROACH_UNKNOWN) &&
+                             lead_fresh(now_us, p->assoc_us);
+        if (unknown) {
+            if (p->channel < 15u && ch_unknown[p->channel] < 255u) {
+                ch_unknown[p->channel]++;
+            }
+            /* Did this same radio approach another network as well? */
+            for (unsigned k = 0; k < s->n && !shop_ch; k++) {
+                const ph_pair_t *q = &s->pairs[k];
+                if (k != i && q->in_use && q->assoc_req && mac_eq(q->client, p->client)) {
+                    shop_ch = p->channel;
+                }
+            }
+        }
+        if (p->m1_unknown && lead_fresh(now_us, p->m1_unknown_us)) {
+            m1_unknown++;
+            if (p->m1_unknown_us >= m1_us) {
+                m1_us = p->m1_unknown_us;
+                m1_ch = p->channel;
+            }
+        }
+        if (p->rejoin && !p->forced && lead_fresh(now_us, p->last_rejoin_us)) {
+            rejoins += p->rejoin;
+            if (p->last_rejoin_us >= rejoin_us) {
+                rejoin_us = p->last_rejoin_us;
+                rejoin_ch = p->channel;
+            }
+        }
+    }
+    if (shop_ch) {
+        return shop_ch;
+    }
+    if (m1_unknown >= 2u && m1_ch) {
+        return m1_ch;
+    }
+    if (rejoins >= 2u && rejoin_ch) {
+        return rejoin_ch;
+    }
+    for (uint8_t c = 1; c < 15u; c++) {
+        if (ch_unknown[c] >= 3u) {
+            return c;
+        }
+    }
+    return 0;
+}
+
 static unsigned popcount8(uint8_t v)
 {
     unsigned n = 0;
@@ -281,13 +643,13 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
         return;
     }
     out->ceiling = ph_ceiling(ctx);
-    out->handshakes = s->handshakes;
-    out->m1_seen = s->m1_total;
-    out->m1_with_pmkid = s->m1_pmkid;
+    out->handshakes = s->handshakes + s->handshakes_prev;
+    out->m1_seen = s->m1_total + s->m1_total_prev;
+    out->m1_with_pmkid = s->m1_pmkid + s->m1_pmkid_prev;
 
     /* Enough message 1s have gone by with no PMKID in any of them for the
      * absence to be a finding rather than a gap in the record. */
-    if (s->m1_total >= PH_PMKID_SAMPLE && s->m1_pmkid == 0u) {
+    if (out->m1_seen >= PH_PMKID_SAMPLE && out->m1_with_pmkid == 0u) {
         out->notes |= PH_NOTE_NO_PMKID;
     }
 
@@ -301,7 +663,7 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
     if (s->full) {
         out->notes |= PH_NOTE_FULL;
     }
-    if (s->handshakes) {
+    if (out->handshakes) {
         /* Say plainly which half of the handshake is even visible. */
         out->notes |= PH_NOTE_PROTECTED;
     }
@@ -317,13 +679,25 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
             continue;
         }
         out->forced_cycles += p->forced;
+        if (pair_failing(p, ctx->now_us)) {
+            out->failing_joins++;
+        }
         out->pmkid_orphans += p->pmkid_orphan;
         out->assoc_reqs += p->assoc_req;
-        if (p->assoc_req && !p->data_since_assoc) {
+        out->rejoins += p->rejoin;
+        if (p->approach == PH_APPROACH_UNUSED) {
             out->touch_and_go++;
+            evidence_note(out, p->assoc_us, p->channel);
+        } else if (p->approach == PH_APPROACH_UNKNOWN ||
+                   p->approach == PH_APPROACH_WAITING) {
+            out->approaches_unknown++;
         }
         if (p->forced) {
             out->victims++;
+            evidence_note(out, p->last_forced_us, p->channel);
+        }
+        if (p->pmkid_orphan) {
+            evidence_note(out, p->last_orphan_us, p->channel);
         }
 
         /* How many DIFFERENT networks this station approached. Counted by
@@ -433,8 +807,8 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
 
     /* Plain handshake traffic, with none of the above, is worth saying out
      * loud but is not suspicion. */
-    if (score == 0 && s->handshakes) {
-        score = 20 + clamp_u32(s->handshakes * 2u, 0, 12);
+    if (score == 0 && out->handshakes) {
+        score = 20 + clamp_u32(out->handshakes * 2u, 0, 12);
     }
 
     /* --- honesty caps -------------------------------------------------- */
@@ -472,6 +846,35 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
     out->score = (uint8_t)score;
     out->band = band_of(out->score);
 
+    /* ASKING FOR THE RADIO. Two reasons, and neither while the receiver is
+     * already sitting on the channel in question:
+     *   - a lead, rationed by ph_turn_granted() so a place that keeps
+     *     producing leads that come to nothing is asked about less and less;
+     *   - a finding whose evidence is still arriving. Overheard while
+     *     hopping its ceiling is low by construction; camped, it is earned.
+     *     That request ends by itself PH_LIVE_US after the last evidence.
+     *     It is decided on the score BEFORE the ceiling: a ring losing
+     *     frames pulls the ceiling under the line, and a finding that could
+     *     then no longer ask for the turn that would lift it was stuck. */
+    {
+        const uint64_t now = ctx->now_us;
+        const uint8_t lead = lead_channel(s, now);
+        if (lead) {
+            out->notes |= PH_NOTE_LEAD;
+            if (!listening_on(s, lead) && now >= s->ask_next_us) {
+                out->ask_turn = true;
+                out->want_channel = lead;
+            }
+        }
+        if (out->raw_score >= 45u && out->evidence_channel &&
+            !listening_on(s, out->evidence_channel) &&
+            (now == 0u || now < out->evidence_us ||
+             (now - out->evidence_us) <= PH_LIVE_US)) {
+            out->ask_turn = true;
+            out->want_channel = out->evidence_channel;
+        }
+    }
+
     switch (out->band) {
     case PH_BAND_HARVEST_LIKELY:
         out->headline = (out->families & PH_FAM_PMKID)
@@ -489,11 +892,25 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
          * handshake family. A verdict that misreports its own reason is worse
          * than a quiet one: it sends the operator looking for the wrong
          * thing. */
+        /* ...and it did it again, on the board, the first time the PMKID
+         * drill was overheard: one unanswered request, one unused join and
+         * one radio on three networks added up to SUSPECTED with no family
+         * of the first two lit, and the words fell through to the handshake
+         * nobody had captured. The fall-through is now only for the case
+         * that really is a forced cycle. */
         out->headline = (out->families & PH_FAM_PMKID)
                             ? "A PMKID was requested and never completed"
                         : (out->families & PH_FAM_TOUCH_GO)
                             ? "Something joined this network and never used it"
-                            : "A handshake was captured in a way that looks deliberate";
+                        : out->forced_cycles
+                            ? "A handshake was captured in a way that looks deliberate"
+                        : (out->families & PH_FAM_REACH)
+                            ? "One radio is trying several networks and using none"
+                        : out->pmkid_orphans
+                            ? "A PMKID was requested and never completed"
+                        : out->touch_and_go
+                            ? "Something joined this network and never used it"
+                            : "Joins here are not followed by anything";
         break;
     case PH_BAND_HANDSHAKES:
         /* THE SAME RULE AT THE LOW END. This band is reached by plain
@@ -503,6 +920,8 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
          * headline names what actually scored, and says why it is ordinary. */
         out->headline = (out->families & PH_FAM_REACH)
                             ? "One radio tried several networks - often a phone roaming"
+                        : (out->failing_joins && !out->forced_cycles)
+                            ? "A device keeps failing to join - usually an old password"
                         : out->pmkid_orphans
                             ? "One PMKID request - routine when a phone roams"
                         : out->touch_and_go
