@@ -1,10 +1,15 @@
 /* Pharos - capability tokens
  *
  * Every lens declares, at compile time, the exact set of hardware powers it
- * needs. The HAL refuses service to a lens that did not declare the power it
- * is asking for. This is the structural half of the safety story: a lens
- * cannot quietly grow a new capability without the declaration changing, and
- * the declaration is printed on the lens' info card in the UI.
+ * needs. This is the structural half of the safety story: a lens cannot
+ * quietly grow a new capability without the declaration changing.
+ *
+ * WHAT IS ENFORCED, AND WHAT IS ONLY DECLARED. The radio layer refuses
+ * WIFI_RX, WIFI_CHAN and BLE_SCAN to a lens that did not declare them
+ * (pharos_radio.c). The other tokens are checked nowhere today: a lens can
+ * read the motion sensor or the microphone without holding IMU or MIC, and
+ * nothing would stop it. The declaration is printed on the serial boot
+ * banner and by `status`; there is no card on the glass that shows it.
  *
  * There is deliberately no CAP_WIFI_TX / CAP_BLE_ADV token. Those powers do
  * not exist in this firmware - see components/pharos_radio/tx_fence.c.
@@ -29,8 +34,9 @@ typedef uint32_t pharos_caps_t;
 #define PHAROS_CAP_PMU         (1u << 9)  /* AXP2101 battery telemetry    */
 #define PHAROS_CAP_UPLINK      (1u << 10) /* STA join, operator-owned net */
 
-/* Powers that make the device audible/visible to somebody else. A lens
- * holding any of these shows a persistent rim indicator. */
+/* Powers that make the device audible/visible to somebody else. Nothing
+ * reads this mask yet: the rim indicator it was meant to drive was never
+ * built, and the alarm is governed by its own on/off and quiet mode. */
 #define PHAROS_CAP_OUTWARD     (PHAROS_CAP_SPEAKER | PHAROS_CAP_UPLINK)
 
 /* Powers that touch personally identifying capture. Holding one of these

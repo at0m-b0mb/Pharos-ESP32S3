@@ -675,9 +675,9 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
             }
         }
     }
-    /* The RSN/MFP flag comes from the beacon body; the analytics core walks
-     * the element chain against the capture ring. Here we only note that a
-     * management frame arrived. */
+    /* Everything a detector will ever know about this frame's body has been
+     * read into the event above. Nothing walks the body later: it is gone
+     * when this callback returns. */
 
     /* One fixed-offset check on data frames: is this an unprotected EAPOL-Key?
      * It is a handful of byte compares - affordable in the hot path - and it
@@ -1249,9 +1249,6 @@ void pharos_radio_hearing(uint8_t *channel, uint64_t *since_us, bool *data)
 
 #endif /* PHAROS_HOST */
 
-/* BLE observer is a M4 milestone; the entry points exist so lenses can be
- * written against them, and refuse cleanly until the NimBLE observer glue
- * lands. Refusing is the honest behaviour, not a stub that pretends. */
 /* ---- BLE observer ---------------------------------------------------
  *
  * PASSIVE scanning, and that word is load-bearing.

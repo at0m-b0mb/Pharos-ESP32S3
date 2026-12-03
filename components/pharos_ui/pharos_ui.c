@@ -2,16 +2,18 @@
  *
  * Two tasks, split by core exactly as the architecture promises:
  *
- *   analytics (core 1): drains the active lens' ingest ring and calls its
- *   on_event per frame. This is the hot side; it never touches the display.
+ *   analytics (core 1): drains every ingest ring, hands each event to the
+ *   lens holding the radio and to every armed lens that asked for its kind,
+ *   and judges the listeners four times a second. This is the hot side; it
+ *   never touches the display.
  *
- *   ui (core 0): ticks the active lens ~20 Hz and repaints the round HUD at
- *   ~5 Hz. LVGL runs on the vendor BSP's own task, so painting here is only
- *   pushing fresh values in under its lock.
+ *   ui (core 0): ticks the lens holding the radio ~20 Hz and pushes fresh
+ *   values to the round HUD about ten times a second. LVGL runs on its own
+ *   task, so painting here is only pushing values in under its lock.
  *
- * The dial is built from the lens registry, sorted so the tools a defender
- * reaches for first sit at the top. main.c never names a lens; adding one
- * folder under lenses/ adds it to this dial automatically.
+ * The list of checks is built from the lens registry, sorted so the tools a
+ * defender reaches for first sit at the top. main.c never names a detector
+ * to run; adding a folder under lenses/ adds it to the list under MORE.
  *
  * WHERE THINGS ARE. This file is the frame: the includes, which page to
  * paint, and the run loop. Everything else is in ui/, one topic a file
@@ -257,13 +259,12 @@ static void build_dial(pd_dial_t *dial, const pharos_lens_t **order, unsigned *c
         }
     }
     *count = n;
+    /* The wedge layout is computed and not drawn: the launcher that shipped
+     * is a paged list (ui_page_lists.inc), so a ring of wedges too small to
+     * press is no longer something anybody can meet. It used to be logged
+     * here at every boot as a warning that "M2 will page", about a dial
+     * that does not exist. */
     pd_dial_layout(n, 0.0f, PR_RING_R, PR_SAFE_R, dial);
-    if (!dial->hittable) {
-        /* Too many lenses for one ring of thumb-sized wedges. M2 pages the
-         * dial; for now log it so it is never a silent usability failure. */
-        ESP_LOGW(TAG, "%u lenses exceed one dial page (%u hittable); M2 will page",
-                 n, dial->max_hittable);
-    }
 }
 
 /* What the splash calls this firmware: the build's own answer, shortened. */

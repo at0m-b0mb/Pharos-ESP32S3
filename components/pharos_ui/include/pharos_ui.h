@@ -1,16 +1,15 @@
 /* Pharos - the user interface runtime
  *
- * pharos_ui_run owns the device once the board is up. It builds the Lamp Room
- * dial from the self-registered lens list (it does not know any lens by name),
- * dispatches touch, ticks the active lens, and pumps the analytics loop that
- * drains the active lens' ingest ring.
+ * pharos_ui_run owns the device once the board is up. It orders the
+ * self-registered lens list, runs the watchtower that gives each armed
+ * detector its turn on the radio, dispatches touch, ticks the lens holding
+ * the radio, keeps the findings book, and starts the analytics task that
+ * drains every ingest ring and fans each event out to the lenses that asked
+ * for it.
  *
- * The LVGL widget layer that draws the dial, the gauge and the cards on the
- * round panel is milestone M2. Until it lands, pharos_ui_run brings the
- * runtime up honestly - it mounts lenses, runs their ticks, pumps their buses
- * and logs their verdicts - so the whole firmware is exercisable on hardware
- * over the serial console before a single pixel is drawn. The geometry those
- * widgets will use (pharos_round, pharos_dial) is already complete and tested.
+ * What goes on the glass is decided here and drawn by pharos_hud.c (LVGL).
+ * components/pharos_ui/ui/README.md is the map of this runtime by topic;
+ * docs/DESIGN.md says which task runs on which core, and why.
  */
 #ifndef PHAROS_UI_H
 #define PHAROS_UI_H

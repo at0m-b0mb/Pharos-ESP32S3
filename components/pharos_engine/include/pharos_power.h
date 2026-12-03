@@ -1,7 +1,12 @@
 /* Pharos - the power budget planner
  *
- * Pure C. Answers the question the Lamp Room asks before you launch anything:
+ * Pure C. Answers a question nothing on the device asks yet:
  * "how long will this lens run on what is left in the battery?"
+ *
+ * NOT CONNECTED. This planner is host-tested and has no caller in the
+ * firmware; the battery level and charging state on the glass come straight
+ * from the PMU. It stays because the arithmetic is right and the baseline
+ * current below still has to be measured before a runtime figure is honest.
  *
  * Every lens declares a worst-case draw in its descriptor. Combined with the
  * AXP2101's state of charge and the display mode, that is enough to predict
@@ -70,8 +75,8 @@ uint8_t pwr_soc_from_mv(uint16_t mv);
 bool pwr_soc_is_approx(uint8_t gauge_pct, uint16_t mv);
 
 /* Baseline draw of the board with the radio idle and the screen off, in mA.
- * Measured on hardware at M1; until then this is a documented estimate and
- * pwr_plan reports its results as such. */
+ * Not yet measured on hardware: a documented estimate, and pwr_plan reports
+ * its results as such. */
 #define PWR_BASE_MA 38
 
 /* Screen contribution at each mode. AMOLED, so this depends on content:

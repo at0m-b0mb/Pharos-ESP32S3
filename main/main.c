@@ -7,11 +7,12 @@
  *      cannot prove it is receive-only has no business scanning; if the fence
  *      is not clean, we say so on screen and refuse to launch a radio lens.
  *   3. Hand control to the UI, which reads the self-registered lens registry
- *      and builds the Lamp Room dial from it. main.c does not know the names
- *      of any lenses - that is the whole point of the registry.
+ *      and builds the ring and the list of checks from it. The only lens
+ *      main.c names is the self-audit below - that is the point of the
+ *      registry.
  *
- * The two cores are split by role: the analytics task drains the ingest bus
- * and calls the active lens' on_event on core 1; the UI/tick loop runs on
+ * The two cores are split by role: the analytics task drains the ingest
+ * rings and delivers every event on core 1; the UI/tick loop runs on
  * core 0. Neither ever calls a transmit primitive, because there is not one
  * to call.
  */
@@ -53,7 +54,9 @@ static void banner(const pharos_bsp_status_t *bsp)
 
 void app_main(void)
 {
-    /* NVS: settings, region, saved site profiles. */
+    /* NVS: settings only (theme, rotation, alarm, which checks are armed).
+     * The region is set from the build default below on every boot, and no
+     * site profile or finding is ever saved. */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         nvs_flash_erase();

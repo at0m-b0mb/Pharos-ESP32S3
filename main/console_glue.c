@@ -5,10 +5,12 @@
  * the real lenses. The console engine itself has no way to transmit - see
  * pharos_console.h - so this surface is receive-only like everything else.
  *
- * Kept deliberately small: it routes the safe, always-available operations
- * (activate a lens, stop, region, prove the fence, camp Watch, aim Locate) and
- * reports the active lens for status. Per-lens verdict/report plumbing over the
- * console is a later nicety; the dial already shows those.
+ * Two kinds of command live here. The host-tested ones route the safe,
+ * always-available operations (activate a lens, stop, region, show the
+ * fence, camp Watch, aim Locate, status). The bench ones below them are
+ * registered directly: drill, air, devices, tower, rows, screen and the
+ * rest. `report` is deliberately not wired - see build_ops() - and says
+ * so when typed.
  */
 #include <stdio.h>
 #include <string.h>
