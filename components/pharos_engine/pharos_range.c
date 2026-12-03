@@ -33,6 +33,20 @@ static void set_mac(uint8_t m[6], uint8_t a, uint8_t b, uint8_t c, uint8_t d,
     m[0] = a; m[1] = b; m[2] = c; m[3] = d; m[4] = e; m[5] = f;
 }
 
+/* THE EVIL TWIN AT FULL INTENSITY KEEPS ITS FACTORY ADDRESS.
+ *
+ * The drill's copy sits on a made-up (locally administered) address, which
+ * is the one thing about it a detector can read off the address alone -
+ * and the one thing the cheapest rogue access point does not do: a
+ * development board flashed with a captive-portal sketch beacons from the
+ * address it left the factory with, under some maker's prefix. A drill
+ * that only ever shows the made-up address proves the detector against
+ * the easy half. Pushed all the way, the scenario sends the very same
+ * frames from a maker-issued address of a different maker than the real
+ * access point's. Everything below full intensity is the drill it always
+ * was, frame for frame. */
+#define TWIN_MAKER_ADDRESS 1000u
+
 void pr_range_init(pr_range_t *r, const pr_config_t *cfg)
 {
     if (!r || !cfg) {
@@ -47,6 +61,29 @@ void pr_range_init(pr_range_t *r, const pr_config_t *cfg)
      * victim client, an attacker, and a chatty phone. */
     set_mac(r->ap_bssid,   0xAC, 0x22, 0x0B, 0x10, 0x20, 0x30);
     set_mac(r->twin_bssid, 0x02, 0xDE, 0xAD, 0xBE, 0xEF, 0x01); /* locally admin */
+    if (cfg->scenario == PR_SCENARIO_EVIL_TWIN && cfg->intensity >= TWIN_MAKER_ADDRESS) {
+        /* The same copy on the address its radio was built with. */
+        set_mac(r->twin_bssid, 0x24, 0x0A, 0xC4, 0x10, 0x20, 0x31);
+    }
+    if (cfg->scenario == PR_SCENARIO_HS_GRAB || cfg->scenario == PR_SCENARIO_PMKID) {
+        /* THE TWO HANDSHAKE DRILLS HAVE NETWORKS OF THEIR OWN.
+         *
+         * They are played against a network with no management-frame
+         * protection, because that is the network both attacks work on, and
+         * their beacons say so. But they said it from the estate's address
+         * - the one the calm, roaming, twin, flood and bait drills beacon
+         * as a PROTECTED network. Harvest believes a network's protection
+         * for ten minutes, and rightly discounts a forced rejoin on a
+         * network that showed it: so the handshake grab, played inside ten
+         * minutes of any of those five, was held at SUSPECTED and never
+         * called, on a device that calls it in seconds from a cold start.
+         * Somebody trying the drills one after another saw a detector that
+         * did not work.
+         *
+         * One address cannot be both networks. These are the unprotected
+         * ones, and they get their own. */
+        set_mac(r->ap_bssid, 0xAC, 0x22, 0x0B, 0x10, 0x21, 0x30);
+    }
     set_mac(r->victim,     0x3C, 0x71, 0xBF, 0xAA, 0xBB, 0xCC);
     set_mac(r->attacker,   0x02, 0x66, 0x6E, 0x00, 0x00, 0x99);
     set_mac(r->phone,      0x9A, 0x11, 0x22, 0x33, 0x44, 0x55); /* randomised */
@@ -243,9 +280,19 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
             if (++r->emitted >= 16) { r->phase = 1; r->emitted = 0; }
             return true;
         }
+        /* The storm is over: on to the stampede, in this same call. This
+         * used to answer "here is a frame" without writing one. A caller
+         * that had kept the last frame untouched played it twice, which
+         * nobody noticed; the device, which re-stamps each frame with the
+         * real clock as it feeds it, was left holding a frame "due" as many
+         * seconds into the drill as the device had been switched on. The
+         * drill stopped there, and the clients' return, which is half of
+         * what it teaches, was never played on the glass. */
+        if (r->phase == 1 && r->emitted >= 60 + (uint32_t)inten / 2u) {
+            r->phase = 2;
+            r->emitted = 0;
+        }
         if (r->phase == 1) {
-            const uint32_t total = 60 + (uint32_t)inten / 2u;
-            if (r->emitted >= total) { r->phase = 2; r->emitted = 0; return true; }
             r->t_us += 12000;
             r->atk_seq = (uint16_t)((r->atk_seq + 1) & 0x0FFF);
             /* Unprotected, on a network that requires protection. Broadcast
@@ -265,16 +312,30 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
             r->emitted++;
             return true;
         }
-        /* Phase 2: the stampede back. This is the evidence the attack landed. */
-        if (r->emitted >= 24) return false;
+        /* Phase 2: the stampede back. This is the evidence the attack landed.
+         *
+         * AND THEN THEY USE THE NETWORK, because they are its clients. The
+         * drill used to end on the last join. A client that joins and then
+         * says nothing is what Harvest watches for - "something keeps
+         * joining this network and never using it" - so once the stampede
+         * was really played on the device, three of them read as exactly
+         * that, and the reading outlived the drill's clean-up and came back
+         * on the glass without the drill's mark. One frame of traffic each
+         * is what a client that got back on does next. */
+        if (r->emitted >= PR_PROVEN_REJOINS + PR_PROVEN_CLIENTS) return false;
         r->t_us += 60000;
         {
             uint8_t client[6];
             memcpy(client, r->victim, 6);
-            client[5] = (uint8_t)(0xCC + (r->emitted % 3u));
-            mk_mgmt(out, r->t_us, (r->emitted & 1u) ? PHAROS_ST_ASSOC_REQ
-                                                    : PHAROS_ST_AUTH,
-                    r->ap_bssid, client, jitter(r, -55, 4), 0, 0);
+            client[5] = (uint8_t)(0xCC + (r->emitted % PR_PROVEN_CLIENTS));
+            if (r->emitted >= PR_PROVEN_REJOINS) {
+                mk_data(out, r->t_us, r->ap_bssid, client, r->ap_bssid,
+                        jitter(r, -55, 4), 0, 0);
+            } else {
+                mk_mgmt(out, r->t_us, (r->emitted & 1u) ? PHAROS_ST_ASSOC_REQ
+                                                        : PHAROS_ST_AUTH,
+                        r->ap_bssid, client, jitter(r, -55, 4), 0, 0);
+            }
         }
         r->emitted++;
         return true;

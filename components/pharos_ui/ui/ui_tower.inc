@@ -594,10 +594,12 @@ static void tower_rotate(void)
         memset(&d, 0, sizeof(d));
         if (live->display && live->display(&d)) {
             const ptw_state_t st = tower_state_of(&d);
-            ptw_report(&s_tower, live->id, st, d.score, d.ceiling, now);
+            /* The frame clock first: the reading is judged against it (is
+             * this the attack that ended, or a new one). */
             if (d.hostile_us) {
                 ptw_hostile(&s_tower, live->id, d.hostile_us);
             }
+            ptw_report(&s_tower, live->id, st, d.score, d.ceiling, now);
             {
                 const int wi = ptw_find(&s_tower, live->id);
                 if (wi >= 0) {
@@ -662,10 +664,10 @@ static void tower_rotate(void)
                     continue;
                 }
                 const ptw_state_t st = tower_state_of(&d);
-                ptw_report(&s_tower, l->id, st, d.score, d.ceiling, now);
                 if (d.hostile_us) {
                     ptw_hostile(&s_tower, l->id, d.hostile_us);
                 }
+                ptw_report(&s_tower, l->id, st, d.score, d.ceiling, now);
                 const int wi = ptw_find(&s_tower, l->id);
                 if (wi >= 0) {
                     snprintf(s_watch_band[wi], sizeof s_watch_band[wi], "%s",
@@ -692,9 +694,7 @@ static void tower_rotate(void)
     /* A background watch asked for the radio. Within the grab budget, it
      * gets it - with the channel its own verdict names, which is the
      * network's, not merely where the frames were heard. */
-    if (wants_radio && ptw_grab_allowed(&s_grabs, now) &&
-        ptw_preempt(&s_tower, wants_radio->id, now)) {
-        ptw_grab_note(&s_grabs, now);
+    if (wants_radio && ptw_grab(&s_tower, &s_grabs, wants_radio->id, now)) {
         if (wants_channel) {
             pharos_lens_hint_channel(wants_channel);
         }
@@ -710,31 +710,31 @@ static void tower_rotate(void)
      * up to thirty seconds. The receive callback counts them whoever holds
      * the radio; a burst hands Watch the radio now, with the channel it was
      * heard on, and Watch camps there at once. Once per fifteen seconds, so
-     * a flood that Watch has already judged quiet cannot bounce the ring. */
+     * a flood that Watch has already judged quiet cannot bounce the ring.
+     * With Watch switched off nothing is handed over and nothing is charged
+     * to the budget (ptw_grab): the armed watches keep all of it. */
     {
         pharos_disconnect_tally_t t;
         pharos_radio_disconnects(&t);
         if (ptw_disconnect_trigger(t.recent, t.last_us, now, ptw_grab_last(&s_grabs)) &&
-            ptw_grab_allowed(&s_grabs, now) &&
-            (!live || strcmp(live->id, "wifi.watch") != 0)) {
-            ptw_grab_note(&s_grabs, now);
-            if (ptw_preempt(&s_tower, "wifi.watch", now)) {
-                pharos_lens_hint_channel(t.channel);
-                ESP_LOGW(TAG, "%u disconnects on ch%u: Watch takes the radio",
-                         (unsigned)t.recent, (unsigned)t.channel);
-                s_tower_pending = "wifi.watch";
-                return;
-            }
+            (!live || strcmp(live->id, "wifi.watch") != 0) &&
+            ptw_grab(&s_tower, &s_grabs, "wifi.watch", now)) {
+            pharos_lens_hint_channel(t.channel);
+            ESP_LOGW(TAG, "%u disconnects on ch%u: Watch takes the radio",
+                     (unsigned)t.recent, (unsigned)t.channel);
+            s_tower_pending = "wifi.watch";
+            return;
         }
     }
 
+    /* Whose turn it is, and whether that watch has to be started. Not only
+     * when the turn changes hands: a ring of one never does, and a ring
+     * resumed after a check was opened by hand has nobody on the radio -
+     * see ptw_start_due. */
     bool changed = false;
     const int who = ptw_turn(&s_tower, now, hold, &changed);
-    if (who < 0 || !changed) {
-        return;
+    const char *start = ptw_start_due(&s_tower, who, changed, live ? live->id : NULL);
+    if (start) {
+        s_tower_pending = start;
     }
-    if (live && strcmp(live->id, s_tower.w[who].id) == 0) {
-        return;
-    }
-    s_tower_pending = s_tower.w[who].id;
 }

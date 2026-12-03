@@ -104,7 +104,15 @@ void psg_reset(psg_t *b, uint64_t now_us);
  * its NAME instead, for the same reason.
  *
  * Returns true when this created a NEW entry, so a caller can chime once for
- * a thing arriving rather than once per frame while it stays. */
+ * a thing arriving rather than once per frame while it stays.
+ *
+ * WHEN THE BOOK IS FULL something has to be refused, and `full` is set
+ * whichever it is. The newcomer displaces the longest-unheard entry of the
+ * lowest kind present if it outranks that kind. If it IS that kind, it
+ * displaces an entry of the kind only when that entry is worth less: one
+ * the operator has acknowledged, or one graded less surely than the
+ * newcomer. Never its equal, never a higher kind. A sighting refused here
+ * returns false and is not counted. */
 bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
               const uint8_t addr[6], uint64_t now_us);
 

@@ -93,6 +93,13 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
     if (s) {
         s->beacons++;
         s->last_us = t_us;
+        /* Where it is coming from NOW, and how it is dressed now: the table
+         * as it stands is judged on these (PF_NOTE_STANDING), and a tool
+         * that redraws its addresses every second is still one block. */
+        memcpy(s->bssid, bssid, 6);
+        if (ie_count) {
+            s->bare = ie_count < PF_IE_POOR;
+        }
         return;
     }
 
@@ -133,6 +140,7 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
     s->first_us = t_us;
     s->last_us = t_us;
     s->in_use = true;
+    s->bare = ie_count && ie_count < PF_IE_POOR;
 }
 
 void pf_turn_begin(pf_engine_t *e)
@@ -248,6 +256,45 @@ uint8_t pf_ceiling(const pf_context_t *ctx)
     return (uint8_t)clamp_u32(c, 45u, 95u);
 }
 
+/* Still on the air: heard inside PF_LIVE_US of the judgement. */
+static bool name_live(const pf_ssid_t *s, uint64_t now_us)
+{
+    return s->in_use && (now_us <= s->last_us || now_us - s->last_us <= PF_LIVE_US);
+}
+
+/* The table as it stands - see PF_NOTE_STANDING. Counts the live names, and
+ * of those the ones in a bare beacon from an address that is locally
+ * administered or shares five bytes with another such name's. */
+static void standing_count(const pf_engine_t *e, uint64_t now_us, unsigned *live,
+                           unsigned *standing, uint64_t *last_us)
+{
+    *live = 0;
+    *standing = 0;
+    *last_us = 0;
+    for (unsigned i = 0; i < e->n_ssids; i++) {
+        const pf_ssid_t *a = &e->ssids[i];
+        if (!name_live(a, now_us)) {
+            continue;
+        }
+        (*live)++;
+        if (!a->bare) {
+            continue;
+        }
+        bool made_up = (a->bssid[0] & 0x02u) != 0;
+        for (unsigned j = 0; !made_up && j < e->n_ssids; j++) {
+            const pf_ssid_t *b = &e->ssids[j];
+            made_up = j != i && b->bare && name_live(b, now_us) &&
+                      memcmp(a->bssid, b->bssid, 5) == 0;
+        }
+        if (made_up) {
+            (*standing)++;
+            if (a->last_us > *last_us) {
+                *last_us = a->last_us;
+            }
+        }
+    }
+}
+
 static pf_band_t band_of(uint8_t score)
 {
     if (score >= 70) return PF_BAND_FLOOD_LIKELY;
@@ -275,7 +322,16 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
 
     out->distinct_ssids = (uint16_t)(e->n_ssids > 0xFFFF ? 0xFFFF : e->n_ssids);
 
-    if (e->distinct_created == 0) {
+    unsigned live = 0, standing = 0;
+    standing_count(e, ctx->now_us ? ctx->now_us : e->last_us, &live, &standing,
+                   &out->standing_last_us);
+    out->live_names = (uint16_t)live;
+    out->standing_names = (uint16_t)standing;
+
+    /* Nothing new lately AND nothing still on the air. The count of new
+     * names halves at every turn, so on its own it reaches nought under any
+     * list of names that has stopped changing - which is not an empty sky. */
+    if (e->distinct_created == 0 && live == 0) {
         out->band = PF_BAND_QUIET;
         out->headline = "No network names in view";
         return;
@@ -450,6 +506,18 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
         /* Many distinct names under one prefix is the signature of a single
          * flooding tool cycling its list. */
         if (widest >= 8) synth += 6;
+        /* The same question asked of the table as it stands, on the same
+         * curve, so a list that has stopped changing is still weighed. The
+         * larger reading is the one reported. See PF_NOTE_STANDING. */
+        if (standing >= PF_STANDING_NAMES && live) {
+            const uint32_t share = (standing * 1000u) / live;
+            const uint32_t stood = interp(share, sx, sy, 4) + 6u;
+            if (stood > synth) {
+                synth = stood;
+                out->synthetic_permil = (uint16_t)share;
+                out->notes |= PF_NOTE_STANDING;
+            }
+        }
         out->c_synthetic = (uint8_t)clamp_u32(synth, 0, 30);
     }
 
@@ -497,7 +565,15 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
         if (score > 44) score = 44;
     }
     if ((out->notes & PF_NOTE_SHORT) && score > 49) {
-        score = 49; /* a burst in half a second is not a rate */
+        /* a burst in half a second is not a rate - but names that are
+         * standing there are not a rate either, so what they and their bare
+         * beacons earned is not taken away with it. */
+        const uint32_t stood = (out->notes & PF_NOTE_STANDING)
+                                   ? (uint32_t)out->c_synthetic + out->c_poverty : 0u;
+        const uint32_t cap = stood > 49u ? stood : 49u;
+        if (score > cap) {
+            score = cap;
+        }
     }
     /* The first turn has heard every network for the first time, by
      * definition. That is learning the room, not a flood of it. */
@@ -516,7 +592,11 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
         out->headline = "Fabricated network names appearing faster than any real place";
         break;
     case PF_BAND_SUSPICIOUS:
-        out->headline = "Network names are churning - stay on this screen to confirm";
+        /* Churn is only the word when new names are what carried it. */
+        out->headline = ((out->notes & PF_NOTE_STANDING) &&
+                         !(out->families & (PF_FAM_VOLUME | PF_FAM_EPHEMERAL)))
+                            ? "A fixed list of made-up network names is on the air"
+                            : "Network names are churning - stay on this screen to confirm";
         break;
     case PF_BAND_BUSY:
         out->headline = (out->notes & PF_NOTE_URBAN)
@@ -560,4 +640,18 @@ const char *pf_band_advice(pf_band_t band)
     default:
         return "";
     }
+}
+
+const char *pf_advice(const pf_verdict_t *v)
+{
+    if (!v) {
+        return "";
+    }
+    if (v->band == PF_BAND_SUSPICIOUS && (v->notes & PF_NOTE_STANDING) &&
+        !(v->families & (PF_FAM_VOLUME | PF_FAM_EPHEMERAL))) {
+        return "These names are not coming and going, but their beacons carry "
+               "almost nothing and their addresses are made up or run in one "
+               "block. That is a tool repeating a fixed list. Locate it.";
+    }
+    return pf_band_advice(v->band);
 }

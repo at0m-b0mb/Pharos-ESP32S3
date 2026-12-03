@@ -29,6 +29,37 @@ static pr_config_t cfg(pr_scenario_t s, uint16_t dwell, uint16_t intensity)
     return c;
 }
 
+/* The evil twin at full intensity is the same drill from an address a maker
+ * issued (see TWIN_MAKER_ADDRESS in pharos_range.c). Pinned frame for frame:
+ * nothing but the copy's address may differ, and below full intensity
+ * nothing at all. */
+static void range_twin_maker_address(void)
+{
+    pr_range_t drill, full;
+    pr_config_t c = cfg(PR_SCENARIO_EVIL_TWIN, 1000, 800);
+    pr_range_init(&drill, &c);
+    c.intensity = 1000;
+    pr_range_init(&full, &c);
+
+    CHECK((drill.twin_bssid[0] & 0x02u) != 0u, "the drill's copy keeps its made-up address");
+    CHECK((full.twin_bssid[0] & 0x02u) == 0u, "at full intensity it is a maker-issued one");
+    CHECK(memcmp(full.twin_bssid, full.ap_bssid, 3) != 0, "of a different maker than the router");
+
+    pharos_event_t a, b;
+    unsigned n = 0, same = 0, from_copy = 0;
+    while (pr_range_next(&drill, &a) && pr_range_next(&full, &b)) {
+        n++;
+        if (memcmp(b.u.dot11.a2, full.twin_bssid, 6) == 0) {
+            from_copy++;
+            memcpy(b.u.dot11.a2, drill.twin_bssid, 6);
+            memcpy(b.u.dot11.a3, drill.twin_bssid, 6);
+        }
+        same += memcmp(&a, &b, sizeof(a)) == 0;
+    }
+    CHECK(n == 120u && same == n, "the same %u frames but for that address (%u alike)", n, same);
+    CHECK(from_copy == 60u, "half of them from the copy (%u)", from_copy);
+}
+
 void test_range_determinism(void)
 {
     banner("range: deterministic from a seed");
@@ -50,6 +81,8 @@ void test_range_determinism(void)
         n++;
     } while (ha && n < 5000);
     CHECK(n > 40, "scenario produced a meaningful number of events (%u)", n);
+
+    range_twin_maker_address();
 }
 
 void test_range_flood(void)
@@ -135,8 +168,85 @@ void test_range_proven(void)
     CHECK(vh.score <= vh.ceiling, "and it still respects its own ceiling");
 }
 
+/* EVERY "HERE IS A FRAME" IS A FRAME. The device feeds a drill by asking
+ * for the next frame and re-stamping it with the real clock, so a call that
+ * says yes and writes nothing leaves it holding the last frame with a time
+ * from the wrong clock: the proven-forgery drill stopped dead at the end of
+ * its storm and never played the clients coming back. Asked here the way
+ * the device asks: the frame is wrecked after each call, as the feeder's
+ * re-stamp wrecks it, and every answer must still carry a time of its own
+ * that never runs backwards. */
+static void range_every_answer_is_a_frame(void)
+{
+    banner("range: a scenario never says 'here is a frame' without writing one");
+    for (unsigned sc = 0; sc < (unsigned)PR_SCENARIO_COUNT; sc++) {
+        for (unsigned inten = 0; inten <= 1000u; inten += 250u) {
+            pr_range_t r;
+            pr_config_t c;
+            memset(&c, 0, sizeof c);
+            c.scenario = (pr_scenario_t)sc;
+            c.seed = 0xC0FFEEu + sc;
+            c.intensity = (uint16_t)inten;
+            c.dwell_permil = 1000;
+            pr_range_init(&r, &c);
+            pharos_event_t ev;
+            uint64_t prev = 0;
+            unsigned n = 0, unwritten = 0, backwards = 0;
+            for (;;) {
+                memset(&ev, 0xA5, sizeof ev);          /* nothing of the last one */
+                if (!pr_range_next(&r, &ev) || n > 200000u) {
+                    break;
+                }
+                n++;
+                if (ev.t_us == 0xA5A5A5A5A5A5A5A5ull ||
+                    (ev.type != PHAROS_EV_DOT11 && ev.type != PHAROS_EV_BLE_ADV)) {
+                    unwritten++;
+                } else {
+                    if (ev.t_us < prev) backwards++;
+                    prev = ev.t_us;
+                }
+            }
+            CHECK(n > 0u && n <= 200000u, "%s at %u plays and ends (%u frames)",
+                  pr_scenario_name((pr_scenario_t)sc), inten, n);
+            CHECK(unwritten == 0u, "%s at %u: every answer is a written frame (%u were not)",
+                  pr_scenario_name((pr_scenario_t)sc), inten, unwritten);
+            CHECK(backwards == 0u, "%s at %u: time never runs backwards (%u did)",
+                  pr_scenario_name((pr_scenario_t)sc), inten, backwards);
+        }
+    }
+
+    /* And the one it was found in: the stampede is played, and counted. */
+    pr_range_t r;
+    pr_config_t c;
+    memset(&c, 0, sizeof c);
+    c.scenario = PR_SCENARIO_DEAUTH_PROVEN;
+    c.seed = 7;
+    c.intensity = 750;
+    c.dwell_permil = 1000;
+    pr_range_init(&r, &c);
+    pharos_event_t ev;
+    unsigned deauth = 0, back = 0, used = 0;
+    for (;;) {
+        memset(&ev, 0xA5, sizeof ev);
+        if (!pr_range_next(&r, &ev)) break;
+        const bool mgmt = ev.u.dot11.type == PHAROS_FT_MGMT;
+        if (mgmt && ev.u.dot11.subtype == PHAROS_ST_DEAUTH) deauth++;
+        if (mgmt && (ev.u.dot11.subtype == PHAROS_ST_AUTH ||
+                     ev.u.dot11.subtype == PHAROS_ST_ASSOC_REQ)) back++;
+        if (ev.u.dot11.type == PHAROS_FT_DATA) {
+            CHECK(back == PR_PROVEN_REJOINS, "traffic only after everybody is back (%u)", back);
+            used++;
+        }
+    }
+    CHECK(deauth == 435u, "the storm is 435 disconnects, none played twice (%u)", deauth);
+    CHECK(back == PR_PROVEN_REJOINS, "and the 24 frames of clients returning follow it (%u)",
+          back);
+    CHECK(used == PR_PROVEN_CLIENTS, "each of whom then uses the network (%u)", used);
+}
+
 void test_range_calm_and_roaming(void)
 {
+    range_every_answer_is_a_frame();
     banner("range: calm stays calm, roaming is not a twin");
 
     pr_range_t r;
@@ -528,7 +638,13 @@ typedef struct {
     ph_verdict_t at_alarm, last;
 } hs_run_t;
 
-static void hs_play(pr_scenario_t sc, uint32_t seed, bool full, hs_run_t *o)
+/* `prior`, when it is a scenario, is a drill the same engine heard first,
+ * a minute before this one: the device's engines are not restarted between
+ * drills, and somebody trying them plays one after another. */
+#define HS_NO_PRIOR PR_SCENARIO_COUNT
+
+static void hs_play_after(pr_scenario_t prior, pr_scenario_t sc, uint32_t seed, bool full,
+                          hs_run_t *o)
 {
     static ph_state_t s;
     pr_range_t r;
@@ -538,8 +654,28 @@ static void hs_play(pr_scenario_t sc, uint32_t seed, bool full, hs_run_t *o)
     ph_reset(&s);
     memset(o, 0, sizeof(*o));
 
+    uint64_t off = 0;
+    if (prior != HS_NO_PRIOR) {
+        pr_range_t q;
+        pr_config_t d = cfg(prior, 750, 0);
+        d.seed = seed;
+        pr_range_init(&q, &d);
+        pharos_event_t e;
+        while (pr_range_next(&q, &e)) {
+            if (e.type == PHAROS_EV_DOT11) {
+                ph_observe(&s, &e.u.dot11, e.t_us);
+            }
+            off = e.t_us;
+        }
+        ph_settle(&s, off);
+        off += 60000000ull;
+    }
+
     pharos_event_t ev;
     bool have = pr_range_next(&r, &ev);
+    if (have) {
+        ev.t_us += off;
+    }
     uint64_t t = have ? ev.t_us : 0;
     const uint64_t t0 = t;
     uint64_t camped_since = full ? t0 : 0, turn_at = 0;
@@ -565,7 +701,9 @@ static void hs_play(pr_scenario_t sc, uint32_t seed, bool full, hs_run_t *o)
             ph_observe(&s, &ev.u.dot11, ev.t_us);
             n++;
             have = pr_range_next(&r, &ev);
-            if (!have) {
+            if (have) {
+                ev.t_us += off;
+            } else {
                 o->end_us = t;
             }
         }
@@ -635,6 +773,112 @@ static void hs_play(pr_scenario_t sc, uint32_t seed, bool full, hs_run_t *o)
     o->last = v;
 }
 
+static void hs_play(pr_scenario_t sc, uint32_t seed, bool full, hs_run_t *o)
+{
+    hs_play_after(HS_NO_PRIOR, sc, seed, full, o);
+}
+
+/* THE DRILLS ARE PLAYED ONE AFTER ANOTHER, TO ONE SET OF ENGINES.
+ *
+ * Every test above starts a drill from a reset engine. The device does not:
+ * it plays the next drill to engines that heard the last one. The handshake
+ * grab disconnected clients of the address five other drills beacon as a
+ * protected network, Harvest remembers a network's protection for ten
+ * minutes and discounts a forced rejoin on one - and so the drill that is
+ * called in seconds from a cold start was held at SUSPECTED, and never
+ * called, after any of the five. Found on the board, by playing them in
+ * order. */
+static void hs_drills_follow_any_other(void)
+{
+    static const pr_scenario_t both[] = { PR_SCENARIO_HS_GRAB, PR_SCENARIO_PMKID };
+    for (unsigned b = 0; b < 2; b++) {
+        hs_run_t cold;
+        hs_play(both[b], 0xBEEF, false, &cold);
+        CHECK(cold.alarm_us, "%s: called from a cold start", pr_scenario_name(both[b]));
+        for (unsigned p = 0; p < PR_SCENARIO_COUNT; p++) {
+            hs_run_t o;
+            hs_play_after((pr_scenario_t)p, both[b], 0xBEEF, false, &o);
+            /* A minute after a handshake grab the grab is still being
+             * shown, as it should be: that one is not quiet, and is why
+             * the device keeps a drill's mark up for 130 s. */
+            if (p != PR_SCENARIO_HS_GRAB) {
+                CHECK(!o.calm_finding, "%s after %s: quiet before the attack",
+                      pr_scenario_name(both[b]), pr_scenario_name((pr_scenario_t)p));
+            }
+            CHECK(o.alarm_us, "%s after %s: still called (%s, %u)", pr_scenario_name(both[b]),
+                  pr_scenario_name((pr_scenario_t)p), ph_band_name(o.last.band),
+                  (unsigned)o.last.score);
+            CHECK(o.alarm_us && cold.alarm_us &&
+                  o.alarm_us - o.storm_us <= (cold.alarm_us - cold.storm_us) + 2000000ull,
+                  "%s after %s: and about as soon (%u ms, %u ms cold)",
+                  pr_scenario_name(both[b]), pr_scenario_name((pr_scenario_t)p),
+                  (unsigned)((o.alarm_us - o.storm_us) / 1000ull),
+                  (unsigned)((cold.alarm_us - cold.storm_us) / 1000ull));
+        }
+    }
+
+    /* And the reason, stated on the frames: no drill disconnects, or opens
+     * a handshake on, an address any drill beacons as protected. */
+    static uint8_t prot[64][6];
+    unsigned np = 0;
+    for (unsigned p = 0; p < PR_SCENARIO_COUNT; p++) {
+        pr_range_t r;
+        pr_config_t c = cfg((pr_scenario_t)p, 750, 0);
+        pr_range_init(&r, &c);
+        pharos_event_t e;
+        while (pr_range_next(&r, &e)) {
+            if (e.type != PHAROS_EV_DOT11 || !(e.u.dot11.flags & PHAROS_DOT11_F_MFP_SEEN)) {
+                continue;
+            }
+            bool known = false;
+            for (unsigned i = 0; i < np; i++) {
+                known = known || memcmp(prot[i], e.u.dot11.a3, 6) == 0;
+            }
+            if (!known && np < 64u) {
+                memcpy(prot[np++], e.u.dot11.a3, 6);
+            }
+        }
+    }
+    CHECK(np >= 1u, "some drill does show a protected network (%u)", np);
+    for (unsigned b = 0; b < 2; b++) {
+        pr_range_t r;
+        pr_config_t c = cfg(both[b], 750, 0);
+        pr_range_init(&r, &c);
+        pharos_event_t e;
+        unsigned clash = 0, frames = 0;
+        while (pr_range_next(&r, &e)) {
+            frames++;
+            for (unsigned i = 0; i < np; i++) {
+                clash += memcmp(prot[i], e.u.dot11.a3, 6) == 0;
+            }
+        }
+        CHECK(frames && clash == 0, "%s plays on networks of its own (%u of %u frames on a "
+              "protected one)", pr_scenario_name(both[b]), clash, frames);
+    }
+}
+
+/* A DRILL FOR ONE DETECTOR IS HEARD BY ALL OF THEM.
+ *
+ * The proven forgery is Watch's drill, and Harvest hears every frame of it.
+ * Its clients came back and then said nothing, which is the one thing
+ * Harvest is built to notice about a join: three of them, "something keeps
+ * joining this network and never using it", SUSPECTED - held for two
+ * minutes after a drill whose mark comes off after twenty-five seconds.
+ * Found on the board once the stampede was really played. */
+static void range_proven_clients_use_the_network(void)
+{
+    for (unsigned full = 0; full < 2; full++) {
+        hs_run_t o;
+        hs_play(PR_SCENARIO_DEAUTH_PROVEN, 7, full != 0, &o);
+        CHECK(o.most_unused == 0, "%s: nobody is billed for joining and never using it (%u)",
+              full ? "camped" : "hopping", (unsigned)o.most_unused);
+        CHECK(!o.alarm_us, "%s: and Harvest does not call a disconnect storm a harvest",
+              full ? "camped" : "hopping");
+        CHECK(o.last.band < PH_BAND_SUSPECTED, "%s: nor is left holding a suspicion (%s, %u)",
+              full ? "camped" : "hopping", ph_band_name(o.last.band), (unsigned)o.last.score);
+    }
+}
+
 /* How long the device keeps a Harvest drill's findings marked as the
  * drill's after its last frame: drill_tail_us() in ui/ui_drill.inc. The
  * engine must have let go of everything by then, or a drill's finding
@@ -645,6 +889,9 @@ void test_range_hs_grab(void)
 {
     banner("range: the handshake grab counts overheard and is called on the watch's turn");
     hs_run_t o;
+
+    hs_drills_follow_any_other();
+    range_proven_clients_use_the_network();
 
     hs_play(PR_SCENARIO_HS_GRAB, 0xBEEF, true, &o);
     CHECK(!o.calm_finding, "three clients using a network are not an attack");

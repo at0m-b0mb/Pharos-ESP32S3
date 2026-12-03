@@ -493,23 +493,31 @@ void test_karma(void)
     CHECK_EQ(v.score, 0);
 
     /* THE false positive to defeat: a corporate AP carrying four networks. It
-     * answers for all of them - and beacons all of them. Must score ~nothing. */
+     * answers for all of them - and beacons all of them. Must score ~nothing.
+     * Each network on an address of its own, which is how such an access
+     * point is on the air: this used to put all four names on one address,
+     * and one address beaconing four names is what a bait radio does. */
     pk_reset(&e);
     static const char *const carried[] = { "Acme-Staff", "Acme-Guest", "Acme-IoT", "Acme-Voice" };
+    uint8_t vap[4][6];
+    for (unsigned i = 0; i < 4; i++) {
+        memcpy(vap[i], AP_HONEST, 6);
+        vap[i][5] = (uint8_t)(AP_HONEST[5] + i);
+    }
     for (unsigned round = 0; round < 6; round++) {
         for (unsigned i = 0; i < 4; i++) {
-            pk_observe_beacon(&e, AP_HONEST, carried[i], (uint8_t)strlen(carried[i]),
+            pk_observe_beacon(&e, vap[i], carried[i], (uint8_t)strlen(carried[i]),
                               -50, 6, 1000000ull * round);
         }
     }
     for (unsigned i = 0; i < 4; i++) {
-        probe_and_answer(&e, AP_HONEST, carried[i], 7000000ull + i, true);
+        probe_and_answer(&e, vap[i], carried[i], 7000000ull + i, true);
     }
     pk_evaluate(&e, &camped, &v);
     CHECK_EQ(v.band, PK_BAND_NORMAL);
     CHECK_EQ(v.unannounced, 0);
-    CHECK_EQ(v.answered_ssids, 4);
-    CHECK(v.notes & PK_NOTE_MULTI_SSID, "recognised as a multi-SSID deployment");
+    CHECK_EQ(v.answered_ssids, 1); /* per address: each answers for its own */
+    CHECK(!(v.notes & PK_NOTE_PARADE), "four names on four addresses is a deployment");
     CHECK(v.score < 20, "a legitimate multi-SSID AP must not alarm (got %u)", v.score);
 
     /* The attack: a radio that answers for whatever it hears asked for, and

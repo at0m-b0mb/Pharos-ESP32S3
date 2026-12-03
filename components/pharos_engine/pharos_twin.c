@@ -218,15 +218,74 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
         }
     }
 
+    /* THE ONE THAT NEEDS NO KEY, ON SOMEBODY ELSE'S HARDWARE.
+     *
+     * "A different vendor" needs a majority to differ from, so with one
+     * genuine access point and one copy - the commonest twin there is - it
+     * could never count, and identity rested on the copy wearing a made-up
+     * address. A copy stood up on stock hardware keeps the address its
+     * maker issued, so it reached the alarm only when thirty decibels
+     * louder than the router.
+     *
+     * So, narrowly: when exactly one member is open and the others are
+     * protected, and none of the protected ones shares its maker prefix,
+     * the open one is on another maker's radio and that counts as it would
+     * against a majority. An open sibling from the same maker (a guest
+     * network left open) earns nothing here, and nor do two protected
+     * radios of different makers - a router and its extender. */
+    unsigned n_open = 0, lone_open = n;
+    for (unsigned i = 0; i < n; i++) {
+        if (grades[i].grade != PC_GRADE_UNGRADED &&
+            (grades[i].caps_applied & (PC_CAP_OPEN | PC_CAP_WEP))) {
+            n_open++;
+            lone_open = i;
+        }
+    }
+    unsigned foreign_open = n;
+    if (n_open == 1 && any_protected) {
+        foreign_open = lone_open;
+        for (unsigned i = 0; i < n; i++) {
+            if (i != lone_open && grades[i].grade != PC_GRADE_UNGRADED &&
+                memcmp(aps[i].bssid, aps[lone_open].bssid, 3) == 0) {
+                foreign_open = n; /* a protected sibling from the same maker */
+            }
+        }
+    }
+
+    /* A locally administered address is evidence only where some member
+     * has one a maker issued. Guest and second names on mesh and
+     * enterprise radios are commonly ALL on derived local addresses; given
+     * to every member, the weight picked out whichever had the lowest
+     * address and called it the odd one.
+     *
+     * And the maker-issued address has to belong to something this member
+     * could be a copy OF. A keyed network on derived addresses with one
+     * open radio on a factory address beside it is that same estate being
+     * copied by a stock board: the open radio is the stranger, and it must
+     * not be what makes every genuine node's address look made up. */
     unsigned suspect = 0;
     uint32_t suspect_weight = 0;
 
     for (unsigned i = 0; i < n; i++) {
         uint32_t w = 0;
-        if (memcmp(aps[i].bssid, majority_oui, 3) != 0 && best_oui_count > 1) {
+        bool made_up = false;
+        if (is_locally_administered(aps[i].bssid)) {
+            const bool keyed = grades[i].grade != PC_GRADE_UNGRADED &&
+                               !(grades[i].caps_applied & (PC_CAP_OPEN | PC_CAP_WEP));
+            for (unsigned j = 0; j < n && !made_up; j++) {
+                const bool j_open = grades[j].grade != PC_GRADE_UNGRADED &&
+                                    (grades[j].caps_applied & (PC_CAP_OPEN | PC_CAP_WEP));
+                made_up = !is_locally_administered(aps[j].bssid) && !(keyed && j_open);
+            }
+        }
+        /* Without a majority the two are one fact, not two: a made-up
+         * address is on nobody's prefix. It is counted once, so a pair
+         * still needs a third family before it is called. */
+        if ((memcmp(aps[i].bssid, majority_oui, 3) != 0 && best_oui_count > 1) ||
+            (i == foreign_open && !made_up)) {
             w += 16; /* a different vendor carrying the same name */
         }
-        if (is_locally_administered(aps[i].bssid)) {
+        if (made_up) {
             w += 18;
             out->notes |= PT_NOTE_LOCAL_MAC;
         }
@@ -454,6 +513,123 @@ static bool is_here(const uint64_t *last_us, unsigned i, uint64_t now_us,
     return !last_us || now_us <= last_us[i] || now_us - last_us[i] <= fresh_us;
 }
 
+static bool is_member(const pc_ap_t *aps, const uint64_t *last_us, unsigned j,
+                      uint64_t now_us, uint64_t fresh_us, unsigned first)
+{
+    return aps[j].ssid_len && is_here(last_us, j, now_us, fresh_us) &&
+           same_name(&aps[j], &aps[first]);
+}
+
+/* WHICH RADIOS OF A NAME ARE JUDGED, WHEN THERE ARE MORE THAN A GROUP HOLDS.
+ *
+ * The group used to be the first PT_MAX_GROUP rows of the name in table
+ * order. Rows are added as radios are first heard, so on a campus the copy
+ * - which arrives after the estate - was the one row never looked at: 16
+ * genuine radios and one open copy read CONSISTENT.
+ *
+ * A group that fits is still taken whole, in table order. One that does not
+ * is filled with the members a verdict cannot do without first: the weakest
+ * and the strongest (the gap between them is the posture family), every
+ * member that needs no key, then the ones wearing an address unlike the
+ * rest - made-up among issued ones, or off the commonest maker prefix - and
+ * only then the others. The odd ones are held to under half the group, so
+ * that what is left of the estate is still the majority they are compared
+ * with. Writes table indices to `at`, returns how many. */
+static unsigned pick_members(const pc_ap_t *aps, const uint64_t *last_us, unsigned n,
+                             uint64_t now_us, uint64_t fresh_us, unsigned first,
+                             unsigned at[PT_MAX_GROUP])
+{
+    unsigned total = 0, g = 0;
+    for (unsigned j = first; j < n; j++) {
+        if (is_member(aps, last_us, j, now_us, fresh_us, first)) {
+            if (g < PT_MAX_GROUP) {
+                at[g++] = j;
+            }
+            total++;
+        }
+    }
+    if (total <= PT_MAX_GROUP) {
+        return g;
+    }
+
+    /* What the whole name looks like: its weakest and strongest graded
+     * members (lowest address on a tie, as pt_evaluate breaks them), whether
+     * any address is one a maker issued, and the commonest maker prefix. */
+    unsigned weakest = n, strongest = n, most = 0;
+    uint8_t lo = 0, hi = 0;
+    uint8_t common[3] = { 0, 0, 0 };
+    bool any_universal = false;
+    for (unsigned j = first; j < n; j++) {
+        if (!is_member(aps, last_us, j, now_us, fresh_us, first)) {
+            continue;
+        }
+        if (!is_locally_administered(aps[j].bssid)) {
+            any_universal = true;
+        }
+        unsigned c = 0;
+        for (unsigned k = first; k < n; k++) {
+            if (is_member(aps, last_us, k, now_us, fresh_us, first) &&
+                memcmp(aps[k].bssid, aps[j].bssid, 3) == 0) {
+                c++;
+            }
+        }
+        if (c > most || (c == most && addr_lower(aps[j].bssid, common, 3))) {
+            most = c;
+            memcpy(common, aps[j].bssid, 3);
+        }
+        pc_verdict_t v;
+        pc_grade(&aps[j], &v);
+        if (v.grade == PC_GRADE_UNGRADED) {
+            continue;
+        }
+        if (weakest == n || v.score < lo ||
+            (v.score == lo && addr_lower(aps[j].bssid, aps[weakest].bssid, 6))) {
+            weakest = j;
+            lo = v.score;
+        }
+        if (strongest == n || v.score > hi ||
+            (v.score == hi && addr_lower(aps[j].bssid, aps[strongest].bssid, 6))) {
+            strongest = j;
+            hi = v.score;
+        }
+    }
+
+    g = 0;
+    unsigned odd = 0;
+    for (unsigned want = 0; want < 4u && g < PT_MAX_GROUP; want++) {
+        for (unsigned j = first; j < n && g < PT_MAX_GROUP; j++) {
+            if (!is_member(aps, last_us, j, now_us, fresh_us, first)) {
+                continue;
+            }
+            bool picked = false;
+            for (unsigned k = 0; k < g && !picked; k++) {
+                picked = (at[k] == j);
+            }
+            if (picked) {
+                continue;
+            }
+            bool take = (want == 3u); /* the last pass takes whoever is left */
+            if (want == 0u) {
+                take = (j == weakest || j == strongest);
+            } else if (want < 3u) {
+                pc_verdict_t v;
+                pc_grade(&aps[j], &v);
+                if (want == 1u) {
+                    take = (v.caps_applied & (PC_CAP_OPEN | PC_CAP_WEP)) != 0;
+                } else if (odd + 1u < PT_MAX_GROUP / 2u) {
+                    take = (any_universal && is_locally_administered(aps[j].bssid)) ||
+                           memcmp(aps[j].bssid, common, 3) != 0;
+                    odd += take ? 1u : 0u;
+                }
+            }
+            if (take) {
+                at[g++] = j;
+            }
+        }
+    }
+    return g;
+}
+
 bool pt_worst(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
               pt_dwell_fn dwell, void *arg, pt_verdict_t *out,
               unsigned *first, unsigned *genuine, unsigned *suspect_at)
@@ -485,16 +661,12 @@ bool pt_worst_heard(const pc_ap_t *aps, const uint64_t *last_us, unsigned n,
         }
         pc_ap_t group[PT_MAX_GROUP];
         unsigned at[PT_MAX_GROUP];
-        unsigned g = 0;
-        for (unsigned j = i; j < n && g < PT_MAX_GROUP; j++) {
-            if (aps[j].ssid_len && is_here(last_us, j, now_us, fresh_us) &&
-                same_name(&aps[j], &aps[i])) {
-                at[g] = j;
-                group[g++] = aps[j];
-            }
-        }
+        const unsigned g = pick_members(aps, last_us, n, now_us, fresh_us, i, at);
         if (g < 2) {
             continue;
+        }
+        for (unsigned k = 0; k < g; k++) {
+            group[k] = aps[at[k]];
         }
         /* Who the suspect is does not depend on the dwell - only how much
          * may be claimed about it does. So: find it, then judge again with

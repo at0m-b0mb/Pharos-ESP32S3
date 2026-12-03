@@ -112,6 +112,11 @@ void pharos_bsp_dip(void);
  * lights again by itself inside a second. */
 void pharos_bsp_fade_out(uint32_t ms);
 
+/* Dim the panel a little and bring it back, once: for something that has
+ * changed in place and deserves a glance. Costs no drawing. Call with the
+ * display lock held. Does nothing during a page change. */
+void pharos_bsp_breath(void);
+
 /* How long LVGL has been taking to draw and send a frame since this was last
  * asked: the longest in milliseconds, how many ran past fifty, and how many
  * frames that drew anything there were. Reading it clears it. A frame is

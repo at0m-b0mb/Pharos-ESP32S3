@@ -138,6 +138,8 @@ static void paint_card(void)
         snprintf(kicker, sizeof(kicker), "%s", dk);
         hint = "this is only a drill";
     }
+    static mood_clock_t s_card_face;
+    const ph_mood_t card_base = ph_mood_of(true, true, mood_lv, UINT32_MAX);
     struct pharos_hud_card c = {
         .kicker = kicker,
         .rgb = rgb,
@@ -147,8 +149,9 @@ static void paint_card(void)
         .when = when,
         .explain = explain,
         .hint = hint,
-        .mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, mood_lv, UINT32_MAX),
-                                       (uint32_t)(now / 1000ull)),
+        .mood = (uint8_t)ph_mood_play(card_base, (uint32_t)(now / 1000ull),
+                                      mood_since(&s_card_face, card_base,
+                                                 (uint32_t)(now / 1000ull))),
     };
     pharos_hud_card(&c);
     pharos_hud_pager(-1);
@@ -477,6 +480,9 @@ static void paint_check(const pharos_lens_t *active)
     const char *hint = d.simulated ? "this is only a drill"
                      : (ck || !active->row) ? "tap me: who and what"
                                             : "tap me: open the list";
+    static mood_clock_t s_check_face;
+    const ph_mood_t check_base =
+        ph_mood_of(true, s_fence_ok, (lv <= 3u) ? lv : 0u, UINT32_MAX);
     struct pharos_hud_card c = {
         .kicker = kicker,
         .rgb = k_rgb[lv],
@@ -487,9 +493,9 @@ static void paint_check(const pharos_lens_t *active)
         .explain = explain,
         .hint = hint,
         .action = action,
-        .mood = (uint8_t)ph_mood_frame(
-            ph_mood_of(true, s_fence_ok, (lv <= 3u) ? lv : 0u, UINT32_MAX),
-            (uint32_t)(now / 1000ull)),
+        .mood = (uint8_t)ph_mood_play(check_base, (uint32_t)(now / 1000ull),
+                                      mood_since(&s_check_face, check_base,
+                                                 (uint32_t)(now / 1000ull))),
     };
     pharos_hud_card(&c);
     /* Where it sits among the places, when it is one of them. */

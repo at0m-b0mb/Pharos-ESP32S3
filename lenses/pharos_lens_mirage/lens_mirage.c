@@ -177,6 +177,7 @@ static void mirage_evaluate(uint64_t now, bool active)
                                                 (uint32_t)(PF_WINDOW_US / 1000ull)),
         .bus_yield_permil = yield,
         .window_ms = (uint32_t)(PF_WINDOW_US / 1000ull),
+        .now_us = now,
     };
     pf_verdict_t v;
     pf_evaluate(&s_engine, &ctx, &v);
@@ -192,6 +193,14 @@ static void mirage_evaluate(uint64_t now, bool active)
      * verdict is a finding: an ordinary street meets a new network now and
      * then, and that is not an attack coming back. */
     s_last_new_us = (v.score >= 45u) ? s_window.last_new_us : 0u;
+    /* A fixed list invents nothing after its first second, and is still
+     * being sent: for that finding "last heard doing it" is the newest
+     * beacon of one of its names, or the card would call a flood that is
+     * running STOPPED. */
+    if (v.score >= 45u && (v.notes & PF_NOTE_STANDING) &&
+        v.standing_last_us > s_last_new_us) {
+        s_last_new_us = v.standing_last_us;
+    }
 }
 
 /* Judged while NOT holding the radio: on the analytics task, a few times a
@@ -284,7 +293,7 @@ bool pharos_lens_mirage_report(char *buf, size_t cap, prt_redact_t redact, uint3
     prt_u32(&w, "new_per_min_x10", v.new_per_min_x10);
     prt_u32(&w, "ephemeral_permil", v.ephemeral_permil);
     prt_u32(&w, "synthetic_permil", v.synthetic_permil);
-    prt_str(&w, "advice", pf_band_advice(v.band));
+    prt_str(&w, "advice", pf_advice(&v));
     prt_obj_end(&w);
     prt_obj_end(&w);
     return prt_finish(&w);
@@ -343,7 +352,7 @@ static bool k_mirage_display(struct pharos_lens_display *o)
     snprintf(o->band, sizeof(o->band), "%s", pf_band_name(v.band));
     snprintf(o->detail, sizeof(o->detail), "%u names  ceil %u",
              (unsigned)v.distinct_ssids, v.ceiling);
-    snprintf(o->advice, sizeof(o->advice), "%s", pf_band_advice(v.band));
+    snprintf(o->advice, sizeof(o->advice), "%s", pf_advice(&v));
     o->score = v.score; o->ceiling = v.ceiling; o->has_score = true;
     /* WHY it thinks so, on the glass. The engine has computed these families
      * all along; nothing was carrying them to the face, so this lens lit no

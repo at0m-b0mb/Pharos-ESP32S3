@@ -30,6 +30,11 @@
 extern "C" {
 #endif
 
+/* How many radios of one name are judged together. A name carried by more
+ * than this (a campus, a stadium) is judged on the sixteen that matter -
+ * the weakest, the strongest and the ones whose address stands out - and
+ * not on whichever sixteen the table happens to hold first: see
+ * pick_members() in pharos_twin.c. */
 #define PT_MAX_GROUP   16
 #define PT_MAX_PROFILE 32
 

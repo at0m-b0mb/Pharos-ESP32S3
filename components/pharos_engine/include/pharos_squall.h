@@ -60,7 +60,9 @@ extern "C" {
 #endif
 
 #define PQ_MAX_CHANNELS 14
-#define PQ_HISTORY 8 /* dwells remembered per channel */
+/* Dwells remembered per channel. Every figure a channel is graded on is
+ * taken over these and nothing older - see pq_state_table_t. */
+#define PQ_HISTORY 8
 
 /* A channel must be visited at least this many times before it may be graded.
  * One bad visit is a sample, not a finding. */
@@ -121,6 +123,8 @@ typedef struct {
     uint16_t fcs_fail;
 } pq_dwell_t;
 
+/* A channel's figures, summed over the visits still remembered (at most
+ * PQ_HISTORY of them): `visits` is how many that is. */
 typedef struct {
     bool in_use;
     uint8_t channel;
@@ -136,9 +140,36 @@ typedef struct {
     uint8_t severity;    /* 0..100 for this channel   */
 } pq_channel_t;
 
+/* One remembered visit: what it added to the sums, so that it can be taken
+ * out again when a newer one replaces it. */
+typedef struct {
+    uint16_t dwell_ms;
+    uint16_t frames;
+    uint16_t retries;
+    uint16_t fcs_fail;
+    uint16_t busy_permil;
+    int8_t noise_floor;
+} pq_visit_t;
+
+/* THE TABLE REMEMBERS THE LAST PQ_HISTORY VISITS TO A CHANNEL AND NO MORE.
+ *
+ * It used to add every visit to sums that were never taken down, and it is
+ * primed once per boot. A jam is "almost nothing decodes and most of what
+ * arrives is broken", so after an hour of ordinary air a total jam had to
+ * outweigh that whole hour before either became true - about five hours -
+ * and after it ended the channel went on reading as jammed until healthy
+ * traffic had outvoted it in turn. The device got slower to see a jam every
+ * minute it had been switched on.
+ *
+ * A jam is a condition of the air NOW. So a channel is graded on its last
+ * few visits: how long it takes to see one no longer depends on how long
+ * the device has been running, and one that has stopped is gone within the
+ * same few visits. */
 typedef struct {
     pq_channel_t ch[PQ_MAX_CHANNELS + 1];
     unsigned n_seen;
+    pq_visit_t hist[PQ_MAX_CHANNELS + 1][PQ_HISTORY];
+    uint8_t hist_at[PQ_MAX_CHANNELS + 1]; /* where the next visit goes */
 } pq_state_table_t;
 
 typedef struct {
@@ -162,7 +193,8 @@ typedef struct {
 
 void pq_reset(pq_state_table_t *t);
 
-/* Feed one completed channel visit. */
+/* Feed one completed channel visit. It replaces the oldest one remembered
+ * for that channel once PQ_HISTORY are held. */
 void pq_observe(pq_state_table_t *t, const pq_dwell_t *d);
 
 void pq_evaluate(const pq_state_table_t *t, const pq_context_t *ctx, pq_verdict_t *out);

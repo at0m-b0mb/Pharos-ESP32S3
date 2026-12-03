@@ -9,6 +9,11 @@ static uint8_t clamp8(int v, int lo, int hi)
     return (uint8_t)v;
 }
 
+/* How many times a network must be heard before it is graded at all. The
+ * table uses the same number to tell a row that has been established from
+ * one that has only been glimpsed. */
+#define GATE_BEACONS 3u
+
 static pc_grade_t grade_of(uint8_t score)
 {
     if (score >= 95) return PC_GRADE_A_PLUS;
@@ -35,7 +40,7 @@ void pc_grade(const pc_ap_t *ap, pc_verdict_t *out)
      * a transition-mode network may have been heard on its weaker half, and
      * a hidden network says almost nothing on its first frame. Below three
      * beacons the engine declines to grade rather than guessing. */
-    if (ap->beacons < 3) {
+    if (ap->beacons < GATE_BEACONS) {
         out->notes |= PC_NOTE_THIN;
         out->grade = PC_GRADE_UNGRADED;
         out->headline = "Heard too briefly to grade - stay in range";
@@ -44,6 +49,11 @@ void pc_grade(const pc_ap_t *ap, pc_verdict_t *out)
 
     if (ap->hidden) {
         out->notes |= PC_NOTE_HIDDEN;
+    }
+    if (ap->dropped && ap->two_way >= 2u) {
+        /* The stronger posture keeps coming back and keeps being
+         * contradicted: see pc_ap_observe(). */
+        out->notes |= PC_NOTE_TWO_SENDERS;
     }
 
     const bool has_rsn = ap->rsn.has_rsn;
@@ -257,6 +267,128 @@ int pc_compare(const pc_ap_t *a, const pc_verdict_t *va,
 
 /* ---- the table; see pharos_census.h ----------------------------------- */
 
+/* Write a posture into the row, given as the frame flags that describe it. */
+static void posture_set(pc_ap_t *ap, uint8_t rf, uint8_t sf)
+{
+    const bool has_rsn = (rf & PHAROS_RSN_F_PRESENT) != 0;
+    const bool wpa1 = (sf & PHAROS_SEC_F_WPA1_IE) != 0;
+    const bool tkip = (sf & PHAROS_SEC_F_TKIP) != 0;
+    const bool ccmp = (sf & PHAROS_SEC_F_CCMP) != 0;
+
+    ap->privacy = (rf & PHAROS_RSN_F_PRIVACY) != 0; /* the capability bit */
+    ap->rsn.has_rsn = has_rsn;
+    ap->rsn.mfp_capable  = has_rsn && (rf & PHAROS_RSN_F_MFP_CAPABLE) != 0;
+    ap->rsn.mfp_required = has_rsn && (rf & PHAROS_RSN_F_MFP_REQUIRED) != 0;
+    ap->rsn.has_sae = has_rsn && (rf & PHAROS_RSN_F_SAE) != 0;
+    ap->rsn.has_psk = has_rsn && (rf & PHAROS_RSN_F_PSK) != 0;
+    ap->rsn.has_owe = has_rsn && (rf & PHAROS_RSN_F_OWE) != 0;
+    ap->akm_8021x = has_rsn && (sf & PHAROS_SEC_F_AKM_8021X) != 0;
+    ap->wpa1_ie = wpa1;
+    /* The ciphers, from whichever element offers them. WPA/WPA2 mixed mode
+     * is an RSN element with CCMP and a legacy WPA element with TKIP: a
+     * client may still join under the second, so TKIP there is TKIP on
+     * offer. An RSN element whose list was not read is taken as CCMP, as
+     * before; a legacy element alone is not given the benefit. */
+    ap->tkip_pairwise = (has_rsn || wpa1) && tkip;
+    ap->ccmp_pairwise = (has_rsn && (ccmp || !tkip)) || (wpa1 && ccmp);
+
+    ap->pos_rsn = rf;
+    ap->pos_sec = sf;
+    ap->pos_known = true;
+    ap->alt_n = 0;
+}
+
+/* The kind of protection a posture is: none, WEP, original WPA, RSN. */
+static unsigned posture_kind(uint8_t rf, uint8_t sf)
+{
+    if (rf & PHAROS_RSN_F_PRESENT) return 3;
+    if (sf & PHAROS_SEC_F_WPA1_IE) return 2;
+    if (rf & PHAROS_RSN_F_PRIVACY) return 1;
+    return 0;
+}
+
+/* Does this posture ask for less than the one the row holds? The kind of
+ * protection decides first. Within one kind it is the grade - the same one
+ * the operator is shown, so "weaker" here cannot disagree with the list.
+ * A posture that cannot be graded is never called weaker: not knowing is
+ * not a reason to take protection away. */
+static bool posture_weaker(const pc_ap_t *ap, uint8_t rf, uint8_t sf)
+{
+    const unsigned held = posture_kind(ap->pos_rsn, ap->pos_sec);
+    const unsigned heard = posture_kind(rf, sf);
+    if (held != heard) {
+        return heard < held;
+    }
+    pc_ap_t a = *ap, b = *ap;
+    posture_set(&a, ap->pos_rsn, ap->pos_sec);
+    posture_set(&b, rf, sf);
+    a.beacons = b.beacons = GATE_BEACONS;
+    pc_verdict_t va, vb;
+    pc_grade(&a, &va);
+    pc_grade(&b, &vb);
+    return va.grade != PC_GRADE_UNGRADED && vb.grade != PC_GRADE_UNGRADED &&
+           vb.score < va.score;
+}
+
+/* What one weaker beacon weighs against the beacons that still agree with
+ * the row: each of those takes one back. So three weaker beacons in a row
+ * are believed at once, one in five within a couple of seconds, and fewer
+ * than one in sixteen never - which is what keeps a single damaged frame,
+ * or one every few minutes, from mattering. */
+#define POSTURE_STEP 16u
+
+/* One frame's posture against the row's. See the note in pharos_census.h. */
+static void posture_hear(pc_ap_t *ap, uint8_t rf, uint8_t sf, bool probe_resp)
+{
+    if (!ap->pos_known) {
+        posture_set(ap, rf, sf);
+        return;
+    }
+    if (rf == ap->pos_rsn && sf == ap->pos_sec) {
+        if (!ap->alt_n) {
+            return;
+        }
+        if (ap->alt_weaker) {
+            ap->alt_n--;
+        } else {
+            /* A run of something stronger, broken by the row's own posture.
+             * After a drop that is the old posture still on the air beside
+             * the new one: two transmitters, not one that changed. */
+            ap->alt_n = 0;
+            if (ap->dropped && ap->two_way < 0xFFu) {
+                ap->two_way++;
+            }
+        }
+        return;
+    }
+
+    const bool weaker = posture_weaker(ap, rf, sf);
+    if (weaker && probe_resp) {
+        return;
+    }
+    if (!ap->alt_n || rf != ap->alt_rsn || sf != ap->alt_sec || weaker != ap->alt_weaker) {
+        ap->alt_rsn = rf;
+        ap->alt_sec = sf;
+        ap->alt_weaker = weaker;
+        ap->alt_n = 0;
+    }
+    if (weaker) {
+        ap->alt_n = (uint8_t)(ap->alt_n + POSTURE_STEP);
+        if (ap->alt_n >= PC_POSTURE_BEACONS * POSTURE_STEP) {
+            posture_set(ap, rf, sf);
+            ap->dropped = true;
+            ap->two_way = 0;
+        }
+    } else {
+        ap->alt_n++;
+        if (ap->alt_n >= (ap->dropped ? PC_REGAIN_BEACONS : PC_POSTURE_BEACONS)) {
+            posture_set(ap, rf, sf);
+            ap->dropped = false;
+            ap->two_way = 0;
+        }
+    }
+}
+
 void pc_ap_observe(pc_ap_t *ap, const pharos_ev_dot11_t *f)
 {
     if (!ap || !f) {
@@ -270,7 +402,6 @@ void pc_ap_observe(pc_ap_t *ap, const pharos_ev_dot11_t *f)
     if (f->ie_count) {
         ap->ie_count = f->ie_count;
     }
-    ap->privacy = (f->rsn_flags & PHAROS_RSN_F_PRIVACY) != 0; /* the capability bit */
     if (f->ssid_len) {
         const uint8_t n = f->ssid_len > PC_SSID_MAX ? PC_SSID_MAX : f->ssid_len;
         memcpy(ap->ssid, f->ssid, n);
@@ -280,21 +411,10 @@ void pc_ap_observe(pc_ap_t *ap, const pharos_ev_dot11_t *f)
     } else if (ap->ssid_len == 0) {
         ap->hidden = true; /* beaconing without a name */
     }
-    if (f->rsn_flags & PHAROS_RSN_F_PRESENT) {
-        ap->rsn.has_rsn = true;
-        ap->rsn.mfp_capable  = (f->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE) != 0;
-        ap->rsn.mfp_required = (f->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) != 0;
-        ap->rsn.has_sae = (f->rsn_flags & PHAROS_RSN_F_SAE) != 0;
-        ap->rsn.has_psk = (f->rsn_flags & PHAROS_RSN_F_PSK) != 0;
-        ap->rsn.has_owe = (f->rsn_flags & PHAROS_RSN_F_OWE) != 0;
-        ap->tkip_pairwise = (f->sec_flags & PHAROS_SEC_F_TKIP) != 0;
-        ap->ccmp_pairwise = (f->sec_flags & PHAROS_SEC_F_CCMP) != 0 ||
-                            !(f->sec_flags & PHAROS_SEC_F_TKIP);
-        ap->akm_8021x = (f->sec_flags & PHAROS_SEC_F_AKM_8021X) != 0;
-    }
-    if (f->sec_flags & PHAROS_SEC_F_WPA1_IE) {
-        ap->wpa1_ie = true;
-    }
+    posture_hear(ap, (uint8_t)(f->rsn_flags & (uint8_t)~PHAROS_RSN_F_WPS), f->sec_flags,
+                 f->subtype == PHAROS_ST_PROBE_RESP);
+    /* Sticky: some routers put WPS in their probe responses and not their
+     * beacons (or the reverse), so its absence from one frame says nothing. */
     if (f->rsn_flags & PHAROS_RSN_F_WPS) {
         ap->wps_present = true;
     }
@@ -313,6 +433,61 @@ unsigned pc_table_find(const pc_ap_t *aps, unsigned n, const uint8_t bssid[6])
     return n;
 }
 
+/* Does another graded row carry this row's name? */
+static bool shares_a_name(const pc_ap_t *aps, unsigned n, unsigned i)
+{
+    if (!aps[i].ssid_len) {
+        return false;
+    }
+    for (unsigned k = 0; k < n; k++) {
+        if (k != i && aps[k].beacons >= GATE_BEACONS &&
+            aps[k].ssid_len == aps[i].ssid_len &&
+            memcmp(aps[k].ssid, aps[i].ssid, aps[i].ssid_len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The row a full table gives up. The order, and why, is in the note on
+ * pc_table_admit() in the header. */
+static unsigned table_victim(const pc_ap_t *aps, const uint64_t *last_us, unsigned n,
+                             unsigned cap)
+{
+    unsigned thin = 0, thin_at = n;
+    for (unsigned i = 0; i < n; i++) {
+        if (aps[i].beacons < GATE_BEACONS) {
+            thin++;
+            if (thin_at == n || last_us[i] < last_us[thin_at]) {
+                thin_at = i;
+            }
+        }
+    }
+    if (thin > cap / 4u) {
+        return thin_at;
+    }
+    unsigned single_at = n, group_at = n;
+    for (unsigned i = 0; i < n; i++) {
+        if (aps[i].beacons < GATE_BEACONS) {
+            continue;
+        }
+        unsigned *at = shares_a_name(aps, n, i) ? &group_at : &single_at;
+        if (*at == n || last_us[i] < last_us[*at]) {
+            *at = i;
+        }
+    }
+    const unsigned graded_at = (single_at < n) ? single_at : group_at;
+    if (graded_at == n) {
+        return (thin_at < n) ? thin_at : 0u;
+    }
+    /* A glimpsed row that has waited longer than the graded one is not
+     * still arriving: it goes, as it always did. */
+    if (thin_at < n && last_us[thin_at] < last_us[graded_at]) {
+        return thin_at;
+    }
+    return graded_at;
+}
+
 unsigned pc_table_admit(pc_ap_t *aps, uint64_t *last_us, unsigned *n, unsigned cap,
                         const uint8_t bssid[6], uint64_t now_us)
 {
@@ -324,12 +499,7 @@ unsigned pc_table_admit(pc_ap_t *aps, uint64_t *last_us, unsigned *n, unsigned c
         if (*n < cap) {
             i = (*n)++;
         } else {
-            i = 0;
-            for (unsigned k = 1; k < *n; k++) {
-                if (last_us[k] < last_us[i]) {
-                    i = k;
-                }
-            }
+            i = table_victim(aps, last_us, *n, cap);
         }
         memset(&aps[i], 0, sizeof(aps[i]));
         memcpy(aps[i].bssid, bssid, 6);

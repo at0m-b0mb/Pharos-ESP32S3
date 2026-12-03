@@ -63,7 +63,9 @@ bool pharos_dot11_body_is_ie_chain(uint8_t subtype);
 bool pharos_dot11_parse_header(const uint8_t *buf, size_t len, pharos_ev_dot11_t *out);
 
 /* Reason or status code for the subtypes that carry one, appended to the
- * event by the caller. Returns false when the frame carries none. */
+ * event by the caller. Returns false when the frame carries none - or
+ * carries one this receiver cannot read: a frame with the Protected bit set
+ * is ciphertext from the end of the header on. */
 bool pharos_dot11_reason(const uint8_t *buf, size_t len, const pharos_ev_dot11_t *hdr,
                          uint16_t *out_reason);
 
@@ -73,9 +75,9 @@ bool pharos_dot11_reason(const uint8_t *buf, size_t len, const pharos_ev_dot11_t
  * by the client, and Pharos reports the attempt rather than an outage. */
 typedef struct {
     bool has_rsn;
-    bool mfp_capable; /* RSN capabilities bit 6 */
-    bool mfp_required; /* RSN capabilities bit 7 */
-    bool has_sae;      /* WPA3-Personal AKM present  */
+    bool mfp_capable; /* RSN capabilities bit 7 (MFPC) */
+    bool mfp_required; /* RSN capabilities bit 6 (MFPR) */
+    bool has_sae;      /* WPA3-Personal AKM present (SAE, SAE-EXT-KEY, FT forms) */
     bool has_psk;      /* WPA2-PSK AKM present       */
     bool has_owe;      /* Opportunistic Wireless Encryption */
     bool has_8021x;    /* an enterprise AKM (802.1X / FT / SHA-256 variants) */
@@ -102,6 +104,22 @@ bool pharos_dot11_privacy(const uint8_t *body, size_t len);
  * security dropping. */
 bool pharos_dot11_has_vendor_ie(const uint8_t *body, size_t len, size_t start,
                                 const uint8_t oui[3], uint8_t type);
+
+/* The pairwise ciphers offered by the original WPA element (vendor element
+ * 00-50-F2 type 1), from `start`. Returns true when that element is there,
+ * whatever it offers.
+ *
+ * It matters apart from the RSN element because of mixed mode: an access
+ * point that offers WPA2 with CCMP in its RSN element and WPA with TKIP in
+ * this one still lets a client join under TKIP. Only the PAIRWISE list is
+ * read. The group cipher is TKIP in nearly every mixed-mode network and says
+ * nothing about what a client may negotiate for its own traffic.
+ *
+ * An element that stops after its version, or after the group cipher, is
+ * offering the default, which the WPA specification makes TKIP. One that
+ * stops anywhere else was cut short, and sets neither flag. */
+bool pharos_dot11_wpa1_pairwise(const uint8_t *body, size_t len, size_t start,
+                                bool *tkip, bool *ccmp);
 
 /* Locates one information element in a beacon/probe-response body. Returns a
  * pointer to the element payload and sets *out_len, or NULL. */

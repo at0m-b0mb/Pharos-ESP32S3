@@ -113,29 +113,41 @@ bool pv_kind_is_separated(pv_kind_t k)
  * it. Only the UUIDs that belong to a tracker maker and to nothing else:
  * 0xFEAA is left out on purpose, because a listed 0xFEAA is every shop
  * beacon and the frame type that tells them apart is in the service data. */
-static void note_listed_uuid(pv_kind_t *best, uint16_t uuid)
+static bool note_listed_uuid(pv_kind_t *best, uint16_t uuid)
 {
     switch (uuid) {
     case 0xFEED: case 0xFEEC: case 0xFD84:
         note_kind(best, PV_KIND_TILE);
-        break;
+        return true;
     case 0xFD5A:
         note_kind(best, PV_KIND_SMARTTAG);
-        break;
+        return true;
     case 0xFE33: case 0xFE65:
         note_kind(best, PV_KIND_CHIPOLO);
-        break;
+        return true;
     default:
-        break;
+        return false;
     }
 }
 
-pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
+/* The walk, and with it whether the frame says its owner is near.
+ *
+ * `near` is a tracker element making that statement in its published shape;
+ * `bare` is a tracker element that does not make it. The frame as a whole
+ * says "owner near" only when something in it does and nothing in it is a
+ * tracker signature without the claim - the same rule as the kind itself: a
+ * benign-looking element must not cover for what sits beside it. See
+ * PV_OWNER_NEAR_CAP. */
+static pv_kind_t classify(const uint8_t *data, uint8_t len, bool *owner_near)
 {
+    if (owner_near) {
+        *owner_near = false;
+    }
     if (!data || len < 3) {
         return PV_KIND_UNKNOWN;
     }
     pv_kind_t best = PV_KIND_UNKNOWN;
+    bool near = false, bare = false;
     /* Walk the AD structures: [len][type][payload...] */
     uint8_t i = 0;
     while (i + 1u < len) {
@@ -170,6 +182,14 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
                             whole && mlen == PV_FINDMY_SEPARATED_LEN;
                         note_kind(&best, separated ? PV_KIND_FINDMY_LOST
                                                    : PV_KIND_FINDMY);
+                        /* The short message, whole, is the tag saying its
+                         * owner is near. Any other length says nothing of
+                         * the kind. */
+                        if (whole && mlen == PV_FINDMY_NEARBY_LEN) {
+                            near = true;
+                        } else if (!separated) {
+                            bare = true;
+                        }
                     }
                     if (!whole) {
                         break;
@@ -180,6 +200,7 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
                  * end of element. Still Find My, by the same honest reading. */
                 if ((uint8_t)(q + 1u) == plen && p[q] == 0x12) {
                     note_kind(&best, PV_KIND_FINDMY);
+                    bare = true;
                 }
                 /* Other Apple traffic - phones, buds. KEEP WALKING.
                  *
@@ -241,6 +262,7 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
                 }
                 if (!needle[m]) {
                     note_kind(&best, PV_KIND_PEBBLEBEE);
+                    bare = true;
                     break;
                 }
             }
@@ -268,13 +290,17 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
              * that names its service without attaching data to it was
              * invisible. */
             for (uint8_t k = 0; (uint8_t)(k + 1u) < plen; k = (uint8_t)(k + 2u)) {
-                note_listed_uuid(&best,
-                                 (uint16_t)(p[k] | ((uint16_t)p[k + 1u] << 8)));
+                if (note_listed_uuid(&best, (uint16_t)(p[k] |
+                                                       ((uint16_t)p[k + 1u] << 8)))) {
+                    bare = true;
+                }
             }
         } else if (type == 0x16 && plen >= 2) {
             /* Service data: a 16-bit UUID, little-endian, then its bytes. */
             const uint16_t uuid = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
-            note_listed_uuid(&best, uuid);
+            if (note_listed_uuid(&best, uuid)) {
+                bare = true;
+            }
             /* THE CROSS-VENDOR TRACKER ADVERTISEMENT. See PV_KIND_GENERIC
              * and the note on what "separated" is read from. The network
              * number names it when it is there; the owner bit counts only
@@ -283,6 +309,13 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
             if (uuid == PV_DULT_UUID) {
                 const uint8_t net = plen >= 3 ? p[2] : 0u;
                 const bool away = plen >= 4 && (p[3] & 0x01u) == 0u;
+                /* The owner byte, present, with its bit set: the tag's own
+                 * statement that its owner is near. Absent, it says nothing. */
+                if (plen >= 4 && !away) {
+                    near = true;
+                } else if (!away) {
+                    bare = true;
+                }
                 if (net == PV_DULT_NET_APPLE) {
                     note_kind(&best, away ? PV_KIND_FINDMY_LOST : PV_KIND_FINDMY);
                 } else if (net == PV_DULT_NET_GOOGLE) {
@@ -295,6 +328,7 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
             }
             if (uuid == 0xFD44 || uuid == 0xFD43) {
                 note_kind(&best, PV_KIND_FINDMY); /* Apple service data */
+                bare = true;
             }
             /* GOOGLE FIND MY DEVICE, AND THE BEACON IT IS EASILY MISTAKEN FOR.
              *
@@ -323,13 +357,38 @@ pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
                         note_kind(&best, PV_KIND_FINDMY_GOOGLE_LOST);
                     } else {
                         note_kind(&best, PV_KIND_FINDMY_GOOGLE);
+                        bare = true;
                     }
                 }
             }
         }
         i = (uint8_t)(i + 1u + l);
     }
+    if (owner_near) {
+        *owner_near = near && !bare && !pv_kind_is_separated(best);
+    }
     return best;
+}
+
+pv_kind_t pv_classify(const uint8_t *data, uint8_t len)
+{
+    return classify(data, len, NULL);
+}
+
+bool pv_tag_is_follower(const pv_tag_t *t)
+{
+    return t && t->n_locales >= 2u && !t->owner_near;
+}
+
+/* How many places a tag counts for when tags are weighed against each
+ * other: the order of the list, and which entry makes way in a full table.
+ * A tag beside its owner is not a candidate for "travelling with you", so
+ * its places are not evidence to be ranked first or protected from a
+ * newcomer - and without this, a day of the operator's own tag changing its
+ * address would fill the table with entries nothing could displace. */
+static unsigned places_as_evidence(const pv_tag_t *t)
+{
+    return (t->owner_near && t->n_locales > 1u) ? 1u : t->n_locales;
 }
 
 /* ---- locales ---------------------------------------------------------- */
@@ -396,11 +455,59 @@ static void locale_take_slot(pv_state_t *s, unsigned slot, const uint32_t *sig)
     s->cur_locale = slot;
 }
 
+/* ---- held sightings: see PV_HELD_OPEN ----------------------------------
+ *
+ * Only a caller that hands in windows ever sets these marks, so for one
+ * that feeds the landscape as it stands every function here finds nothing
+ * to do. */
+
+/* What these marks stood for was heard at place `slot`. */
+static void held_credit(pv_state_t *s, unsigned slot, uint8_t which)
+{
+    const uint8_t bit = (uint8_t)(1u << (slot & 7u));
+    for (unsigned i = 0; i < PV_MAX_TAGS; i++) {
+        pv_tag_t *t = &s->tags[i];
+        if (!t->in_use || !(t->held & which)) {
+            continue;
+        }
+        t->held = (uint8_t)(t->held & ~which);
+        if (!(t->locale_mask & bit)) {
+            t->locale_mask |= bit;
+            t->n_locales = (uint8_t)popcount8(t->locale_mask);
+        }
+    }
+}
+
+/* What these marks stood for was heard nowhere that can be named. */
+static void held_drop(pv_state_t *s, uint8_t which)
+{
+    for (unsigned i = 0; i < PV_MAX_TAGS; i++) {
+        s->tags[i].held = (uint8_t)(s->tags[i].held & ~which);
+    }
+}
+
+/* The window just closed: what was heard in it now waits as `as`. */
+static void held_close(pv_state_t *s, uint8_t as)
+{
+    for (unsigned i = 0; i < PV_MAX_TAGS; i++) {
+        pv_tag_t *t = &s->tags[i];
+        if (t->held & PV_HELD_OPEN) {
+            t->held = (uint8_t)((t->held & ~PV_HELD_OPEN) | as);
+        }
+    }
+}
+
 void pv_observe_locale_wide(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
                             uint64_t t_us)
 {
-    if (!s || !sig || sig_bits(sig) < PV_LOCALE_MIN_BITS) {
-        return; /* nothing, or next to nothing, to recognise a place by */
+    if (!s || !sig) {
+        return;
+    }
+    if (sig_bits(sig) < PV_LOCALE_MIN_BITS) {
+        /* Nothing, or next to nothing, to recognise a place by - so nowhere
+         * to say its sightings were. */
+        held_drop(s, PV_HELD_OPEN);
+        return;
     }
     if (s->first_us == 0) {
         s->first_us = t_us;
@@ -409,15 +516,21 @@ void pv_observe_locale_wide(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
     memcpy(s->cur_sig, sig, sizeof(s->cur_sig));
 
     if (s->n_locales == 0) {
+        /* The first place is whatever this window heard, tags included. */
         memcpy(s->locale_sig[0], sig, sizeof(s->locale_sig[0]));
         s->n_locales = 1;
         s->cur_locale = 0;
+        held_credit(s, 0, PV_HELD_OPEN);
         return;
     }
     /* Measured from where this place began, not from the last window: a
      * walk turns the landscape over a little at a time. */
     if (sig_same_place(s->locale_sig[s->cur_locale], sig)) {
+        /* Still here. So the window before this one was here too, and so
+         * was a lone window that read otherwise. This one waits its turn. */
         s->pend_n = 0;
+        held_credit(s, s->cur_locale, PV_HELD_HERE | PV_HELD_MOVE);
+        held_close(s, PV_HELD_HERE);
         return;
     }
 
@@ -426,18 +539,34 @@ void pv_observe_locale_wide(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
     if (s->pend_n && sig_same_place(s->pend_sig, sig)) {
         s->pend_n++;
     } else {
+        /* A different somewhere from the last one: that one was passed
+         * through, and nothing heard on the way is carried to wherever
+         * this leads. */
+        if (s->pend_n) {
+            held_drop(s, PV_HELD_HERE | PV_HELD_MOVE);
+        }
         memcpy(s->pend_sig, sig, sizeof(s->pend_sig));
         s->pend_n = 1;
     }
     if (s->pend_n < PV_LOCALE_CONFIRM) {
+        held_close(s, PV_HELD_MOVE);
         return;
     }
     s->pend_n = 0;
+    /* A move, and this window is the one that settles it: what was heard in
+     * THIS one was heard at the new place. The windows before it are the
+     * ones the door was in. The last that still read as the old place may
+     * hold tags from either side; so may the first that read as the new
+     * one, when a quiet house gives way to a busy street within it and the
+     * neighbour's tag was heard from the hall. Neither is evidence of being
+     * anywhere new, and a tag that did come along is in this window too. */
+    held_drop(s, PV_HELD_HERE | PV_HELD_MOVE);
 
     /* Have we been here before? */
     for (unsigned i = 0; i < s->n_locales; i++) {
         if (i != s->cur_locale && sig_same_place(s->locale_sig[i], sig)) {
             s->cur_locale = i;
+            held_credit(s, i, PV_HELD_OPEN);
             return;
         }
     }
@@ -448,13 +577,21 @@ void pv_observe_locale_wide(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
         /* Ring over the oldest rather than stop noticing movement. */
         locale_take_slot(s, (s->cur_locale + 1u) % PV_MAX_LOCALES, sig);
     }
+    held_credit(s, s->cur_locale, PV_HELD_OPEN);
 }
 
 void pv_observe_locale_swept(pv_state_t *s, const uint32_t sig[PV_SIG_WORDS],
                              uint16_t swept_permil, uint64_t t_us)
 {
+    if (!s) {
+        return;
+    }
+    s->windowed = true;
     if (swept_permil < PV_LOCALE_SWEPT_MIN_PERMIL) {
-        return; /* one channel's neighbours are not a place */
+        /* One channel's neighbours are not a place, and what was heard
+         * while camped there cannot be said to have been anywhere. */
+        held_drop(s, PV_HELD_OPEN);
+        return;
     }
     pv_observe_locale_wide(s, sig, t_us);
 }
@@ -474,7 +611,8 @@ void pv_observe_adv(pv_state_t *s, const uint8_t addr[6], uint8_t addr_type,
     if (!s || !addr) {
         return;
     }
-    const pv_kind_t kind = pv_classify(data, len);
+    bool says_near = false;
+    const pv_kind_t kind = classify(data, len, &says_near);
     if (kind == PV_KIND_UNKNOWN) {
         return; /* not a tracker we can name; phones and laptops are not this */
     }
@@ -486,6 +624,19 @@ void pv_observe_adv(pv_state_t *s, const uint8_t addr[6], uint8_t addr_type,
      * table is a candidate for "travelling with you", and a supermarket shelf
      * accused of following somebody is the worst thing this lens could say. */
     if (kind == PV_KIND_EDDYSTONE) {
+        return;
+    }
+    /* Nor is a Flipper, nor a serial bridge. Remembered as heard, for the
+     * two notes that say so, and kept out of the table: see
+     * PV_TOOL_HEARD_US. A frame that carries a tracker signature as well is
+     * classified as the tracker and does not come this way. */
+    if (kind == PV_KIND_FLIPPER || kind == PV_KIND_SERIAL) {
+        const uint64_t at = t_us ? t_us : 1u;
+        if (kind == PV_KIND_FLIPPER) {
+            s->flipper_us = at;
+        } else {
+            s->serial_us = at;
+        }
         return;
     }
     if (s->first_us == 0) {
@@ -546,8 +697,10 @@ void pv_observe_adv(pv_state_t *s, const uint8_t addr[6], uint8_t addr_type,
                  * minutes was evicted by the 33rd stranger in a crowded
                  * cafe: the tag known longest is the one most worth
                  * keeping, silent or not. */
-                if (c->n_locales < w->n_locales ||
-                    (c->n_locales == w->n_locales &&
+                const unsigned cp = places_as_evidence(c);
+                const unsigned wp = places_as_evidence(w);
+                if (cp < wp ||
+                    (cp == wp &&
                      (c->first_us > w->first_us ||
                       (c->first_us == w->first_us && c->last_us < w->last_us)))) {
                     worst = i;
@@ -557,7 +710,7 @@ void pv_observe_adv(pv_state_t *s, const uint8_t addr[6], uint8_t addr_type,
              * about the room, and the operator should know the list is a
              * sample rather than a census. */
             s->full = true;
-            if (!found || s->tags[worst].n_locales >= 2u) {
+            if (!found || places_as_evidence(&s->tags[worst]) >= 2u) {
                 /* Everything here is already evidence. Refusing to record a
                  * new arrival is the lesser harm; overwriting a device that
                  * has followed you across two places is not. */
@@ -594,12 +747,23 @@ void pv_observe_adv(pv_state_t *s, const uint8_t addr[6], uint8_t addr_type,
     if (!pv_kind_is_separated(tag->kind)) {
         tag->kind = kind;
     }
+    /* "My owner is near" has to be said every time. A tag that has once
+     * advertised without it - or as separated - does not earn the allowance
+     * back by saying it later. */
+    if (tag->sightings == 0) {
+        tag->owner_near = says_near;
+    } else if (!says_near) {
+        tag->owner_near = false;
+    }
     tag->sightings++;
     tag->last_us = t_us;
     if (rssi > tag->best_rssi) {
         tag->best_rssi = rssi;
     }
-    if (s->n_locales) {
+    if (s->windowed) {
+        /* Where this was heard is not known until its window closes. */
+        tag->held |= PV_HELD_OPEN;
+    } else if (s->n_locales) {
         const uint8_t bit = (uint8_t)(1u << (s->cur_locale & 7u));
         if (!(tag->locale_mask & bit)) {
             tag->locale_mask |= bit;
@@ -681,6 +845,16 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
     if (s->n_known) {
         out->notes |= PV_NOTE_KNOWN;
     }
+    /* A Flipper or a serial bridge heard lately. Their own clocks: they are
+     * not in the tag table and do not move the session's. */
+    if (s->flipper_us &&
+        (now_us <= s->flipper_us || now_us - s->flipper_us <= PV_TOOL_HEARD_US)) {
+        out->notes |= PV_NOTE_FLIPPER;
+    }
+    if (s->serial_us &&
+        (now_us <= s->serial_us || now_us - s->serial_us <= PV_TOOL_HEARD_US)) {
+        out->notes |= PV_NOTE_SERIAL;
+    }
 
     uint32_t best = 0;
     for (unsigned i = 0; i < s->n; i++) {
@@ -689,8 +863,13 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
             continue;
         }
         out->n_tags++;
-        if (t->n_locales >= 2) {
+        if (pv_tag_is_follower(t)) {
             out->n_following++;
+        } else if (t->n_locales >= 2) {
+            /* With you, and by its own account with its owner: said, and
+             * not counted as following. See PV_OWNER_NEAR_CAP. */
+            out->n_owner_near++;
+            out->notes |= PV_NOTE_OWNER_NEAR;
         }
 
         /* Score this one. Presence in several locales is the whole argument;
@@ -710,6 +889,9 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
 
         if (pv_kind_is_separated(t->kind)) {
             sc += 6; /* away from its owner: the state that matters */
+        }
+        if (t->owner_near && sc > PV_OWNER_NEAR_CAP) {
+            sc = PV_OWNER_NEAR_CAP; /* beside its owner: seen, and no more */
         }
         sc = clamp_u32(sc, 0, 100);
 
@@ -765,12 +947,13 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
 
 /* Rank key for one tag, highest first. Locales dominate because presence in
  * several PLACES is what separates a tracker following you from one that was
- * simply in the cafe; then how long it has been around; then sightings. */
+ * simply in the cafe; then how long it has been around; then sightings. A
+ * tag beside its owner ranks with the one-place tags, whatever its places. */
 static uint64_t tag_rank(const pv_tag_t *t)
 {
     const uint64_t span = (t->last_us > t->first_us) ? (t->last_us - t->first_us) : 0;
     const uint64_t mins = span / 60000000ull;
-    return ((uint64_t)t->n_locales << 40) |
+    return ((uint64_t)places_as_evidence(t) << 40) |
            ((mins > 0xFFFFFull ? 0xFFFFFull : mins) << 20) |
            (t->sightings > 0xFFFFFu ? 0xFFFFFu : t->sightings);
 }

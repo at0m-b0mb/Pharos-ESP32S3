@@ -60,6 +60,18 @@ typedef struct {
     bool tkip_pairwise;
     bool akm_8021x;        /* enterprise                              */
     pharos_rsn_t rsn;
+    /* How the posture above was arrived at; kept by pc_ap_observe() and
+     * explained there. `pos_*` are the frame flags the row's posture was
+     * read from, `alt_*` another posture being heard on this address and
+     * `alt_n` how much of it; `two_way` counts the times the stronger of
+     * two postures came back after the row had settled on the weaker. */
+    uint8_t pos_rsn, pos_sec;
+    uint8_t alt_rsn, alt_sec;
+    uint8_t alt_n;
+    uint8_t two_way;
+    bool pos_known;
+    bool alt_weaker;
+    bool dropped;
 } pc_ap_t;
 
 typedef enum {
@@ -107,6 +119,10 @@ typedef enum {
 #define PC_NOTE_THIN        (1u << 2) /* fewer than 3 beacons heard      */
 #define PC_NOTE_ENTERPRISE  (1u << 3)
 #define PC_NOTE_OWE         (1u << 4) /* encrypted, but anyone may join  */
+/* Beacons on this one address keep describing two different networks, a
+ * stronger and a weaker. One access point does not do that; two
+ * transmitters wearing one address do. Graded as the weaker. */
+#define PC_NOTE_TWO_SENDERS (1u << 5)
 
 typedef struct {
     uint8_t score;
@@ -142,7 +158,7 @@ int pc_compare(const pc_ap_t *a, const pc_verdict_t *va,
  * in pure C, where the host suite can hold them:
  *
  *   - one frame updates one record (pc_ap_observe);
- *   - a full table gives up the record heard longest ago (pc_table_admit),
+ *   - a full table gives up the record it can best spare (pc_table_admit),
  *     because refusing newcomers is how the copy would be the one left out;
  *   - a record not heard for PC_TABLE_AGE_US leaves (pc_table_age), so the
  *     table describes the air now, and a twin that has gone stops being
@@ -151,12 +167,60 @@ int pc_compare(const pc_ap_t *a, const pc_verdict_t *va,
  * `last_us` runs parallel to `aps`: when each was last heard. */
 #define PC_TABLE_AGE_US 120000000ull
 
+/* WHAT A ROW BELIEVES ABOUT A NETWORK'S PROTECTION, AND FOR HOW LONG.
+ *
+ * A row used to gain protection from any one frame and never lose it: an
+ * access point reconfigured open stayed "WPA2" for as long as it was in
+ * range, and one damaged beacon that seemed to carry an RSN element turned
+ * an open network into "not graded" for good. Now the row holds the posture
+ * the address is beaconing, and changes its mind on evidence:
+ *
+ *   - a beacon asking for LESS than the row holds is believed after
+ *     PC_POSTURE_BEACONS of them heard close together (they need not be
+ *     consecutive: a copy beaconing open beside the genuine access point is
+ *     heard in between its beacons, and must not be outvoted by them);
+ *   - a frame asking for more, or merely for something different, is
+ *     believed after PC_POSTURE_BEACONS in a row;
+ *   - once protection has been dropped, it is believed again only after
+ *     PC_REGAIN_BEACONS in a row, so that a row shared by two transmitters
+ *     reads as the weaker one steadily and not as each in turn;
+ *   - a probe response can add to the posture and can never take away from
+ *     it: it is sent on request, by whoever chooses to answer.
+ *
+ * One stray element and one stray absence therefore change nothing. WPS is
+ * exposure, not protection, and is left as it was: noted once seen. */
+#define PC_POSTURE_BEACONS 3u
+#define PC_REGAIN_BEACONS  30u
+
 /* Apply one beacon or probe response to its record. */
 void pc_ap_observe(pc_ap_t *ap, const pharos_ev_dot11_t *f);
 /* Index of `bssid`, or n when it is not there. */
 unsigned pc_table_find(const pc_ap_t *aps, unsigned n, const uint8_t bssid[6]);
-/* Find or add; stamps last_us. On a full table the least recently heard
- * record is replaced. Returns the index (never fails when cap > 0). */
+/* Find or add; stamps last_us. Returns the index (never fails when cap > 0).
+ *
+ * ON A FULL TABLE, THE ROW THAT GIVES WAY IS CHOSEN BY WHAT IT IS WORTH,
+ * not only by when it was last heard. The least recently heard row used to
+ * go, whatever it was - so fifty made-up networks a second, each heard
+ * once, pushed out the genuine access point on another channel within a
+ * second, while the receiver sat on its copy's channel to confirm the twin.
+ * In order:
+ *
+ *   1. a row heard fewer than three times (never graded), when there are
+ *      more than cap/4 of them, or when it has gone unheard for longer
+ *      than the graded row that would otherwise go. The newest few are
+ *      spared so that a network still being heard for the first time can
+ *      reach three beacons - otherwise two newcomers in a full table
+ *      evict each other for ever, and the copy is the one left out;
+ *   2. a graded row that is alone on its name;
+ *   3. a graded row that shares its name with another graded row - what a
+ *      twin verdict rests on, so it goes last.
+ *
+ * Within each, the least recently heard. Nothing is kept for ever: with
+ * no flood, newcomers still take the place of the stalest rows, and
+ * pc_table_age() still removes what has gone. What this cannot do: on a
+ * table already full of graded rows a flood displaces up to cap/4 of them
+ * (single names first) before it starts recycling its own rows, and more
+ * than cap/4 genuine newcomers arriving in the same instant wait a turn. */
 unsigned pc_table_admit(pc_ap_t *aps, uint64_t *last_us, unsigned *n, unsigned cap,
                         const uint8_t bssid[6], uint64_t now_us);
 /* Drop every record not heard for max_age_us, keeping order. Returns the

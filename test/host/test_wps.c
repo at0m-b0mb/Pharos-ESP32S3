@@ -7,6 +7,7 @@
  * are byte-level fixtures shaped exactly like real beacons, plus a set of
  * malformed ones that must not walk off the end of the buffer.
  */
+#include <stdio.h>
 #include <string.h>
 
 #include "pharos_wps.h"
@@ -213,8 +214,110 @@ static void test_wps_serial_placeholders(void)
     }
 }
 
+#define SEEN_OK(c) CHECK((c), "%s", #c)
+
+/* The beacon and the probe response of one access point, as hostapd builds
+ * them: the beacon says only that WPS is there and configured, the probe
+ * response carries the config methods and the plate. */
+static const uint8_t k_wps_beacon_only[] = {
+    0x00, 0x04, 'H', 'o', 'm', 'e',
+    0xDD, 0x0E, 0x00, 0x50, 0xF2, 0x04,
+    0x10, 0x4A, 0x00, 0x01, 0x10,
+    0x10, 0x44, 0x00, 0x01, 0x02,
+};
+
+static void test_wps_a_quiet_beacon_does_not_close_the_door(void)
+{
+    banner("wps: a beacon with nothing to say leaves the probe response wanted");
+    static const uint8_t ap[6] = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    pwps_seen_t t;
+    pwps_seen_reset(&t);
+    pwps_info_t w;
+
+    SEEN_OK(pwps_seen_want(&t, ap, true));
+    SEEN_OK(pwps_parse(k_wps_beacon_only, (uint16_t)sizeof(k_wps_beacon_only), &w));
+    SEEN_OK(w.present && w.config_methods == 0);
+    SEEN_OK(!pwps_seen_note(&t, ap, &w));        /* nothing to announce      */
+    SEEN_OK(!pwps_seen_want(&t, ap, true));      /* its beacons: not again   */
+    SEEN_OK(pwps_seen_want(&t, ap, false));      /* its probe response: yes  */
+
+    SEEN_OK(pwps_parse(k_archer, (uint16_t)sizeof(k_archer), &w));
+    SEEN_OK(pwps_pin_exposed(&w));
+    SEEN_OK(pwps_seen_note(&t, ap, &w));         /* announced, with the PIN  */
+    SEEN_OK(!pwps_seen_want(&t, ap, false));     /* and that is the end      */
+    SEEN_OK(!pwps_seen_want(&t, ap, true));
+    SEEN_OK(!pwps_seen_note(&t, ap, &w));        /* never twice              */
+}
+
+static void test_wps_a_plate_without_methods_may_be_completed_once(void)
+{
+    banner("wps: a model heard first is completed by the config methods, once");
+    static const uint8_t ap[6] = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x66 };
+    pwps_seen_t t;
+    pwps_seen_reset(&t);
+    pwps_info_t partial;
+    memset(&partial, 0, sizeof(partial));
+    partial.present = true;
+    snprintf(partial.manufacturer, sizeof(partial.manufacturer), "TP-LINK");
+
+    SEEN_OK(pwps_seen_note(&t, ap, &partial));
+    SEEN_OK(!pwps_seen_note(&t, ap, &partial));  /* the same again: no       */
+    SEEN_OK(!pwps_seen_want(&t, ap, true));
+    SEEN_OK(pwps_seen_want(&t, ap, false));
+
+    pwps_info_t full;
+    SEEN_OK(pwps_parse(k_archer, (uint16_t)sizeof(k_archer), &full));
+    SEEN_OK(pwps_seen_note(&t, ap, &full));
+    SEEN_OK(!pwps_seen_want(&t, ap, false));
+}
+
+static void test_wps_a_full_table_keeps_room_for_something_to_say(void)
+{
+    banner("wps: silent access points cannot fill the table against a talker");
+    pwps_seen_t t;
+    pwps_seen_reset(&t);
+    pwps_info_t quiet, full;
+    SEEN_OK(pwps_parse(k_wps_beacon_only, (uint16_t)sizeof(k_wps_beacon_only), &quiet));
+    SEEN_OK(pwps_parse(k_archer, (uint16_t)sizeof(k_archer), &full));
+
+    uint8_t a[6] = { 0x02, 0, 0, 0, 0, 0 };
+    for (unsigned i = 0; i < PWPS_SEEN_N; i++) {
+        a[5] = (uint8_t)i;
+        SEEN_OK(!pwps_seen_note(&t, a, &quiet));
+    }
+    SEEN_OK(t.n == PWPS_SEEN_N);
+
+    /* A newcomer's beacon is not worth parsing now; its probe response is. */
+    uint8_t late[6] = { 0x04, 0, 0, 0, 0, 1 };
+    SEEN_OK(!pwps_seen_want(&t, late, true));
+    SEEN_OK(pwps_seen_want(&t, late, false));
+    SEEN_OK(pwps_seen_note(&t, late, &full));
+    SEEN_OK(t.n == PWPS_SEEN_N);
+    SEEN_OK(!pwps_seen_want(&t, late, false));
+
+    /* A newcomer with nothing to say does not push anybody out. */
+    uint8_t mute[6] = { 0x04, 0, 0, 0, 0, 2 };
+    SEEN_OK(!pwps_seen_note(&t, mute, &quiet));
+
+    /* And when every row has spoken, a further talker is not announced on
+     * every frame for ever: it is not announced at all. */
+    for (unsigned i = 0; i < PWPS_SEEN_N; i++) {
+        a[0] = 0x06; a[5] = (uint8_t)i;
+        (void)pwps_seen_note(&t, a, &full);
+    }
+    uint8_t extra[6] = { 0x08, 0, 0, 0, 0, 9 };
+    unsigned said = 0;
+    for (unsigned i = 0; i < 50; i++) {
+        if (pwps_seen_want(&t, extra, false) && pwps_seen_note(&t, extra, &full)) said++;
+    }
+    SEEN_OK(said == 0);
+}
+
 void test_wps(void)
 {
+    test_wps_a_quiet_beacon_does_not_close_the_door();
+    test_wps_a_plate_without_methods_may_be_completed_once();
+    test_wps_a_full_table_keeps_room_for_something_to_say();
     test_wps_two_point_oh_mandates_the_lockout();
     test_wps_reads_the_plate();
     test_wps_pin_exposure();

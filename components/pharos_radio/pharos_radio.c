@@ -45,8 +45,7 @@
  * anything could ask for them.
  *
  * Each lens session gets its own bus, so each deserves its own announcement. */
-static uint8_t s_wps_seen[24][6];
-static uint8_t s_wps_n;
+static pwps_seen_t s_wps_seen;
 
 #endif
 
@@ -380,7 +379,25 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     }
 
     const uint8_t *payload = pkt->payload;
-    const int len = pkt->rx_ctrl.sig_len;
+    /* THE LAST FOUR BYTES ARE NOT THE FRAME.
+     *
+     * sig_len counts the frame check sequence, and every walk below took
+     * those four bytes for one more information element. Mostly that was
+     * an element nobody asked about. But a tail that began 30 00 was read
+     * as an RSN element on an open network, DE as the vendor marker Rival
+     * looks for, 4C with the right length as a management MIC - on about
+     * one beacon in eighty-five the element count was one too high, and
+     * a few times an hour something was "seen" that no access point sent.
+     *
+     * Measured on this board, not taken from the header: of 480 beacons
+     * and probe responses in a row, the element chain ended exactly four
+     * bytes short of sig_len on all 480 and filled it on none. (The four
+     * bytes handed over are not a checksum that verifies, so they are of
+     * no use for anything else either.) */
+    if (pkt->rx_ctrl.sig_len < 4) {
+        return;
+    }
+    const int len = pkt->rx_ctrl.sig_len - 4;
 
     pharos_event_t ev;
     memset(&ev, 0, sizeof(ev));
@@ -547,38 +564,29 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
              * per access point and a model never changes, so re-announcing it
              * would spend real ring-buffer capacity repeating itself - and the
              * ring matters most exactly when the air is busy. The seen-set is
-             * small and simply stops growing when full: missing a late
-             * newcomer's model is a lost nicety, while an unbounded table in a
-             * hot path is a fault. */
-            bool already = false;
-            for (uint8_t i = 0; i < s_wps_n; i++) {
-                if (memcmp(s_wps_seen[i], ev.u.dot11.a3, 6) == 0) {
-                    already = true;
-                    break;
-                }
-            }
-            if (!already && s_wps_n < 24u) {
+             * small and fixed: missing a late newcomer's model is a lost
+             * nicety, while an unbounded table in a hot path is a fault. */
+            const bool is_beacon = ev.u.dot11.subtype == PHAROS_ST_BEACON;
+            if (pwps_seen_want(&s_wps_seen, ev.u.dot11.a3, is_beacon)) {
                 pwps_info_t wi;
+                /* "Once" is decided by what the element said, not by its
+                 * being there: see pwps_seen_t. */
                 if (pwps_parse(body + ie_off, (uint16_t)ie_len, &wi) &&
-                    wi.present) {
-                    memcpy(s_wps_seen[s_wps_n++], ev.u.dot11.a3, 6);
+                    pwps_seen_note(&s_wps_seen, ev.u.dot11.a3, &wi)) {
                     char model[32];
                     const char *m = pwps_model(&wi, model, sizeof(model));
-                    if ((m && m[0]) || wi.manufacturer[0] ||
-                        pwps_pin_exposed(&wi)) {
-                        pharos_event_t we;
-                        memset(&we, 0, sizeof(we));
-                        we.t_us = ev.t_us;
-                        we.type = PHAROS_EV_WPS;
-                        we.src = ev.src;
-                        memcpy(we.u.wps.bssid, ev.u.dot11.a3, 6);
-                        snprintf(we.u.wps.vendor, sizeof(we.u.wps.vendor),
-                                 "%.23s", wi.manufacturer);
-                        snprintf(we.u.wps.model, sizeof(we.u.wps.model),
-                                 "%.31s", (m && m[0]) ? m : "");
-                        we.u.wps.pin_exposed = pwps_pin_exposed(&wi);
-                        pharos_bus_push(s.bus, &we);
-                    }
+                    pharos_event_t we;
+                    memset(&we, 0, sizeof(we));
+                    we.t_us = ev.t_us;
+                    we.type = PHAROS_EV_WPS;
+                    we.src = ev.src;
+                    memcpy(we.u.wps.bssid, ev.u.dot11.a3, 6);
+                    snprintf(we.u.wps.vendor, sizeof(we.u.wps.vendor),
+                             "%.23s", wi.manufacturer);
+                    snprintf(we.u.wps.model, sizeof(we.u.wps.model),
+                             "%.31s", (m && m[0]) ? m : "");
+                    we.u.wps.pin_exposed = pwps_pin_exposed(&wi);
+                    pharos_bus_push(s.bus, &we);
                 }
             }
 
@@ -650,10 +658,14 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
             }
             {
                 /* Legacy WPA (pre-RSN) announces itself in a Microsoft
-                 * vendor element of type 1. */
-                static const uint8_t k_ms[3] = { 0x00, 0x50, 0xF2 };
-                if (pharos_dot11_has_vendor_ie(body, blen, 12u, k_ms, 0x01)) {
+                 * vendor element of type 1. What it offers is read as
+                 * well: mixed mode keeps CCMP in the RSN element and TKIP
+                 * here, and a client may still join under the TKIP. */
+                bool w_tkip = false, w_ccmp = false;
+                if (pharos_dot11_wpa1_pairwise(body, blen, 12u, &w_tkip, &w_ccmp)) {
                     ev.u.dot11.sec_flags |= PHAROS_SEC_F_WPA1_IE;
+                    if (w_tkip) ev.u.dot11.sec_flags |= PHAROS_SEC_F_TKIP;
+                    if (w_ccmp) ev.u.dot11.sec_flags |= PHAROS_SEC_F_CCMP;
                 }
             }
             /* WPS advertises itself in a vendor element; its presence is a
@@ -892,7 +904,7 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
 {
     /* A new capture, so every access point gets to introduce itself again -
      * see the note on s_wps_seen. */
-    s_wps_n = 0;
+    pwps_seen_reset(&s_wps_seen);
     /* The dwell ring belongs to this capture. Re-initialised rather than left
      * running, so a dwell measured for the PREVIOUS lens' channel plan cannot
      * be delivered to the next one. */
@@ -1215,7 +1227,7 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
 {
     /* A new capture, so every access point gets to introduce itself again -
      * see the note on s_wps_seen. */
-    s_wps_n = 0;
+    pwps_seen_reset(&s_wps_seen);
     if (!(pharos_lens_active_caps() & PHAROS_CAP_WIFI_RX)) return false;
     if (!plan || !bus) return false;
     memset(&s, 0, sizeof(s));

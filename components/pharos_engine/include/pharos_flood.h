@@ -84,6 +84,32 @@ typedef enum {
 #define PF_NOTE_URBAN      (1u << 2) /* many names, but they persist    */
 #define PF_NOTE_SHORT      (1u << 3) /* window too short to judge rate  */
 #define PF_NOTE_LEARNING   (1u << 4) /* first turn: nothing to compare  */
+#define PF_NOTE_STANDING   (1u << 5) /* a fixed list, still on the air  */
+
+/* THE FLOOD THAT STOPS INVENTING AND SIMPLY STAYS.
+ *
+ * Volume, ephemerality and the share of made-up addresses among NEW names
+ * all measure novelty, and the commonest flood of all has none after its
+ * first second: a fixed list of names, each re-sent ten times a second from
+ * the same block of addresses for as long as the tool is left running.
+ * Every one of those counters decays to nothing while sixty fabricated
+ * names sit in every phone's list, and the verdict went quiet under it.
+ *
+ * So the address family is also read off the table as it stands: of the
+ * names heard in the last PF_LIVE_US, how many arrive in a bare beacon (see
+ * PF_IE_POOR) AND from an address that is locally administered or shares
+ * its first five bytes with another such name's. Both at once, per name,
+ * because each alone is ordinary: a mesh puts its guest network on a
+ * locally administered address and one vendor's access points sit on
+ * consecutive ones, but all of those beacon fully dressed. Fewer than
+ * PF_STANDING_NAMES such names is not read at all.
+ *
+ * It lights the same SYNTHETIC family - it is the same observation, made of
+ * what is here instead of what just arrived - and is weighed on the same
+ * curve. It is not a rate, so the short-window cap does not hold it down;
+ * what it earns with the bare-beacon family tops out in SUSPICIOUS. */
+#define PF_LIVE_US 30000000ull
+#define PF_STANDING_NAMES 8u
 
 /* Floors on the rate's denominator. See the comment at the arithmetic in
  * pf_evaluate(): every one of these exists because without it a thin sample
@@ -101,16 +127,21 @@ typedef struct {
     uint16_t dwell_permil;
     uint16_t bus_yield_permil;
     uint32_t window_ms;
+    /* The time of the judgement, for deciding which names are still on the
+     * air. 0 = not given: the newest beacon's time is used, which is right
+     * while beacons are arriving and never lets a silent table go stale. */
+    uint64_t now_us;
 } pf_context_t;
 
 typedef struct {
     char name[PF_SSID_MAX + 1];
     uint8_t len;
     uint16_t beacons;
-    uint8_t bssid[6];
+    uint8_t bssid[6];  /* the address its newest beacon came from */
     uint64_t first_us;
     uint64_t last_us;
     bool in_use;
+    bool bare;         /* its newest measured beacon was under PF_IE_POOR */
 } pf_ssid_t;
 
 typedef struct {
@@ -185,6 +216,12 @@ typedef struct {
     uint8_t c_poverty;
     uint16_t poverty_permil; /* share of measured beacons that were bare */
     uint32_t ie_measured;
+    /* The table as it stands (see PF_NOTE_STANDING): names heard inside
+     * PF_LIVE_US, how many of those are bare beacons on made-up or
+     * one-block addresses, and when one of those was last heard. */
+    uint16_t live_names;
+    uint16_t standing_names;
+    uint64_t standing_last_us;
 } pf_verdict_t;
 
 void pf_reset(pf_engine_t *e);
@@ -257,6 +294,9 @@ bool pf_window_live(const pf_window_t *w, uint64_t now_us);
 uint32_t pf_new_names(const pf_engine_t *e);
 const char *pf_band_name(pf_band_t band);
 const char *pf_band_advice(pf_band_t band);
+/* The advice for THIS verdict: the band's, except where the band's words
+ * describe names coming and going and these ones are not. */
+const char *pf_advice(const pf_verdict_t *v);
 
 #ifdef __cplusplus
 }

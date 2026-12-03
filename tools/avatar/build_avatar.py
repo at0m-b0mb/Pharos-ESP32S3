@@ -134,6 +134,84 @@ PROPS = {
     "dom_system": "gear",
 }
 
+# ------------------------------------------------------------ in-betweens --
+# MOTION, NOT TWO POSES. Everything above moves by cutting between two
+# frames: tea up, tea down. That reads as a slide show. These are the frames
+# in between - an arm on its way up, a cup half raised, eyes half open, the
+# beam at each bearing as it comes round - so the firmware can play a short
+# run of them (ph_mood_frame) and the keeper is seen to DO the thing.
+#
+# They are frames of the moods above, never moods of their own, and each is
+# lit in the colour of the mood it belongs to: the lamp is the verdict, and
+# an in-between that changed its colour would change what the face says.
+#
+# Rendered by name (`make -C tools/avatar MOODS="hello_1 hello_2"`), so adding
+# one does not re-render, and so does not disturb, a frame already committed.
+MOODS.update({
+    #             lamp      lamp_w  glow  eyes       mouth     brows      tilt  cheeks
+    # The hello: the arm comes up, and waves.
+    "hello_1":   (PS_GOOD,  2.5,   0.11, "open",    "smile",  "none",    0.0,  True),
+    "hello_2":   (PS_GOOD,  2.7,   0.13, "happy",   "grin",   "none",    0.0,  True),
+    "wave_a":    (PS_GOOD,  2.8,   0.14, "happy",   "grin",   "none",    2.5,  True),
+    "wave_c":    (PS_GOOD,  2.8,   0.14, "happy",   "grin",   "none",   -2.5,  True),
+    "sparkle_b": (PS_GOOD,  2.8,   0.14, "happy",   "grin",   "none",    2.5,  True),
+    # Waking, for the splash: the lamp catches before the eyes are open.
+    "wake_1":    (PS_GOOD,  0.7,   0.03, "half",    "flat",   "none",   -3.0,  False),
+    "wake_2":    (PS_GOOD,  1.7,   0.07, "open",    "smile",  "none",    0.0,  True),
+    # Half a blink, and the frame a change of expression passes through.
+    "blink_half": (PS_GOOD, 2.4,   0.10, "half",    "smile",  "none",    0.0,  True),
+    # Tea: the cup starts low, comes up, and there is a moment afterwards.
+    "tea_lo":    (PS_GOOD,  2.4,   0.10, "open",    "smile",  "none",    0.0,  True),
+    "tea_mid":   (PS_GOOD,  2.4,   0.10, "open",    "smile",  "none",    0.0,  True),
+    "tea_ahh":   (PS_GOOD,  2.6,   0.12, "happy",   "smile",  "none",    0.0,  True),
+    # The beam coming round the front, and the eyes going with it.
+    "beam_fl":   (PS_GOOD,  4.0,   0.14, "look_l",  "smile",  "none",    0.0,  True),
+    "beam_f":    (PS_GOOD,  4.4,   0.16, "open",    "smile",  "none",    0.0,  True),
+    "beam_fr":   (PS_GOOD,  4.0,   0.14, "look_r",  "smile",  "none",    0.0,  True),
+    # The radar ring leaving the foot and fading.
+    "radar_0":   (PS_GOOD,  3.4,   0.13, "open",    "smile",  "none",    0.0,  True),
+    "radar_c":   (PS_GOOD,  2.8,   0.11, "open",    "smile",  "none",    0.0,  True),
+    # Reading: the eyes follow a line, and a page turns.
+    "read_l":    (PS_GOOD,  2.4,   0.10, "down_l",  "smile",  "none",    0.0,  True),
+    "read_r":    (PS_GOOD,  2.4,   0.10, "down_r",  "smile",  "none",    0.0,  True),
+    "read_turn": (PS_GOOD,  2.4,   0.10, "down",    "smile",  "none",    0.0,  True),
+    # Listening: nodding to whatever is on the headphones.
+    "listen_l":  (PS_GOOD,  2.4,   0.10, "content", "smile",  "none",    3.5,  True),
+    "listen_r":  (PS_GOOD,  2.4,   0.10, "content", "smile",  "none",   -3.5,  True),
+    # The cheer has a crouch in it, so the arms-up frame reads as a jump.
+    "cheer_dn":  (PS_GOOD,  3.0,   0.16, "happy",   "grin",   "none",    0.0,  True),
+    # An alarm starts with a flinch, and the flare has a way up and down.
+    "alarm_in":  (PS_BAD,   3.4,   0.55, "wide",    "o",      "alarm",   0.0,  False),
+    "alarm_mid": (PS_BAD,   5.4,   0.75, "wide",    "o",      "alarm",   0.0,  False),
+    # Wary looks the other way too, and cannot keep its hands still.
+    "wary_c":    (PS_HIGH,  2.8,   0.20, "look_r",  "wobble", "worried", 0.0,  False),
+    # Asleep: the z's drift off, and it can be seen falling asleep.
+    "sleepy_z3": (None,     0.0,   0.0,  "shut",    "flat",   "none",   -7.0,  False),
+    "yawn":      (None,     0.0,   0.0,  "shut",    "o",      "none",   -3.0,  False),
+})
+PROPS.update({
+    "sparkle_b": "sparkle_2",
+    "tea_lo": "tea_down", "tea_mid": "tea_mid", "tea_ahh": "tea_down",
+    "beam_fl": "beam_fl", "beam_f": "beam_f", "beam_fr": "beam_fr",
+    "radar_0": "radar_0", "radar_c": "radar_fade",
+    "read_l": "book", "read_r": "book", "read_turn": "book_turn",
+    "listen_l": "phones_note_a", "listen_r": "phones_note_b",
+    "cheer_dn": "confetti_3",
+    "sleepy_z3": "z_three",
+})
+# Squash about the foot, (across, up): a crouch is wider and shorter. Never a
+# lift - the sprite's box ends just above the lamp, so a keeper that left the
+# ground would lose the top of its head. The firmware moves the picture.
+XFORM = {
+    "hello_1": (1.02, 0.97),
+    "wake_1": (1.03, 0.95),
+    "cheer_dn": (1.05, 0.91),
+    "alarm_in": (1.04, 0.94),
+}
+# Where the beam points, in degrees round from straight at the camera.
+BEAM_AT = {"beam_l": -90.0, "beam_fl": -45.0, "beam_f": 0.0, "beam_fr": 45.0,
+           "beam_r": 90.0}
+
 # The frames the sprite crop is computed from. Scene props must fit inside
 # it rather than widen it - a crop that grows for a pair of headphones
 # shrinks the keeper on every other frame.
@@ -457,10 +535,13 @@ def build_face(coll, mood):
     EX, EZ = 0.36, 1.30   # eye centres
     PEN = 0.034           # one pen weight for every drawn line
 
-    if eyes in ("open", "look", "wide", "look_l", "look_r", "look_up", "down"):
+    if eyes in ("open", "look", "wide", "look_l", "look_r", "look_up", "down",
+                "down_l", "down_r"):
         k = 1.22 if eyes == "wide" else 1.0
-        dx = {"look": 0.05, "look_l": -0.09, "look_r": 0.09}.get(eyes, 0.0)
-        dz = {"look": 0.02, "look_up": 0.085, "down": -0.08}.get(eyes, 0.0)
+        dx = {"look": 0.05, "look_l": -0.09, "look_r": 0.09,
+              "down_l": -0.065, "down_r": 0.065}.get(eyes, 0.0)
+        dz = {"look": 0.02, "look_up": 0.085, "down": -0.08,
+              "down_l": -0.08, "down_r": -0.08}.get(eyes, 0.0)
         for side in (-1, 1):
             x = side * EX + dx
             e = uv_sphere("eye", (0, 0, 0), (0.135 * k, 0.07, 0.175 * k), ink,
@@ -472,6 +553,14 @@ def build_face(coll, mood):
             on_glass(h1, x - 0.045 * k, EZ + dz + 0.07 * k, 0.06)
             h2 = uv_sphere("shine", (0, 0, 0), (0.022 * k,) * 3, shine, coll, 24, 12)
             on_glass(h2, x + 0.05 * k, EZ + dz - 0.06 * k, 0.06)
+    elif eyes == "half":          # half open: the lid has come down to the middle
+        for side in (-1, 1):
+            x = side * EX
+            e = uv_sphere("eye", (0, 0, 0), (0.135, 0.07, 0.085), ink, coll)
+            on_glass(e, x, EZ - 0.045, 0.0)
+            h1 = uv_sphere("shine", (0, 0, 0), (0.03,) * 3, shine, coll, 24, 12)
+            on_glass(h1, x - 0.045, EZ - 0.02, 0.06)
+            stroke("lid", arc(x, EZ - 0.01, 0.15, 0.06, 15, 165), PEN, ink, coll)
     elif eyes == "content":       # the blink: closed, smiling lids
         for side in (-1, 1):
             stroke("lid", arc(side * EX, EZ + 0.02, 0.12, 0.07, 200, 340), PEN,
@@ -541,7 +630,7 @@ def build_props(coll, mood):
         return
     lamp = MOODS[mood][0]
     z_lamp = ZC + 0.70 + 0.65
-    if kind == "phones":
+    if kind in ("phones", "phones_note_a", "phones_note_b"):
         # Headphones over the dome: the keeper listening to the air, which
         # is the whole of what this device does.
         pad = principled("pad", "#3B2F28", rough=0.55, coat=0.3)
@@ -582,7 +671,28 @@ def build_props(coll, mood):
             rim.data.materials.append(brass)
             smooth(rim, subdiv=0)
             link(rim, coll)
-    elif kind in ("beam_l", "beam_r"):
+        if kind != "phones":
+            # A note or two beside the head, so the nod has a reason.
+            note = emissive("note", "#BFF3D6", 2.2)
+            spots = ([(0.98, 2.30, 1.0), (0.80, 2.56, 0.7)] if kind == "phones_note_a"
+                     else [(-0.98, 2.34, 1.0), (-0.78, 2.58, 0.7)])
+            for (nx, nz, k) in spots:
+                uv_sphere("note_head", (nx, -1.05, nz), (0.075 * k, 0.03, 0.055 * k),
+                          note, coll, 24, 12)
+                bpy.ops.mesh.primitive_cube_add(size=1.0)
+                st = bpy.context.active_object
+                st.scale = (0.014 * k, 0.01, 0.20 * k)
+                st.location = (nx + 0.065 * k, -1.05, nz + 0.10 * k)
+                st.data.materials.append(note)
+                link(st, coll)
+                bpy.ops.mesh.primitive_cube_add(size=1.0)
+                fl = bpy.context.active_object
+                fl.scale = (0.09 * k, 0.01, 0.022 * k)
+                fl.rotation_euler = (0, math.radians(28), 0)
+                fl.location = (nx + 0.10 * k, -1.05, nz + 0.17 * k)
+                fl.data.materials.append(note)
+                link(fl, coll)
+    elif kind in BEAM_AT:
         # The lighthouse doing its job: a soft fan of light from the lamp,
         # short enough to stay inside the sprite.
         side = -1 if kind == "beam_l" else 1
@@ -618,18 +728,24 @@ def build_props(coll, mood):
         b.data.materials.append(m)
         smooth(b, subdiv=0)
         # Point it out sideways and a little down, towards the room.
-        d = Vector((side * 1.0, -0.35, -0.22)).normalized()
+        if kind in ("beam_l", "beam_r"):
+            d = Vector((side * 1.0, -0.35, -0.22)).normalized()
+        else:
+            # Coming round the front. Never flatter to the camera than the
+            # two side frames are, so the sweep ends where they begin.
+            a = math.radians(BEAM_AT[kind])
+            d = Vector((math.sin(a), -max(0.35, math.cos(a)), -0.22)).normalized()
         b.rotation_mode = "QUATERNION"
         b.rotation_quaternion = d.to_track_quat("Z", "Y")
         b.location = Vector((0, 0, z_lamp)) + d * (L / 2 + 0.06)
         b.scale = (1.0, 0.45, 1.0)
         link(b, coll)
-    elif kind in ("tea_up", "tea_down"):
+    elif kind in ("tea_up", "tea_down", "tea_mid"):
         cup_m = principled("cup", IVORY, rough=0.3, coat=0.8)
         brass = principled("cup_brass", BRASS, metallic=1.0, rough=0.3)
         tea = principled("tea", "#8A4B22", rough=0.15, coat=1.0)
-        up = kind == "tea_up"
-        x, z = (0.16, 0.92) if up else (0.58, 0.66)
+        x, z = {"tea_up": (0.16, 0.92), "tea_mid": (0.37, 0.79),
+                "tea_down": (0.58, 0.66)}[kind]
         y = -1.05
         R = 0.25
         bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=R, depth=0.34,
@@ -662,10 +778,19 @@ def build_props(coll, mood):
             o = bpy.data.objects.new("steam", cu)
             o.data.materials.append(steam)
             coll.objects.link(o)
-    elif kind == "book":
+    elif kind in ("book", "book_turn"):
         cover = principled("cover", "#7A2E2A", rough=0.5, coat=0.4)
         pages = principled("pages", "#FBF5E8", rough=0.7)
         ink_m = principled("book_ink", "#9A9086", rough=0.8)
+        if kind == "book_turn":
+            # A page on its way over, standing at the spine.
+            bpy.ops.mesh.primitive_cube_add(size=1.0)
+            pg = bpy.context.active_object
+            pg.scale = (0.25, 0.006, 0.34)
+            pg.rotation_euler = (math.radians(-30), 0, math.radians(72))
+            pg.location = (0.03, -1.22, 0.69)
+            pg.data.materials.append(pages)
+            link(pg, coll)
         for side in (-1, 1):
             for (mat, sx, sz, th, off) in ((cover, 0.30, 0.40, 0.02, 0.0),
                                            (pages, 0.26, 0.35, 0.03, 0.025)):
@@ -685,14 +810,16 @@ def build_props(coll, mood):
                 ln.location = (side * 0.27, -1.16, 0.77 - k * 0.055)
                 ln.data.materials.append(ink_m)
                 link(ln, coll)
-    elif kind in ("radar_small", "radar_big"):
-        ring = emissive("radar", PS_GOOD, 2.5)
-        r = 0.82 if kind == "radar_small" else 1.02
+    elif kind in ("radar_small", "radar_big", "radar_0", "radar_fade"):
+        # Leaving the foot, widening, and fading as it goes.
+        ring = emissive("radar", PS_GOOD, {"radar_0": 3.2, "radar_fade": 0.9}.get(kind, 2.5))
+        r = {"radar_0": 0.66, "radar_small": 0.82, "radar_big": 1.02,
+             "radar_fade": 1.10}[kind]
         for k, rr in enumerate((r, r - 0.22)):
             t = torus("radar", 0.12, rr, 0.018 if k else 0.026, ring, coll, sy=0.5)
-    elif kind in ("confetti_1", "confetti_2"):
+    elif kind in ("confetti_1", "confetti_2", "confetti_3"):
         import random
-        rnd = random.Random(1 if kind == "confetti_1" else 2)
+        rnd = random.Random(int(kind[-1]))
         cols = [PS_GOOD, PS_WARN, "#F2A48C", BRASS, "#FFFFFF", "#7FB4FF"]
         mats = [emissive("conf%d" % i, c, 1.6) for i, c in enumerate(cols)]
         for i in range(26):
@@ -707,9 +834,11 @@ def build_props(coll, mood):
             q.scale = (1.0, rnd.uniform(0.4, 1.0), 1.0)
             q.data.materials.append(mats[i % len(mats)])
             link(q, coll)
-    elif kind in ("z_one", "z_two", "question"):
+    elif kind in ("z_one", "z_two", "z_three", "question"):
         glyphs = {"z_one": [("z", 0.55, 2.15, 0.24)],
                   "z_two": [("z", 0.55, 2.15, 0.20), ("Z", 0.80, 2.42, 0.28)],
+                  # The first has drifted off; the second is going.
+                  "z_three": [("Z", 0.84, 2.50, 0.24), ("z", 0.60, 2.24, 0.16)],
                   "question": [("?", 0.92, 2.25, 0.5)]}[kind]
         col = "#E8E2D6" if kind != "question" else PS_WARN
         m = emissive("glyph", col, 1.4)
@@ -853,11 +982,15 @@ def build_props(coll, mood):
             t.rotation_euler = (0, -a, 0)
             t.data.materials.append(brass)
             link(t, coll)
-    elif kind == "sparkle":
+    elif kind in ("sparkle", "sparkle_2"):
         gold = emissive("spark", "#FFE6A8", 5.0)
-        for (x, z, r) in ((-0.92, 2.20, 0.20), (0.96, 2.00, 0.15),
-                          (-1.00, 0.95, 0.13), (0.95, 0.80, 0.17),
-                          (0.62, 2.55, 0.11)):
+        # Two sets, so a star twinkles between them and does not just sit.
+        for (x, z, r) in (((-0.92, 2.20, 0.20), (0.96, 2.00, 0.15),
+                           (-1.00, 0.95, 0.13), (0.95, 0.80, 0.17),
+                           (0.62, 2.55, 0.11)) if kind == "sparkle" else
+                          ((-0.96, 2.42, 0.12), (0.98, 2.26, 0.20),
+                           (-0.98, 1.20, 0.18), (0.97, 1.02, 0.11),
+                           (-0.60, 2.58, 0.14))):
             # A flat four-pointed star facing the camera: long points on
             # the axes, a pinched waist between them.
             me = bpy.data.meshes.new("spark")
@@ -908,6 +1041,17 @@ POSES = {
     "sip":     ((38, 100), (22, 8)),
     "limp":    ((10, 0), (10, 0)),
     "fidget":  ((40, 60), (40, 60)),
+    # In-betweens: on the way to, or either side of, a pose above.
+    "rise_1":  ((62, 16), (22, 8)),
+    "rise_2":  ((98, 26), (22, 8)),
+    "wave_hi": ((138, 30), (22, 8)),
+    "wave_lo": ((106, 30), (22, 8)),
+    "cup_lo":  ((30, 62), (22, 8)),
+    "cup_mid": ((34, 82), (22, 8)),
+    "crouch":  ((70, 24), (70, 24)),
+    "flinch":  ((78, 24), (78, 24)),
+    "fidget_b": ((46, 66), (34, 54)),
+    "stretch": ((104, 12), (104, 12)),
 }
 POSE_OF = {
     "happy": "wave", "sparkle": "wave", "curious": "point", "curious_b": "point",
@@ -915,6 +1059,13 @@ POSE_OF = {
     "sleepy": "limp", "sleepy_z1": "limp", "sleepy_z2": "limp", "wake": "limp",
     "cheer_a": "cheer", "cheer_b": "cheer", "tea_a": "sip", "tea_b": "sip",
     "read_a": "hold", "read_b": "hold", "dom_wifi": "point",
+    "hello_1": "rise_1", "hello_2": "rise_2", "wave_a": "wave_hi",
+    "wave_c": "wave_lo", "sparkle_b": "wave_hi",
+    "wake_1": "limp", "tea_lo": "cup_lo", "tea_mid": "cup_mid",
+    "tea_ahh": "cup_lo", "read_l": "hold", "read_r": "hold",
+    "read_turn": "hold", "cheer_dn": "crouch", "alarm_in": "flinch",
+    "alarm_mid": "panic", "wary_c": "fidget_b", "sleepy_z3": "limp",
+    "yawn": "stretch",
 }
 
 
@@ -1086,10 +1237,13 @@ def _onto_head(tmp, coll):
 
 
 # Where each prop belongs on the lighthouse.
-HEAD_PROPS = {"phones", "beam_l", "beam_r", "sparkle", "z_one", "z_two",
+HEAD_PROPS = {"phones", "phones_note_a", "phones_note_b", "beam_l", "beam_r",
+              "beam_fl", "beam_f", "beam_fr", "sparkle", "sparkle_2",
+              "z_one", "z_two", "z_three",
               "question", "wifi", "dish", "trumpet", "orbit", "propeller",
               "mortarboard", "gear"}
-FOOT_PROPS = {"radar_small", "radar_big", "confetti_1", "confetti_2"}
+FOOT_PROPS = {"radar_small", "radar_big", "radar_0", "radar_fade",
+              "confetti_1", "confetti_2", "confetti_3"}
 
 
 def build_props_v2(coll, mood):
@@ -1106,7 +1260,7 @@ def build_props_v2(coll, mood):
         _onto_head(tmp, coll)
         return
     # Held props.
-    if kind in ("tea_up", "tea_down"):
+    if kind in ("tea_up", "tea_down", "tea_mid"):
         h = HANDS.get(1)
         cup_m = principled("cup", IVORY, rough=0.3, coat=0.8)
         brass = principled("cup_brass", BRASS, metallic=1.0, rough=0.3)
@@ -1139,12 +1293,20 @@ def build_props_v2(coll, mood):
             so = bpy.data.objects.new("steam", cu)
             so.data.materials.append(steam)
             coll.objects.link(so)
-    elif kind == "book":
+    elif kind in ("book", "book_turn"):
         a, b = HANDS.get(1), HANDS.get(-1)
         mid = (a + b) / 2 + Vector((0, -0.10, 0.12))
         cover = principled("cover", "#7A2E2A", rough=0.5, coat=0.4)
         pages = principled("pages", "#FBF5E8", rough=0.7)
         ink_m = principled("book_ink", "#9A9086", rough=0.8)
+        if kind == "book_turn":
+            bpy.ops.mesh.primitive_cube_add(size=1.0)
+            pg = bpy.context.active_object
+            pg.scale = (0.18, 0.005, 0.25)
+            pg.rotation_euler = (math.radians(-30), 0, math.radians(72))
+            pg.location = tuple(mid + Vector((0.02, -0.07, 0.02)))
+            pg.data.materials.append(pages)
+            link(pg, coll)
         for side in (-1, 1):
             for (mat, sx, sz, th, off) in ((cover, 0.22, 0.30, 0.02, 0.0),
                                            (pages, 0.19, 0.26, 0.03, 0.02)):
@@ -1208,13 +1370,16 @@ def render_v2(mood, path):
     build_arms_v2(coll, mood)
     build_props_v2(coll, mood)
     tilt = MOODS[mood][6]
-    if tilt:
+    squash = XFORM.get(mood)
+    if tilt or squash:
         piv = bpy.data.objects.new("pivot", None)
         coll.objects.link(piv)
         for o in list(coll.objects):
             if o is not piv and o.parent is None:
                 o.parent = piv
         piv.rotation_euler = (0, math.radians(tilt), 0)
+        if squash:
+            piv.scale = (squash[0], squash[0], squash[1])
     sc.render.filepath = path
     bpy.ops.render.render(write_still=True)
     return coll
@@ -1230,14 +1395,17 @@ def render(mood, path):
     build_face(coll, mood)
     build_props(coll, mood)
     tilt = MOODS[mood][6]
-    if tilt:
-        # Lean the whole keeper from its foot.
+    squash = XFORM.get(mood)
+    if tilt or squash:
+        # Lean, or squash, the whole keeper from its foot.
         piv = bpy.data.objects.new("pivot", None)
         coll.objects.link(piv)
         for o in list(coll.objects):
             if o is not piv and o.parent is None:
                 o.parent = piv
         piv.rotation_euler = (0, math.radians(tilt), 0)
+        if squash:
+            piv.scale = (squash[0], squash[0], squash[1])
     sc.render.filepath = path
     bpy.ops.render.render(write_still=True)
     return coll

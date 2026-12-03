@@ -107,6 +107,48 @@ void ptw_report(ptw_state_st *s, const char *id, ptw_state_t state,
         w->peak_score = score;
         w->peak_us = now_us;
     }
+
+    /* THE EPISODE, which unlike the mark above can begin again - see
+     * ptw_watch_t::ep_state. It is over once the frame clock has been quiet
+     * and the watch itself has stopped asserting the finding. Both: frames
+     * that stop while the reading stays up are a score draining out of its
+     * window, or a standing finding (a copied network) whose channel the
+     * radio has merely left for a while - and neither is an ending. */
+    if (state < PTW_ELEVATED) {
+        if (w->hostile_us && now_us > w->hostile_us &&
+            now_us - w->hostile_us > PTW_EPISODE_QUIET_US) {
+            w->ep_over = true;
+        }
+        return;
+    }
+    const bool frames_again = w->hostile_us &&
+        (now_us <= w->hostile_us ||
+         now_us - w->hostile_us <= PTW_EPISODE_QUIET_US);
+    if (w->ep_over && frames_again) {
+        /* It ended, and here it is again with frames arriving: a new one,
+         * with its own mark starting from this reading. */
+        w->ep_over = false;
+        w->ep_state = state;
+        w->ep_score = score;
+        w->ep_us = now_us;
+        w->ep_began_us = now_us;
+    } else if (state > w->ep_state ||
+               (state == w->ep_state && score > w->ep_score)) {
+        if (w->ep_state < PTW_ELEVATED) {
+            w->ep_began_us = now_us; /* the first, or the first since "seen" */
+        }
+        w->ep_state = state;
+        w->ep_score = score;
+        w->ep_us = now_us;
+    } else {
+        return;
+    }
+    /* The latch is reported with its age, and "an hour ago" must not be
+     * said of something that has just happened again: an episode that
+     * reaches the latched level dates the latch. */
+    if (w->ep_state == w->peak_state) {
+        w->peak_us = now_us;
+    }
 }
 
 void ptw_hostile(ptw_state_st *s, const char *id, uint64_t us)
@@ -115,9 +157,25 @@ void ptw_hostile(ptw_state_st *s, const char *id, uint64_t us)
     if (i < 0 || !us) {
         return;
     }
-    if (us > s->w[i].hostile_us) {
-        s->w[i].hostile_us = us;
+    ptw_watch_t *w = &s->w[i];
+    if (us > w->hostile_us) {
+        /* Silence between two frames, and the watch was no longer
+         * asserting anything: that episode ended, even if no reading came
+         * in during the silence to notice. */
+        if (w->hostile_us && us - w->hostile_us > PTW_EPISODE_QUIET_US &&
+            w->state < PTW_ELEVATED) {
+            w->ep_over = true;
+        }
+        w->hostile_us = us;
     }
+}
+
+bool ptw_episode_since(const ptw_state_st *s, unsigned i, uint64_t noted_us)
+{
+    if (!s || i >= s->n) {
+        return false;
+    }
+    return s->w[i].ep_began_us > noted_us;
 }
 
 int ptw_live_hostile(const ptw_state_st *s, uint64_t now_us, uint64_t within_us)
@@ -209,11 +267,23 @@ bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us)
     const bool moved = (s->cursor != (unsigned)i) || !s->handover_us;
     s->cursor = (unsigned)i;
     s->handover_us = now_us;
+    s->asked_us = now_us; /* the caller starts it: that is this slice's ask */
     s->held = 0;
     s->advance = false;
     if (moved) {
         s->w[i].visits++;
     }
+    return true;
+}
+
+bool ptw_grab(ptw_state_st *s, ptw_grabs_t *g, const char *id, uint64_t now_us)
+{
+    /* The hand-over first, the charge after: only a hand-over that
+     * happened is one. */
+    if (!g || !ptw_grab_allowed(g, now_us) || !ptw_preempt(s, id, now_us)) {
+        return false;
+    }
+    ptw_grab_note(g, now_us);
     return true;
 }
 
@@ -226,6 +296,11 @@ void ptw_acknowledge(ptw_state_st *s)
         s->w[i].peak_state = PTW_UNKNOWN;
         s->w[i].peak_score = 0;
         s->w[i].peak_us = 0;
+        s->w[i].ep_state = PTW_UNKNOWN;
+        s->w[i].ep_score = 0;
+        s->w[i].ep_us = 0;
+        s->w[i].ep_began_us = 0;
+        s->w[i].ep_over = false;
     }
 }
 
@@ -366,6 +441,39 @@ int ptw_turn(ptw_state_st *s, uint64_t now_us, bool hold, bool *changed)
         *changed = (s->cursor != was);
     }
     return (int)s->cursor;
+}
+
+const char *ptw_start_due(ptw_state_st *s, int who, bool changed,
+                          const char *live_id)
+{
+    if (!s || who < 0 || (unsigned)who >= s->n) {
+        return NULL;
+    }
+    const char *id = s->w[who].id;
+    if (live_id && strcmp(live_id, id) == 0) {
+        return NULL; /* the watch whose turn it is has the radio */
+    }
+    /* It does not. A turn that just changed hands is the ordinary case;
+     * otherwise the radio was let go, or taken by something else, under a
+     * ring that is running - and the watch is asked for once this slice. */
+    if (!changed && s->asked_us == s->handover_us) {
+        return NULL;
+    }
+    s->asked_us = s->handover_us;
+    return id;
+}
+
+ptw_idle_t ptw_left_open(bool ring_on, bool paused_by_hand, const char *open_id,
+                         uint64_t idle_us, uint64_t limit_us)
+{
+    if (ring_on || paused_by_hand || !open_id || !open_id[0] ||
+        idle_us <= limit_us) {
+        return PTW_IDLE_NO;
+    }
+    if (strcmp(open_id, "wifi.locate") == 0 || strncmp(open_id, "train.", 6) == 0) {
+        return PTW_IDLE_BUSY;
+    }
+    return PTW_IDLE_RETURN;
 }
 
 bool ptw_set_armed(ptw_state_st *s, unsigned i, bool armed)

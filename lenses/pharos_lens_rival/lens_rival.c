@@ -336,9 +336,12 @@ static void rival_observe(const pharos_event_t *ev)
         /* The RAW payload goes to the engine, not just the name. A passive
          * listener never sees the scan response, so the advertisement is the
          * only place a signature can be - and it is where the Flipper's is. */
-        prv_observe_ble_adv(&s_engine, ev->u.ble.addr, name[0] ? name : NULL,
-                            ev->u.ble.data, dlen,
-                            ev->u.ble.rssi, ev->t_us);
+        /* ...and whether the address is a PUBLIC one (type 0), the only
+         * kind whose maker prefix means anything. */
+        prv_observe_ble_adv_from(&s_engine, ev->u.ble.addr,
+                                 ev->u.ble.addr_type == 0u,
+                                 name[0] ? name : NULL, ev->u.ble.data, dlen,
+                                 ev->u.ble.rssi, ev->t_us);
         return;
     }
     if (ev->type != PHAROS_EV_DOT11) {
@@ -521,9 +524,10 @@ static bool k_rival_display(struct pharos_lens_display *o)
          * Which SHAPE of spam matters too. A tool cycling payloads and a tool
          * hammering one from a new address every time look identical on a
          * score and are different things to describe to somebody. */
-        if (v.pair_models >= PRV_SPAM_MODELS) {
+        /* The forged ones only: the room's own earbuds are models too. */
+        if (v.pair_fakes >= PRV_SPAM_MODELS) {
             snprintf(o->why, sizeof(o->why), "%u fake accessories broadcasting",
-                     (unsigned)v.pair_models);
+                     (unsigned)v.pair_fakes);
         } else {
             snprintf(o->why, sizeof(o->why), "one popup, %u faked senders",
                      (unsigned)v.pair_addrs);

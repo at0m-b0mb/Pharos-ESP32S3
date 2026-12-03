@@ -304,7 +304,7 @@ bool pharos_lens_karma_report(char *buf, size_t cap, prt_redact_t redact, uint32
     prt_u32(&w, "unannounced", v.unannounced);
     prt_u32(&w, "echoed", v.echoed);
     prt_str(&w, "headline", v.headline);
-    prt_str(&w, "advice", pk_band_advice(v.band));
+    prt_str(&w, "advice", pk_advice(&v));
     prt_obj_end(&w);
     prt_obj_end(&w);
     return prt_finish(&w);
@@ -371,7 +371,7 @@ static bool k_karma_display(struct pharos_lens_display *o)
     snprintf(o->band, sizeof(o->band), "%s", pk_band_name(v.band));
     snprintf(o->detail, sizeof(o->detail), "%u answered  ceil %u",
              (unsigned)v.answered_ssids, v.ceiling);
-    snprintf(o->advice, sizeof(o->advice), "%s", pk_band_advice(v.band));
+    snprintf(o->advice, sizeof(o->advice), "%s", pk_advice(&v));
     o->score = v.score; o->ceiling = v.ceiling; o->has_score = true;
     /* WHY it thinks so, on the glass. The engine has computed these families
      * all along; nothing was carrying them to the face, so this lens lit no
@@ -415,10 +415,18 @@ static bool k_karma_row(unsigned index, struct pharos_lens_row *out)
         snprintf(out->right, sizeof(out->right), "%u", (unsigned)v.answered_ssids);
         out->tone = PHAROS_TONE_NEUTRAL; return true;
     case 1:
+        /* A radio that beaconed the names it answers for cannot be shown as
+         * "never announced": what is wrong with it is that one address
+         * announced all of them, so that is the number given. */
+        if (v.notes & PK_NOTE_PARADE) {
+            snprintf(out->left, sizeof(out->left), "names from 1 address");
+            snprintf(out->right, sizeof(out->right), "%u", (unsigned)v.paraded);
+            out->tone = PHAROS_TONE_BAD; return true;
+        }
         snprintf(out->left, sizeof(out->left), "never announced");
         snprintf(out->right, sizeof(out->right), "%u", (unsigned)v.unannounced);
         /* The gap is the finding: a legitimate multi-SSID access point
-         * beacons every name it answers for. */
+         * beacons every name it answers for, each from its own address. */
         out->tone = v.unannounced ? PHAROS_TONE_BAD : PHAROS_TONE_GOOD; return true;
     case 2:
         snprintf(out->left, sizeof(out->left), "answered promptly");

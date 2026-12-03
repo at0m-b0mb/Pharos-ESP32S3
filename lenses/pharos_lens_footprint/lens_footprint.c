@@ -82,7 +82,7 @@ static uint32_t s_frames;
 
 /* THE ENGINE IS A STATIC IN PSRAM, NOT A LOCAL, AND THE REASON IS A CRASH.
  *
- * pw_engine_t is 10,720 bytes - an AP table, a 256-entry disconnect ring and
+ * pw_engine_t is 11,048 bytes - an AP table, a 256-entry disconnect ring and
  * the per-second slots. assess() used to declare one on the STACK, and
  * pharos_ui_run() is called straight from app_main(), so this code runs on the
  * main task with CONFIG_ESP_MAIN_TASK_STACK_SIZE = 8192 bytes.

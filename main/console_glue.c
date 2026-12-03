@@ -29,6 +29,7 @@
 #include "pharos_sense.h"
 #include "pharos_audio.h"
 #include "pharos_hud.h"
+#include "pharos_keeper.h"
 #include "pharos_survey.h"
 #include "pharos_tower.h"
 
@@ -465,7 +466,24 @@ static int cli_diag(int argc, char **argv)
                                                       MALLOC_CAP_DMA),
            (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL |
                                                       MALLOC_CAP_DMA) / 1024));
-    printf("psram free: %u KB\n", (unsigned)(st.psram_free / 1024));
+    /* Read now. This used to print the figure the board support code took
+     * when the panel came up, which never moves: it said 5712 KB before and
+     * after the keeper's buffers took 366 KB of it. */
+    printf("psram free: %u KB now (%u KB when the panel came up)\n",
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+           (unsigned)(st.psram_free / 1024));
+    {
+        /* The keeper's frames are stored deflated and unpacked as they are
+         * shown. What that has cost, so it can be watched and not assumed. */
+        pharos_keeper_stats_t ks;
+        pharos_keeper_stats(&ks);
+        printf("keeper    : %u frames unpacked, mean %u us, worst %u us, "
+               "%u failed, %u KB held\n",
+               (unsigned)ks.frames,
+               (unsigned)(ks.frames ? ks.total_us / ks.frames : 0u),
+               (unsigned)ks.worst_us, (unsigned)ks.failed,
+               (unsigned)(ks.ram_bytes / 1024));
+    }
     printf("heap free : %u B (min %u)\n",
            (unsigned)esp_get_free_heap_size(),
            (unsigned)esp_get_minimum_free_heap_size());
@@ -648,6 +666,28 @@ static int cli_motion(int argc, char **argv)
     if (pharos_bsp_imu_read(&x, &y, &z)) {
         printf("  raw    : %ld, %ld, %ld mg\n", (long)x, (long)y, (long)z);
     }
+    /* Why a walk was or was not counted: how hard the device was moved in
+     * each of the last twelve five-second stretches, oldest first, then
+     * the bar a swing has to clear and what the swings have been like. */
+    pm_trace_t tr;
+    pharos_sense_trace(&tr);
+    printf("  gravity: %ld mg (estimated)\n", (long)tr.gravity_mg);
+    printf("  swing  :");
+    for (unsigned i = 0; i < PM_TRACE_N; i++) {
+        printf(" %d", (int)tr.peak_mg[i]);
+    }
+    printf(" mg, strongest per 5 s\n");
+    printf("  bar    : %ld mg now (half the recent swing, %d to %d)\n",
+           (long)tr.bar_mg, PM_STEP_FLOOR, PM_STEP_THRESHOLD);
+    printf("  swings : %u over the bar, %u over %d mg, %u at a walking pace\n",
+           (unsigned)tr.crossings, (unsigned)tr.soft_crossings, PM_STEP_FLOOR,
+           (unsigned)tr.paced);
+    printf("  how strong (since boot): <120:%u  <150:%u  <180:%u  <250:%u  more:%u\n",
+           tr.peak_hist[0], tr.peak_hist[1], tr.peak_hist[2], tr.peak_hist[3],
+           tr.peak_hist[4]);
+    printf("  how far apart, ms     : <%d:%u  to %d:%u  to 1200:%u  to 2000:%u  more:%u\n",
+           PM_STEP_MIN_MS, tr.gap_hist[0], PM_STEP_MAX_MS, tr.gap_hist[1], tr.gap_hist[2],
+           tr.gap_hist[3], tr.gap_hist[4]);
     return 0;
 }
 

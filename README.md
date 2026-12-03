@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://at0m-b0mb.github.io/Pharos-ESP32S3/"><img alt="flash from browser" src="https://img.shields.io/badge/⚡_flash-from_your_browser-1FB6C9"></a>
   <a href="#the-transmit-fence"><img alt="posture: receive-only" src="https://img.shields.io/badge/posture-receive--only-3DDC84"></a>
-  <img alt="host checks" src="https://img.shields.io/badge/host_checks-1469729_passing-C9973F">
+  <img alt="host checks" src="https://img.shields.io/badge/host_checks-4180104_passing-C9973F">
   <img alt="platform" src="https://img.shields.io/badge/platform-ESP32--S3-2A6C82">
   <img alt="idf" src="https://img.shields.io/badge/ESP--IDF-5.5%20%7C%206.0-444">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
@@ -89,7 +89,7 @@ So every verdict Pharos produces carries a **confidence ceiling** derived from h
 
 But the ceiling has to punish the **right** thing, and that distinction is the heart of the Watch engine. Hopping weakens an *extrapolated rate* — you heard 7% of a second and multiplied by fourteen. It does not weaken a **contradiction**. If a network advertises that its management frames are cryptographically protected (802.11w), then an *unprotected* deauthentication frame claiming to come from it is forged, and hearing it during a 200 ms visit makes it no less forged. Evidence like that is dwell-independent, and Pharos says so: such a verdict raises its own ceiling to 88 and may alarm while hopping. Nothing ever reaches 100.
 
-This honesty is not a disclaimer bolted on. It is arithmetic, and it is [tested](test/host): 1,469,729 host checks assert, among much else, that volume and targeting shape **together** can never reach the alarm band — a busy network is not an attack — and that every forgery test has a benign twin it must refuse to fire on.
+This honesty is not a disclaimer bolted on. It is arithmetic, and it is [tested](test/host): 4,180,104 host checks assert, among much else, that volume and targeting shape **together** can never reach the alarm band — a busy network is not an attack — and that every forgery test has a benign twin it must refuse to fire on.
 
 ## What it looks like
 
@@ -380,7 +380,7 @@ the honest version of the guarantee, and it is the one Pharos makes.
 **The engines and UI geometry build and test with no board at all** — do this first, it is fast and catches the most:
 
 ```bash
-make -C test/host                # 1469729 checks, 0 failures
+make -C test/host                # 4180104 checks, 0 failures
 ```
 
 > [!TIP]
@@ -390,7 +390,7 @@ make -C test/host                # 1469729 checks, 0 failures
 
 ```bash
 esptool.py --chip esp32s3 erase_flash        # once, if the board ran v4.3.0 or older: the app partition grew to 7 MB
-esptool.py --chip esp32s3 write_flash 0x0 pharos-v4.5.0-esp32s3.bin
+esptool.py --chip esp32s3 write_flash 0x0 pharos-v4.6.0-esp32s3.bin
 ```
 
 **Build it yourself**, with [ESP-IDF](https://docs.espressif.com/projects/esp-idf/) 5.5 or newer:
@@ -460,11 +460,11 @@ Full detail in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Status
 
-**v4.5.0 — the whole ring listens:** every detector that can overhears under every other and is judged in the background; Bluetooth is heard all the time; a detector opens as a card, the splash is seen, pages change in the dark, and 5 MB of memory came back. On **v4.4.0 — always listening:** Watch hears every frame whichever detector holds the radio, is judged in the background and asks for the radio itself; an attack is named, held and declared over; the device can play a drill to itself; the keeper speaks and the things it finds are modelled. On **v4.3.0 — four questions on the ring:** Attacked? Followed? This place? Find it, each a page of its watches, and every screen reviewed by eye. On **v4.2.1 — the drills drill:** every Footprint drill reachable and judged by its own watch. On **v4.2.0 — every detector tested on real air:** about forty engine faults fixed; quiet in a cafe, an office and at home, still loud when it matters. On **v4.1.1 — tested on real air:** every screen photographed and its log read; false twin, false site-change and false flood alarms fixed. On **v4.1.0 — easier to live with:** quick settings, a screen saver, the drawer as a list, labelled actions and a guided follow check, on top of **v4.0.0 — a face, five places, and claims it can back.** The keeper, the front row, What I found and its technical details; a false flood alarm and a radio the screen had starved, both fixed and measured on the device. See [CHANGELOG.md](CHANGELOG.md).
+**v4.6.0 — read against the attack:** every detector read line by line against the attack it is for, forty-five findings each written as a failing test first; missed attacks caught and false alarms gone; pages fade out and in, the keeper plays through its gestures, and 2.2 MB of flash came back. On **v4.5.0 — the whole ring listens:** every detector that can overhears under every other and is judged in the background; Bluetooth is heard all the time; a detector opens as a card, the splash is seen, pages change in the dark, and 5 MB of memory came back. On **v4.4.0 — always listening:** Watch hears every frame whichever detector holds the radio, is judged in the background and asks for the radio itself; an attack is named, held and declared over; the device can play a drill to itself; the keeper speaks and the things it finds are modelled. On **v4.3.0 — four questions on the ring:** Attacked? Followed? This place? Find it, each a page of its watches, and every screen reviewed by eye. On **v4.2.1 — the drills drill:** every Footprint drill reachable and judged by its own watch. On **v4.2.0 — every detector tested on real air:** about forty engine faults fixed; quiet in a cafe, an office and at home, still loud when it matters. On **v4.1.1 — tested on real air:** every screen photographed and its log read; false twin, false site-change and false flood alarms fixed. On **v4.1.0 — easier to live with:** quick settings, a screen saver, the drawer as a list, labelled actions and a guided follow check, on top of **v4.0.0 — a face, five places, and claims it can back.** The keeper, the front row, What I found and its technical details; a false flood alarm and a radio the screen had starved, both fixed and measured on the device. See [CHANGELOG.md](CHANGELOG.md).
 
 | Layer | State | Detail |
 |---|---|---|
-| **Detection & evidence engines** | ✅ complete, **1,469,729 host checks, 0 failures** | 30 engines, every one pure C11 with no ESP-IDF, no float and no allocation, so the whole analysis surface runs and is tested on a laptop |
+| **Detection & evidence engines** | ✅ complete, **4,180,104 host checks, 0 failures** | 30 engines, every one pure C11 with no ESP-IDF, no float and no allocation, so the whole analysis surface runs and is tested on a laptop |
 | **Hostile-input fuzzing** | ✅ **515,084,483 parser post-conditions**, **50,704,513 verdict invariants** | two seeded harnesses under ASan + UBSan, in CI on every push; the second drives the scoring engines with time deliberately out of order |
 | **Round-screen geometry & HUD** | ✅ complete & tested | layout maths host-tested; all 21 lenses photographed off the real panel each release, checked for anything outside the glass |
 | **Transmit fence** | ✅ enforced & audited | 4 mechanisms, verified against the linked ELF on every build — receive-only is enforced at link time, not promised in a comment |

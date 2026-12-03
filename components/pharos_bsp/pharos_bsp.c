@@ -62,6 +62,7 @@ bool pharos_bsp_orientation(int16_t *p, int16_t *r) { (void)p; (void)r; return f
 bool pharos_bsp_display_lock(int timeout_ms) { (void)timeout_ms; return false; }
 void pharos_bsp_dip(void) { }
 void pharos_bsp_fade_out(uint32_t ms) { (void)ms; }
+void pharos_bsp_breath(void) { }
 void pharos_bsp_refresh_stats(uint32_t *max_ms, uint32_t *slow, uint32_t *frames)
 {
     if (max_ms) *max_ms = 0;
@@ -131,6 +132,7 @@ bool pharos_bsp_orientation(int16_t *p, int16_t *r)
 bool pharos_bsp_display_lock(int timeout_ms) { (void)timeout_ms; return false; }
 void pharos_bsp_dip(void) { }
 void pharos_bsp_fade_out(uint32_t ms) { (void)ms; }
+void pharos_bsp_breath(void) { }
 void pharos_bsp_refresh_stats(uint32_t *max_ms, uint32_t *slow, uint32_t *frames)
 {
     if (max_ms) *max_ms = 0;
@@ -441,15 +443,44 @@ static volatile uint32_t s_refr_max_ms, s_refr_slow, s_refr_n;
  * than lighting half a page. An arming that no frame follows inside
  * PHAROS_DIP_ARM_MS is forgotten, and a fade-out that no page change
  * follows comes back by itself after PHAROS_DIP_RESCUE_MS: neither can
- * leave the panel dark. */
-#define PHAROS_DIP_FADE_MS   160u
+ * leave the panel dark.
+ *
+ * THE OLD PAGE GOES OUT AS A FADE TOO.
+ *
+ * It used to be cut: brightness to nought in one command, then the new page
+ * faded up. A cut to black followed by a fade is half a transition, and the
+ * half that was missing is the one the eye catches. Now the old page dims
+ * away over PHAROS_DIP_OUT_MS first. LVGL would draw the new page within a
+ * frame of the swap, so for that long its refresh is held back (the panel
+ * keeps showing what it was last sent - it has its own memory) and only the
+ * brightness moves. Then the refresh is let go and the rest is as above.
+ *
+ * Holding it takes two things, because LVGL wakes its refresh timer every
+ * time anything is invalidated: the timer is paused AND invalidation is
+ * switched off. What was asked for meanwhile is lost, so letting go
+ * invalidates the whole screen - which a page change repaints anyway. A
+ * display left with invalidation off is a frozen display, so the hold also
+ * has a timer of its own that lets go whatever happened to the fade.
+ * It costs that many milliseconds between a touch and the new page, which
+ * is why it is short; the dimming itself begins on the next frame, so the
+ * touch is answered at once.
+ *
+ * AND A FADE IS SHAPED FOR THE EYE. The panel's brightness command is taken
+ * to be linear in light (not measured: there is no photometer here) and the
+ * eye is not: half the light looks like three quarters. A fade that is
+ * linear in the command is then nearly all over in its first third.
+ * dip_shape() squares it, which is near enough the inverse. */
+#define PHAROS_DIP_OUT_MS    90u
+#define PHAROS_DIP_HOLD_MAX_MS 400u
+#define PHAROS_DIP_FADE_MS   180u
 #define PHAROS_DIP_ARM_MS    120u
 #define PHAROS_DIP_RESCUE_MS 700u
-enum { DIP_NONE = 0, DIP_ARMED, DIP_DARK, DIP_FADING, DIP_OUT };
+enum { DIP_NONE = 0, DIP_ARMED, DIP_DARK, DIP_FADING, DIP_OUT, DIP_LEAVING, DIP_BREATH };
 static volatile uint8_t s_dip;
 static volatile uint8_t s_level = 255u; /* 0..255, what the panel should be at */
 static uint32_t s_dip_armed_tick, s_dip_dark_tick, s_dip_drawn_ms;
 static int s_panel_pct = -1;
+static uint8_t s_dip_v = 255u; /* how far through a fade the panel is, 0..255 */
 
 static void panel_level(unsigned level)
 {
@@ -460,10 +491,20 @@ static void panel_level(unsigned level)
     }
 }
 
+/* 0..255 of the way through a fade, to 0..255 of the light: squared, so
+ * equal steps of the fade look like equal steps. Ends where it should at
+ * both ends, and never goes back. */
+static unsigned dip_shape(unsigned v)
+{
+    if (v > 255u) v = 255u;
+    return (v * v + 127u) / 255u;
+}
+
 static void dip_fade_cb(void *var, int32_t v)
 {
     (void)var;
-    panel_level(((unsigned)s_level * (unsigned)v) / 255u);
+    s_dip_v = (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+    panel_level(((unsigned)s_level * dip_shape(s_dip_v)) / 255u);
 }
 
 static void dip_done_cb(lv_anim_t *a)
@@ -476,6 +517,7 @@ static void dip_done_cb(lv_anim_t *a)
         ESP_LOGW(TAG, "dimmed for a page change that never came - lit again");
     }
     s_dip = DIP_NONE;
+    s_dip_v = 255u;
     panel_level(s_level);
 }
 
@@ -488,7 +530,8 @@ static void dip_fade_up(uint32_t delay_ms)
     lv_anim_set_values(&a, 0, 255);
     lv_anim_set_delay(&a, delay_ms);
     lv_anim_set_duration(&a, PHAROS_DIP_FADE_MS);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    /* Linear in time: dip_shape() is the curve. */
+    lv_anim_set_path_cb(&a, lv_anim_path_linear);
     lv_anim_set_completed_cb(&a, dip_done_cb);
     /* Not applied until its delay is over: the rescue must not light the
      * panel the instant it is queued. */
@@ -518,15 +561,141 @@ void pharos_bsp_fade_out(uint32_t ms)
     lv_anim_set_exec_cb(&a, dip_fade_cb);
     lv_anim_set_values(&a, 255, 0);
     lv_anim_set_duration(&a, ms ? ms : 1u);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
+    lv_anim_set_path_cb(&a, lv_anim_path_linear);
     lv_anim_set_completed_cb(&a, dip_out_done_cb);
     lv_anim_start(&a);
 }
 
+static lv_display_t *s_dip_disp;
+static bool s_dip_held;
+static lv_timer_t *s_dip_hold_guard;
+
+static void dip_hold_refresh(bool hold)
+{
+    lv_timer_t *t = s_dip_disp ? lv_display_get_refr_timer(s_dip_disp) : NULL;
+    if (!t || hold == s_dip_held) return;
+    s_dip_held = hold;
+    if (hold) {
+        lv_timer_pause(t);
+        lv_display_enable_invalidation(s_dip_disp, false);
+    } else {
+        lv_display_enable_invalidation(s_dip_disp, true);
+        lv_obj_invalidate(lv_display_get_screen_active(s_dip_disp));
+        lv_obj_invalidate(lv_display_get_layer_top(s_dip_disp));
+        lv_timer_resume(t);
+        lv_timer_ready(t);
+    }
+}
+
+static void dip_leave_finish(void)
+{
+    /* The old page is out. Let the new one be drawn, in the dark. */
+    if (s_dip == DIP_LEAVING) {
+        s_dip_armed_tick = lv_tick_get();
+        s_dip = DIP_ARMED;
+    }
+    dip_hold_refresh(false);
+    if (s_dip_hold_guard) lv_timer_pause(s_dip_hold_guard);
+}
+
+static void dip_leave_done_cb(lv_anim_t *a)
+{
+    (void)a;
+    dip_leave_finish();
+}
+
+static void dip_hold_guard_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_dip_held) {
+        ESP_LOGW(TAG, "the page-change hold was not let go by its fade - let go now");
+        lv_anim_delete((void *)&s_dip, dip_fade_cb);
+        dip_leave_finish();
+    } else if (s_dip_hold_guard) {
+        lv_timer_pause(s_dip_hold_guard);
+    }
+}
+
 void pharos_bsp_dip(void)
 {
-    s_dip_armed_tick = lv_tick_get();
-    s_dip = DIP_ARMED;
+    if (s_dip == DIP_LEAVING) {
+        /* A second change while the first is still dimming: one fade does
+         * for both, and the page drawn in the dark is the latest. */
+        return;
+    }
+    int32_t from = 255;
+    if (s_dip == DIP_BREATH) {
+        /* Mid-breath: leave from where the light is, not from full. */
+        lv_anim_delete((void *)&s_dip, dip_fade_cb);
+        from = s_dip_v;
+        s_dip = DIP_NONE;
+    }
+    if (s_dip != DIP_NONE || s_panel_pct <= 0 || !s_dip_disp ||
+        !lv_display_get_refr_timer(s_dip_disp)) {
+        /* Already dark or on its way (the splash dimming out, a fade up
+         * that the next page interrupts), or nothing to hold: as before. */
+        s_dip_armed_tick = lv_tick_get();
+        s_dip = DIP_ARMED;
+        return;
+    }
+    s_dip = DIP_LEAVING;
+    dip_hold_refresh(true);
+    if (!s_dip_hold_guard) {
+        s_dip_hold_guard = lv_timer_create(dip_hold_guard_cb, PHAROS_DIP_HOLD_MAX_MS, NULL);
+    }
+    if (s_dip_hold_guard) {
+        lv_timer_reset(s_dip_hold_guard);
+        lv_timer_resume(s_dip_hold_guard);
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, (void *)&s_dip);
+    lv_anim_set_exec_cb(&a, dip_fade_cb);
+    lv_anim_set_values(&a, from, 0);
+    lv_anim_set_duration(&a, PHAROS_DIP_OUT_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_linear);
+    lv_anim_set_completed_cb(&a, dip_leave_done_cb);
+    lv_anim_start(&a);
+}
+
+/* A BREATH. The panel dims a little and comes back, once, when what the
+ * page says has changed in place (the home verdict going from calm to
+ * warned, or back). The change itself is a recolour of something large and
+ * is on the glass in one frame; fading the colour would mean redrawing that
+ * large thing for every step. Moving the brightness costs one command a
+ * step and no pixels, and it tells the eye the same thing: look, this is
+ * new. It never interrupts a page change, and a page change may interrupt
+ * it. */
+#define PHAROS_BREATH_DOWN_MS 130u
+#define PHAROS_BREATH_UP_MS   260u
+#define PHAROS_BREATH_LOW     190  /* of 255 through the fade: about 55 % light */
+
+static void dip_breath_done_cb(lv_anim_t *a)
+{
+    (void)a;
+    if (s_dip == DIP_BREATH || s_dip == DIP_FADING) {
+        s_dip = DIP_NONE;
+    }
+    s_dip_v = 255u;
+    if (s_dip == DIP_NONE) panel_level(s_level);
+}
+
+void pharos_bsp_breath(void)
+{
+    if (s_dip != DIP_NONE || s_panel_pct <= 0) {
+        return;
+    }
+    s_dip = DIP_BREATH;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, (void *)&s_dip);
+    lv_anim_set_exec_cb(&a, dip_fade_cb);
+    lv_anim_set_values(&a, 255, PHAROS_BREATH_LOW);
+    lv_anim_set_duration(&a, PHAROS_BREATH_DOWN_MS);
+    lv_anim_set_reverse_duration(&a, PHAROS_BREATH_UP_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_set_completed_cb(&a, dip_breath_done_cb);
+    lv_anim_start(&a);
 }
 
 static void display_refr_start_cb(lv_event_t *e)
@@ -624,6 +793,7 @@ static lv_display_t *display_start_dark(bool *touch_ok)
     lv_display_add_event_cb(disp, display_first_frame_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(disp, display_refr_start_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(disp, display_refr_ready_cb, LV_EVENT_REFR_READY, NULL);
+    s_dip_disp = disp;
 
     const bsp_display_cfg_t touch_board_cfg = {
         .touch_flags = { .swap_xy = 0, .mirror_x = 1, .mirror_y = 1 },

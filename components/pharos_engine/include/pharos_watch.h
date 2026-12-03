@@ -135,6 +135,9 @@ typedef enum {
  *                 frame from that access point could not look like this. This
  *                 is a contradiction, not an estimate: it is dwell
  *                 independent and it raises the confidence ceiling.
+ *                 Claimed only where a key must have existed: a unicast
+ *                 frame whose reason says the station had none yet, or no
+ *                 longer (2, 6, 7, 15, 23), is clear on every network.
  *
  *   MFP_HINT      The network advertises MFP capable but not required, so a
  *                 client that did not negotiate protection can legitimately
@@ -149,6 +152,9 @@ typedef enum {
  *                 from it, or AHEAD of the next beacon that followed. Missed
  *                 frames widen gaps; they never reverse them. Silent if the
  *                 attacker bothers to clone the counter - most tools do not.
+ *                 A retry keeps the number of its first attempt, so one is
+ *                 allowed to trail the newest beacon by what the counter
+ *                 moves in two beacon intervals, and no further.
  *
  *   SEQ_FROZEN    Many frames from one source carrying one or two distinct
  *                 sequence values. A real transmitter increments; a tool that
@@ -161,9 +167,13 @@ typedef enum {
  *                 threshold, because a distant AP fading 10 dB is normal and
  *                 a stable one moving 10 dB is not.
  *
- *   GHOST         The source has never been heard to beacon. Suggestive, and
- *                 scaled by dwell: while hopping we very plausibly just missed
- *                 the beacons.
+ *   GHOST         The source presents itself as an access point and has
+ *                 never been heard to beacon. Suggestive, and scaled by
+ *                 dwell: while hopping we very plausibly just missed the
+ *                 beacons. A station is not a ghost: a disconnect addressed
+ *                 to the network it names (address 1 and address 3 the same)
+ *                 is a client talking to its access point, and clients do
+ *                 not beacon.
  */
 #define PW_FORGE_MFP_PROOF  (1u << 0)
 #define PW_FORGE_MFP_HINT   (1u << 1)
@@ -244,9 +254,14 @@ typedef struct {
     uint16_t broadcast_permil; /* share aimed at ff:ff:ff:ff:ff:ff        */
     uint8_t distinct_victims;
     uint8_t distinct_sources;
-    uint8_t max_burst;       /* longest run at one victim inside 500 ms   */
+    uint8_t max_burst;       /* longest run at one victim inside 500 ms;
+                              * frames going back the other way between
+                              * the same two radios do not break it      */
 
-    uint8_t src[6];          /* dominant transmitter in the window        */
+    /* The address the disconnects are pinned on: the dominant transmitter,
+     * or, when that is a station and the access point it is talking to is
+     * having its address used in the same window, that access point. */
+    uint8_t src[6];
     char ssid[PHAROS_EV_SSID_MAX + 1]; /* its network name, if we heard it */
     uint8_t channel;         /* where the pressure is - what to camp on   */
     /* The newest disconnect frame the engine was ever fed, whatever the
@@ -254,7 +269,8 @@ typedef struct {
      * does not. 0 until the first one. */
     uint64_t last_hostile_us;
 
-    int8_t rssi_delta;       /* |beacon mean - deauth mean| in dB         */
+    int8_t rssi_delta;       /* |beacon mean - deauth mean| in dB, over
+                              * the frames claiming the AP's own address  */
     int8_t rssi_spread;      /* the beacon's own spread, for comparison   */
     uint16_t seq_violations; /* frames that broke the counter's order     */
     uint8_t seq_distinct;    /* distinct sequence values from the source  */
@@ -311,6 +327,16 @@ typedef struct {
     bool in_use;
 } pw_ap_t;
 
+/* WHICH END OF THE CONVERSATION SENT IT.
+ *
+ * Address 3 of a disconnect is the BSSID. When it is the address the frame
+ * is going TO, and not the one it comes from, the sender is a station
+ * speaking to its access point - a phone saying goodbye, or the reversed
+ * half of a two-way flood. One bit of that is all the verdict needs, and
+ * one bit fits in the padding the record already had: the ring is 256 of
+ * these and a whole third address would have cost two kilobytes. */
+#define PW_HIT_TO_BSSID (1u << 0)
+
 typedef struct {
     uint64_t t_us;
     uint8_t src[6];
@@ -320,12 +346,18 @@ typedef struct {
     int8_t rssi;
     uint8_t channel;
     uint8_t flags; /* PHAROS_DOT11_F_* as received */
+    uint8_t form;  /* PW_HIT_*                     */
 } pw_hit_t;
 
 typedef struct {
     uint32_t sec;
     uint32_t disconnects;
     uint32_t rejoins; /* auth + assoc_req + reassoc_req */
+    /* ...of which, how many arrived after this second's most recent
+     * disconnect. A rejoin can only be the aftermath of a burst it came
+     * after, and inside one second the counts alone cannot say which came
+     * first. */
+    uint32_t rejoins_since;
 } pw_slot_t;
 
 typedef struct {

@@ -52,6 +52,8 @@ static const char *TAG = "lens.whisper";
 /* 48 kHz so that Nyquist is 24 kHz and the 18-21 kHz probes are real. At the
  * default 22.05 kHz every band this lens cares about would be above Nyquist
  * and the whole thing would be measuring aliases. */
+/* components/pharos_audio renders its chimes at this rate too, and must:
+ * the two share one I2S interface. See AUD_RATE there. */
 #define WHISPER_RATE 48000u
 #define WHISPER_WIN  480u /* 10 ms - the entire audio footprint of this lens */
 

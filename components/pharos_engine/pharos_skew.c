@@ -17,17 +17,43 @@ void psk_reset(psk_engine_t *e)
     }
 }
 
-static psk_ap_t *find(psk_engine_t *e, const uint8_t bssid[6])
+static bool has_finding(const psk_ap_t *a)
+{
+    return a->changed || a->two_clocks;
+}
+
+/* The row a newcomer may take when the table is full: the one silent
+ * longest, if it has been silent for PSK_STALE_US. See the note there. */
+static psk_ap_t *stale_row(psk_engine_t *e, uint64_t now_us)
+{
+    psk_ap_t *plain = 0, *found = 0;
+    bool any_plain = false;
+    for (unsigned i = 0; i < e->n; i++) {
+        psk_ap_t *a = &e->ap[i];
+        const bool finding = has_finding(a);
+        any_plain = any_plain || !finding;
+        if (now_us < a->heard_us || now_us - a->heard_us < PSK_STALE_US) {
+            continue;
+        }
+        psk_ap_t **best = finding ? &found : &plain;
+        if (!*best || a->heard_us < (*best)->heard_us) {
+            *best = a;
+        }
+    }
+    return any_plain ? plain : found;
+}
+
+static psk_ap_t *find(psk_engine_t *e, const uint8_t bssid[6], uint64_t now_us)
 {
     for (unsigned i = 0; i < e->n; i++) {
         if (e->ap[i].used && memcmp(e->ap[i].bssid, bssid, 6) == 0) {
             return &e->ap[i];
         }
     }
-    if (e->n >= PSK_MAX_APS) {
+    psk_ap_t *a = (e->n < PSK_MAX_APS) ? &e->ap[e->n++] : stale_row(e, now_us);
+    if (!a) {
         return 0;
     }
-    psk_ap_t *a = &e->ap[e->n++];
     memset(a, 0, sizeof(*a));
     memcpy(a->bssid, bssid, 6);
     a->used = true;
@@ -137,10 +163,11 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
     if (!e || !bssid || tsf == 0u || local_us == 0u) {
         return;
     }
-    psk_ap_t *a = find(e, bssid);
+    psk_ap_t *a = find(e, bssid, local_us);
     if (!a) {
         return;
     }
+    a->heard_us = local_us;
 
     const uint64_t bucket = local_us / (1000000ull * PSK_BUCKET_S);
     const unsigned idx = (unsigned)(bucket % PSK_SLOTS);
@@ -189,7 +216,22 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
                  * accuses nobody: the samples start over, the baseline rate
                  * stays, and the radio now beaconing is measured against it
                  * like any other change. On the bench a reboot read "clock
-                 * behind name 49>20" in red under a CONSISTENT verdict. */
+                 * behind name 49>20" in red under a CONSISTENT verdict.
+                 *
+                 * Landing back on the timeline left at the jump before is
+                 * another matter: see PSK_RETURN_US. */
+                const int64_t back = off - a->left_off;
+                const bool returned = a->have_left && local_us >= a->left_us &&
+                                      local_us - a->left_us <= PSK_RETURN_US &&
+                                      back <= PSK_JUMP_US && back >= -PSK_JUMP_US;
+                a->returns = returned ? (uint8_t)(a->returns + 1u) : 0u;
+                if (a->returns >= 2u) {
+                    a->two_clocks = true;
+                    a->returns = 2u;
+                }
+                a->left_off = a->min_off[newest];
+                a->left_us = local_us;
+                a->have_left = true;
                 memset(a->slot_used, 0, sizeof(a->slot_used));
                 a->slot_n = 0;
                 a->cand = false;
@@ -291,6 +333,7 @@ void psk_evaluate(const psk_engine_t *e, const uint8_t bssid[6],
     out->changed = a->changed;
     out->from_ppm = a->change_from;
     out->to_ppm = a->change_to;
+    out->two_clocks = a->two_clocks;
 }
 
 bool psk_any_changed(const psk_engine_t *e)
@@ -299,7 +342,7 @@ bool psk_any_changed(const psk_engine_t *e)
         return false;
     }
     for (unsigned i = 0; i < e->n; i++) {
-        if (e->ap[i].used && e->ap[i].changed) {
+        if (e->ap[i].used && has_finding(&e->ap[i])) {
             return true;
         }
     }
@@ -313,7 +356,7 @@ bool psk_first_changed(const psk_engine_t *e, psk_verdict_t *out,
         return false;
     }
     for (unsigned i = 0; i < e->n; i++) {
-        if (!e->ap[i].used || !e->ap[i].changed) {
+        if (!e->ap[i].used || !has_finding(&e->ap[i])) {
             continue;
         }
         if (bssid) {

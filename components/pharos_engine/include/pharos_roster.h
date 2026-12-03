@@ -132,7 +132,29 @@ typedef struct {
     uint32_t sightings;
     uint64_t first_us, last_us;
     bool in_use;
-    bool randomised_mac; /* the locally-administered bit is set */
+    bool randomised_mac; /* not a manufacturer's address: no maker in it */
+
+    /* RANDOM, AND NEVER CHANGING.
+     *
+     * Bluetooth has three kinds of random address, told apart by the two
+     * bits at the top: 01 and 00 are the private kinds, replaced every few
+     * minutes; 11 is STATIC, chosen once and kept for as long as the device
+     * is powered and, on nearly everything sold, for its whole life. A band
+     * or a tag on a static address has no maker to look up and is exactly
+     * as easy to follow from room to room as one on a burned-in address.
+     * The radio only says "random"; which kind is in the address itself. */
+    bool static_addr;
+
+    /* WHERE THE CLASS CAME FROM, FOR A BLUETOOTH-ONLY DEVICE.
+     *
+     * With no maker and nothing stated, a Bluetooth-only device is taken to
+     * be a wearable, because most are. That is a guess, and it is marked as
+     * one so that the device saying what it is - in whichever advert carries
+     * it, first or tenth - replaces the guess. A device that HAS said what
+     * it is, in a category this table has no class for (a keyboard, a tag,
+     * a lamp), has not said "wearable" and is not given the guess back. */
+    bool klass_assumed;   /* the class is the Bluetooth-only default      */
+    bool said_appearance; /* it has stated an appearance, listed or not   */
 
     /* ---- IS THIS THING UPLOADING, CONTINUOUSLY? ----
      *
@@ -233,7 +255,10 @@ bool rd_ble_parse_adv(const uint8_t *data, unsigned len,
                       char *name, unsigned name_cap, uint16_t *appearance);
 
 /* Fold in one BLE advertisement. `name` may be NULL; `appearance` is the GAP
- * appearance value or 0. `addr_random` is true for a randomised address. */
+ * appearance value or 0. `addr_random` is true for any random address, as
+ * the radio reports it; `addr` is most significant octet first, and which
+ * kind of random it is (static, or one of the two that rotate) is read from
+ * its top two bits. */
 void rd_observe_ble(rd_roster_t *r, const uint8_t addr[6], bool addr_random,
                     const char *name, uint16_t appearance,
                     const uint8_t *svc_uuids16, unsigned n_uuids, int8_t rssi,

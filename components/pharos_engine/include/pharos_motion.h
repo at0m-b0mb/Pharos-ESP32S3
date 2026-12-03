@@ -89,8 +89,23 @@ typedef enum {
 #define PM_STEP_MAX_MS 830
 
 /* How far the filtered magnitude must swing to count as a step, in milli-g.
- * Below this is a hand moving, not a body. */
+ *
+ * THE BAR FOLLOWS THE WALK. It was fixed at 180, which is a device in a
+ * pocket or on a belt. Held in front of you while you read its screen - how
+ * the walk test is used, with its step count on the glass - the arm takes
+ * the shock out of each footfall and a normal walk swings 100 to 200: the
+ * count stayed at nought for somebody doing exactly what the screen asked.
+ *
+ * So the bar is half of what the recent swings have been reaching, kept
+ * between PM_STEP_FLOOR and PM_STEP_THRESHOLD. A firm walk is judged as it
+ * always was; a gentle one is judged against itself; and the second, smaller
+ * bump inside one footfall stays under the bar either way. What keeps a
+ * lower bar from counting a hand is what always did: steps count only inside
+ * a steady rhythm at a walking pace. */
 #define PM_STEP_THRESHOLD 180
+#define PM_STEP_FLOOR     90
+/* With no swing for this long the bar forgets the last walk. */
+#define PM_STEP_ENV_US    2000000ull
 
 /* Stillness: the band the filtered magnitude must stay inside. A device on a
  * desk sits well under this; one held in a hand does not. */
@@ -103,10 +118,19 @@ typedef enum {
 #define PM_GAIT_MIN_RUN 4
 #define PM_GAIT_SPREAD_PCT 45
 
+/* The trace: twelve stretches of five seconds. */
+#define PM_TRACE_N     12
+#define PM_TRACE_US    5000000ull
+/* Five bins each. Swing strength in mg: under 120, 150, 180, 250, and over.
+ * Gap between swings in ms: under PM_STEP_MIN_MS (too fast), up to
+ * PM_STEP_MAX_MS (a walking pace), up to 1200, up to 2000, and over. */
+#define PM_TRACE_BINS  5
+
 typedef struct {
     /* Running gravity estimate, so the engine works at any orientation and
      * survives the device being turned over. */
     int32_t gravity_mg;
+    int32_t gravity_acc; /* the same estimate in 1/64 mg; see pm_observe */
     bool gravity_seeded;
 
     int32_t recent[PM_WINDOW]; /* filtered magnitude, most recent last */
@@ -115,6 +139,9 @@ typedef struct {
 
     /* Step detection state. */
     bool above;
+    int32_t step_env;     /* how high recent swings have been reaching */
+    int32_t step_peak;    /* the top of the swing now in progress      */
+    int32_t step_bar;     /* the bar that swing was judged against     */
     uint64_t last_step_us;
     uint32_t steps;
     uint32_t step_intervals_ms; /* running total, for cadence          */
@@ -136,7 +163,39 @@ typedef struct {
     bool in_gait;          /* the recent intervals are a walk       */
     uint64_t last_us;
     bool present; /* an IMU actually answered */
+
+    /* WHAT THE LAST MINUTE LOOKED LIKE, for a walk that was not counted.
+     *
+     * "It told me to walk and the steps stayed at nought" cannot be
+     * answered from a count of nought. It can be answered from how hard
+     * the device was actually being moved, so that much is kept: the
+     * strongest upward swing in each of the last twelve five-second
+     * stretches, and how many swings cleared the step threshold, cleared
+     * half of it, and arrived at a walking pace. Nothing here decides
+     * anything; it is read on the console (`motion`). */
+    int16_t  trace_peak[PM_TRACE_N];
+    uint8_t  trace_head;      /* the stretch being filled */
+    uint64_t trace_us;        /* when it began            */
+    uint32_t crossings;       /* swings over the bar                  */
+    uint32_t soft_crossings;  /* swings over PM_STEP_FLOOR            */
+    uint32_t paced;           /* crossings a walking pace apart       */
+    bool     soft_above;
+    int32_t  soft_peak;
+    uint64_t soft_us;
+    /* Since boot: how strong each swing over the floor was, and how far
+     * apart they came. See PM_TRACE_PEAK_EDGES and PM_TRACE_GAP_EDGES. */
+    uint16_t peak_hist[PM_TRACE_BINS];
+    uint16_t gap_hist[PM_TRACE_BINS];
 } pm_engine_t;
+
+typedef struct {
+    int16_t  peak_mg[PM_TRACE_N]; /* oldest first, newest last */
+    uint32_t crossings, soft_crossings, paced;
+    int32_t  gravity_mg;
+    int32_t  bar_mg;              /* the step bar now */
+    uint16_t peak_hist[PM_TRACE_BINS];
+    uint16_t gap_hist[PM_TRACE_BINS];
+} pm_trace_t;
 
 typedef struct {
     pm_state_t state;
@@ -170,6 +229,9 @@ const char *pm_state_name(pm_state_t s);
  * gets false here should not be concluding anybody is being followed - not
  * scoring it lower, refusing it. */
 bool pm_has_travelled(const pm_engine_t *e, uint32_t since_steps);
+
+/* The last minute, for the console. See pm_engine_t. */
+void pm_trace(const pm_engine_t *e, pm_trace_t *out);
 
 #ifdef __cplusplus
 }

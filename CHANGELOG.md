@@ -1,5 +1,192 @@
 # Changelog
 
+## v4.6.0 - read against the attack
+
+> [!NOTE]
+> **Coming from v4.5.0, no erase is needed.** The partition table has not
+> changed. From v4.3.0 or older, erase when you flash, as v4.4.0 asked.
+
+**Every detector was read line by line against the attack it is for.**
+Four reviews: the Bluetooth trackers and pairing spam, the Wi-Fi
+disconnect and handshake detectors, the impostor-network detectors, and
+the ring that shares one radio between them. Each claim in the code was
+held to the standard it implements and to how the attack tools behave on
+the air, and each of the forty-five findings was first written as a test
+that failed. A fix counted only when that test passed and failed again
+with the fix taken back out. Most are fixed here; what was declined or
+left open is at the end.
+
+**Attacks that were being missed.** Scores are from the host tests, which
+replay the attack frame by frame; the bands are the ones on the glass.
+
+| what happens | v4.5.0 | v4.6.0 |
+|---|---|---|
+| Disconnect flood sent both ways between router and client, as the tools send it (Watch, camped) | 73 `SUSPICIOUS` | 93 `FLOOD LIKELY` |
+| the same, overheard while hopping | 60 | 88 |
+| Handshake capture driven by disconnects addressed to everybody (Harvest) | not attributed | `HARVEST LIKELY` at the fourth round |
+| A collector working a busy room (Harvest) | 46 | 92 |
+| Bait network that also beacons the names it answers to (Karma) | 0 | 94 |
+| the same bait once sixteen honest routers have answered a scan (Karma) | 0 | 94 |
+| A fixed list of invented network names, repeated (Mirage) | `QUIET` | `SUSPICIOUS`, held while it is on the air |
+| An open copy on a factory address, 18 dB louder than the router (Twin) | 64 `ANOMALOUS` | 80 `TWIN LIKELY` |
+| An open copy of a name carried by sixteen or more radios (Twin) | 0 `CONSISTENT` | `TWIN LIKELY`, the copy named |
+| A network that drops to open while it is being watched (Census) | D, for good | F |
+| the same against a remembered baseline (Sentinel) | `UNCHANGED` | `INVESTIGATE` |
+| WPA and WPA2 mixed mode still offering TKIP (Census) | D | E |
+
+Census, Twin and Sentinel kept the strongest security a network had ever
+announced, so one that went open was graded on its past. The grade now
+follows the air: three weaker beacons lower it, an answer to a scan never
+does, and when the stronger settings keep coming back the detail page
+says "two senders, one address". A flood of invented networks could push
+the real ones out of Census's table of 64; the table now gives up the
+radios it has barely heard first. Twin judged the first sixteen radios of
+a name and never saw the seventeenth. Two clocks behind one address read
+as a router rebooting for ever; they read "two at once". Sentinel's
+baseline held 48 radios against a sweep of 64, so the last sixteen were
+"new" every time; it holds 64.
+
+On the ring, an attack that stopped and started again was announced once.
+Each episode is now its own: closed after fifteen quiet seconds and a
+reading back below elevated, announced again when frames return. A ring
+of one detector did not restart after a page was closed. A detector's
+page left open by hand kept the radio until somebody came back; it
+returns to guard after two minutes without a touch. A full findings book
+could not take a follower; the least serious entry now gives way.
+
+**False alarms that are gone.**
+
+| what happens | v4.5.0 | v4.6.0 |
+|---|---|---|
+| Walking into a cafe where somebody has a tag (Vigil) | 69 `PERSISTENT` | 30 `SEEN` |
+| An AirTag with its owner beside it, seen in three places (Vigil) | 80 `FOLLOWING` | 44 `SEEN`, "Find My nearby" |
+| Eight phones leaving a network at once (Watch) | 71 | 57 |
+| A genuine disconnect, retransmitted across a beacon (Watch) | 30, counted as proof | 17 |
+| Three failed joins on a network that protects its management frames (Watch) | 26, counted as proof | 2 |
+| A router restarting twice with eight clients (Harvest) | 70 | 46 |
+| A mesh whose nodes all use made-up addresses (Twin) | 46 `ANOMALOUS` | 28 `MIXED ESTATE` |
+| WPS first heard in a later sweep (Sentinel) | `NOTABLE`, one downgrade | `UNCHANGED`, a note |
+
+A tag that says its owner is near is held at `SEEN`: the standard the tags
+follow has a bit for it and Vigil was not weighing it. Sightings are held
+back until a place has been judged, so arriving somewhere is not counted
+as being followed there. Rival counted every earbud and watch in the room
+towards "six different accessories" and called pairing spam on a busy
+train; it counts forged models now, the ones one address switches between
+or that come from throw-away addresses. A Flipper Zero was tabled as a
+tracker by Roster; it is named and not tabled, and its remote-control
+profile is named from its own registered address block. Probe matched
+place words inside longer ones, so "Edward's iPhone" was a hospital ward;
+words of five letters or fewer must stand alone. Watch said "source never
+beaconed" of a phone disconnecting itself.
+
+**Three faults found by measuring, not reading.**
+
+The last four bytes of every frame were not the frame. The radio hands
+over the check sequence with it, and every walk along a beacon took those
+bytes for one more element: of 480 beacons in a row on this board, the
+real elements ended four bytes short on all 480. About one beacon in
+eighty-five carried a phantom element, and a few times an hour something
+was "seen" that no access point sent.
+
+WPS in an answer to a scan was never read once a beacon without it had
+been heard, and many routers put it only there. It is now looked for
+until it is found.
+
+The speaker and the microphone share one audio clock. A chime played
+before Whisper started left the microphone at a third of the rate Whisper
+believed, so an audible 6.3 kHz whistle read as a 19 kHz beacon and real
+ultrasound was not there at all. The chimes are rendered at the
+microphone's rate.
+
+**The walk test counts a walk in the hand.** `CHECK ME` asks for a walk
+and shows the step count, so the device is held out in front, where an
+arm takes the shock out of each footfall. A step needed a swing of
+180 mg, which is a device in a pocket: the count could sit at nought for
+somebody doing what the screen asked. The bar now follows the walk, half
+of what the recent swings have reached and never under 90 mg, and steps
+still count only inside a steady rhythm at a walking pace, which is what
+keeps a shake, a tremor, taps on the glass and a bumpy ride out (each has
+a test). The resting estimate of gravity could also stop up to 63 mg
+short of the truth and leave a device on a desk reading as moving; it
+settles now. `motion` on the console shows the bar, the strongest swing
+in each of the last twelve five-second stretches, and how strong and how
+far apart the swings have been. The new bar is tested against simulated
+walks and has not yet been confirmed on a walk with the board.
+
+**Pages fade out as well as in, and the keeper moves between poses.** A
+page used to cut to dark. It now fades out over 90 ms while the next one
+is drawn behind it, and fades up over 180: measured on the board, the new
+page is drawn in 84 to 140 ms and lit again 264 to 332 ms after the old
+one began to leave. Both fades follow the eye's curve, not the panel's.
+When the room's verdict changes colour in place, the page takes one short
+breath.
+
+Each keeper had 36 rendered frames and stepped between them. Twenty-seven
+more were rendered from the same Blender scene, in-betweens for each of
+its gestures, so a wave, a look round and a cheer are played through. It
+hops when it cheers, and settles onto a page when the page arrives.
+
+**2.2 MB of flash back, with more frames in it.** The keeper's frames
+were stored as raw pixels and were most of the 6.5 MB app. They are
+stored deflated and unpacked as each is shown, by the decompressor
+already in the chip's ROM: 4 to 5 ms a frame, 8 ms at worst, 366 KB of
+PSRAM. With 126 frames where there were 72, the app is 4.3 MB.
+
+**Declined, and why.** A second service number said to be Pebblebee's
+could not be found in the Bluetooth register or in a capture, so it is
+not matched. A single key request left unanswered on a join that was
+never used is one event seen twice, not two, and is not called. Harvest
+counts one disconnect addressed to everybody as one drop however many
+clients return, because a router restarting looks the same; a capture
+driven that way is called a round later. A tag whose owner is near is
+never called a follower, so somebody following in person with their own
+tag in their pocket is not flagged by it.
+
+**Still open.** Squall cannot interrupt from the ring: a hopping receiver
+stops at 36, and the documents had said otherwise. It cannot see a
+jammer that is pure noise, because the radio's noise-floor reading is not
+wired to it. A management frame carrying an HT Control field has its
+reason read four bytes early. A disconnect tool that sets the retry bit
+escapes Watch's frozen-counter test. Sentinel never admits a 65th radio.
+Repeated attack episodes each announce, with no limit on how often.
+
+**Five faults in the drills, found by playing all of them on the board
+for this release.** The proven-forgery drill (`drill 3`) stopped at the
+end of its storm and never played the clients coming back: at that point
+the scenario answered "here is a frame" without writing one, and the
+device was left holding the last frame with a time from the wrong clock.
+A drill started within half a minute of stopping another had its card
+wiped mid-run by the first one's delayed clean-up, and what the engines
+still held came back as a second alert. And the fake-network drill's
+leftovers outlived its clean-up: Mirage needs 111 s to let go of seven
+hundred names, the clean-up came at 25, and the remainder was noted again
+without the drill's mark. And the handshake-grab drill (`drill 9`) was
+never called if any of five other drills had been played in the ten
+minutes before it: it disconnected clients of the address those drills
+beacon as a protected network, and Harvest rightly discounts a forced
+rejoin on a network that showed 802.11w. From a cold start it was called
+in seconds, which is the only way it had ever been tested. The two
+handshake drills now play on networks of their own. And once the
+proven-forgery drill's clients really did come back, they came back and
+said nothing, which is the one thing Harvest watches a join for: three of
+them read as "joining this network and never using it" for two minutes
+after a drill whose mark comes off at twenty-five seconds. They now use
+the network, as a client that got back on does. Each scenario is held to
+writing every frame it announces, and both handshake drills are played
+after every other drill.
+
+**And one on the front page, found the same way.** A second kind of attack
+on a network took over the first one's entry and its line, but the entry
+stayed the first watch's in the books. A disconnect flood on a network
+that had been copied four minutes earlier read ATTACK OVER, quiet for
+255 s, until it reached the alarm: the page was asking the copy's watch
+whether frames were still arriving. The watch whose words are on an
+attack's entry now owns it.
+
+**Also:** the fuzz harness reads the new WPA-element parser; the host
+suite went from 1,469,729 checks to 4,180,104.
+
 ## v4.5.0 - the whole ring listens
 
 > [!NOTE]

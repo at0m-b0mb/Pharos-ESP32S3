@@ -36,6 +36,13 @@ static uint64_t drill_tail_us(void)
         return 130000000ull;
     case PR_SCENARIO_PAIR_SPAM:
         return 60000000ull;
+    case PR_SCENARIO_BEACON_FLOOD:
+        /* Mirage halves what it has counted every twelve seconds, and the
+         * drill's seven hundred names take until 111 s after the last one
+         * to fall out of SUSPICIOUS (the same on the board and replayed at
+         * the desk). At the default twenty the wipe came first and the
+         * remainder was noted again without the drill's mark. */
+        return 120000000ull;
     default:
         return 20000000ull;
     }
@@ -73,6 +80,16 @@ bool pharos_ui_drill_start(unsigned scenario)
     s_drill_fed = 0;
     s_drill_unheard = 0;
     s_drill_end_us = 0;
+    /* A drill stopped a moment ago is still waiting for its findings to be
+     * wiped (see drill_pending_clear). That wipe would land in the middle
+     * of this one: it took this drill's card off the glass, and what the
+     * engines still held then came back as a second alert. The earlier
+     * drill's findings stay marked as a drill's and go when this one is
+     * stopped - and no sooner than they would have gone. */
+    if (s_drill_clear_us > s_drill_carry_us) {
+        s_drill_carry_us = s_drill_clear_us;
+    }
+    s_drill_clear_us = 0;
     s_drill_on = s_drill_have;
     ESP_LOGW(TAG, "DRILL: playing '%s' to myself - nothing here is the room",
              pr_scenario_name((pr_scenario_t)scenario));
@@ -189,11 +206,16 @@ void pharos_ui_drill_stop(void)
     s_drill_have = false;
     s_drill_end_us = now;               /* still in effect while windows drain */
     /* Five seconds past the tail (see drill_tail_us): 25 s for most Wi-Fi
-     * drills, 65 s for the Bluetooth one, 135 s for the two handshake ones. */
+     * drills, 65 s for the Bluetooth one, 125 s for the fake-network flood,
+     * 135 s for the two handshake ones. */
     s_drill_clear_us = now + drill_tail_us() + 5000000ull;
+    if (s_drill_carry_us > s_drill_clear_us) {
+        s_drill_clear_us = s_drill_carry_us; /* an earlier drill needs longer */
+    }
+    s_drill_carry_us = 0;
     ESP_LOGW(TAG, "DRILL: stopped; its findings clear in %u s, once the engines' "
                   "windows have drained",
-             (unsigned)((drill_tail_us() + 5000000ull) / 1000000ull));
+             (unsigned)((s_drill_clear_us - now) / 1000000ull));
 }
 
 static void drill_clear_now(void)

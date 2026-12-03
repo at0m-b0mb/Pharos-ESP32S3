@@ -177,6 +177,7 @@ static uint32_t s_drill_fed;
 static uint32_t s_drill_unheard; /* Bluetooth sent while no scan was open */
 static bool s_item_drill[PSG_MAX]; /* this finding came from a drill      */
 static uint64_t s_drill_clear_us;  /* a stop asked for: clear at this time */
+static uint64_t s_drill_carry_us;  /* an earlier drill's clear, put off by a new one */
 static void drill_clear_now(void);
 
 bool pharos_ui_drill_running(void) { return s_drill_on; }
@@ -565,3 +566,25 @@ struct ui_fact {
 #define UI_FACTS_MAX 16
 #define UI_DIM_RGB 0x7FA6B5u
 static struct ui_fact s_facts[UI_FACTS_MAX];
+
+/* HOW LONG A FACE HAS BEEN SHOWING ITS MOOD.
+ *
+ * Some of the keeper's motion happens once, when a mood begins: the arm
+ * comes up before it waves, an alarm starts with a flinch (ph_mood_play).
+ * The pages work the mood out afresh on every paint and keep nothing, so
+ * each face that wants a way in keeps one of these. */
+typedef struct {
+    uint8_t mood;     /* the base mood last asked about */
+    bool known;
+    uint32_t at_ms;   /* when it became that */
+} mood_clock_t;
+
+static uint32_t mood_since(mood_clock_t *c, ph_mood_t base, uint32_t now_ms)
+{
+    if (!c->known || c->mood != (uint8_t)base) {
+        c->known = true;
+        c->mood = (uint8_t)base;
+        c->at_ms = now_ms;
+    }
+    return now_ms - c->at_ms;
+}

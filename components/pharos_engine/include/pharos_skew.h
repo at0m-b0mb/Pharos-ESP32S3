@@ -120,6 +120,36 @@ extern "C" {
  * and is, once its rate has been seen twice. */
 #define PSK_JUMP_US 250000ll
 
+/* TWO CLOCKS AT ONCE IS NOT A REBOOT. A clone beaconing BESIDE the access
+ * point it copies puts two timelines behind one address, and the receiver
+ * hears them in turns: every turn is a jump, every jump starts the
+ * measurement over, and so no rate was ever measured and the one case
+ * this engine exists for read as a router that keeps restarting.
+ *
+ * What tells them apart is where the jump LANDS. A restart lands somewhere
+ * new each time. Two radios land back on the timeline that was just left:
+ * away, back, away again. Two such returns in a row, each within
+ * PSK_RETURN_US of the one before, and the address has two clocks.
+ *
+ * Two in a row and not one, because one beacon with a timestamp from
+ * nowhere is "away and back" as well, and it must stay nothing. A return
+ * is not counted after PSK_RETURN_US: by then a timeline has drifted too
+ * far for "the same place" to mean anything.
+ *
+ * NOT caught: a clone that copies the real timestamp to within
+ * PSK_JUMP_US never jumps at all. See the note on synchronisation above. */
+#define PSK_RETURN_US 60000000ull
+
+/* THE TABLE IS SMALL AND THE PLACE CHANGES. It used to keep the first
+ * sixteen addresses heard since power-on for ever, so whatever was in view
+ * at the door was all that was ever measured. A row that has been silent
+ * this long gives way to a newcomer - the same two minutes the census
+ * table waits before it lets a network go. A row still being heard never
+ * does, however many are waiting: a measurement needs most of a minute and
+ * a table that turned over on every newcomer would finish none. A row
+ * with a finding is given up last of all, only once every row has one. */
+#define PSK_STALE_US 120000000ull
+
 /* THE TSF IS A NUMBER A STRANGER CHOSE, AND IT IS SIXTY-FOUR BITS WIDE.
  *
  * The offset this engine stores is (the AP's timestamp) minus (our uptime),
@@ -168,6 +198,16 @@ typedef struct {
      * not a condition that goes away when the impostor stops beaconing. */
     bool changed;
     int32_t change_from, change_to;
+
+    /* The timeline that was left at the last jump, and how many jumps in a
+     * row have landed back on the one before. See PSK_RETURN_US. */
+    int64_t left_off;
+    uint64_t left_us;
+    bool have_left;
+    uint8_t returns;
+    bool two_clocks;       /* latched, like `changed`                   */
+
+    uint64_t heard_us;     /* last beacon, for PSK_STALE_US             */
 } psk_ap_t;
 
 typedef struct {
@@ -182,6 +222,8 @@ typedef struct {
 
     bool changed;      /* the crystal behind this name changed          */
     int32_t from_ppm, to_ppm;
+    bool two_clocks;   /* two timelines at once behind this address:
+                        * no rates to show, see PSK_RETURN_US           */
     uint32_t span_s;   /* how long the baseline actually is             */
     unsigned samples;
 } psk_verdict_t;
@@ -198,11 +240,12 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
 void psk_evaluate(const psk_engine_t *e, const uint8_t bssid[6],
                   psk_verdict_t *out);
 
-/* Has ANY access point in view changed its crystal? The cheap question for a
- * lens that wants one bit for its evidence family. */
+/* Has ANY access point in view changed its crystal, or shown two clocks at
+ * once? The cheap question for a lens that wants one bit for its evidence
+ * family. */
 bool psk_any_changed(const psk_engine_t *e);
 
-/* The first access point whose crystal changed, for a caller that wants to
+/* The first access point with either finding, for a caller that wants to
  * report the detail rather than the bit. Returns false when none has. */
 bool psk_first_changed(const psk_engine_t *e, psk_verdict_t *out,
                        uint8_t bssid[6]);

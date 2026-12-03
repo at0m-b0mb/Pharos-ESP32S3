@@ -139,6 +139,21 @@ typedef enum {
  * cycles through dozens of model and action codes from rotating addresses in
  * seconds. So the test is how many distinct model bytes appear, not how many
  * advertisements do - which is also why it does not fire in an airport. */
+/* ...AND WHO SENT EACH ONE. Counting the models in the room was not that
+ * test: six people wearing six different kinds of earbud are six models,
+ * each repeated all day by the one address that owns it, and that read as
+ * spam for as long as they sat there. Headphones out of their case send the
+ * same message the tools forge, so the payload cannot separate them; the
+ * sender can. A model counts toward the diversity only when its sender did
+ * something an accessory does not:
+ *
+ *   - the address had just been sending a DIFFERENT model (one accessory is
+ *     one model for as long as it keeps its address), or
+ *   - the address was thrown away: first heard inside the window, used for
+ *     under a second (PRV_CHURN_QUIET_US), and silent for as long since.
+ *
+ * An address that has been in the room longer than the window, repeating
+ * its one model, lends that model nothing however many others are near. */
 #define PRV_SPAM_MODELS   6  /* distinct model/action codes in the window */
 #define PRV_SPAM_ADVS    20  /* ...over at least this many advertisements */
 #define PRV_SPAM_WINDOW_US 4000000ull
@@ -562,6 +577,9 @@ typedef struct {
      * fall off. */
     uint8_t pair_models[16];
     uint64_t pair_model_us[16];
+    /* When each model was last sent by an address that had just been
+     * sending a DIFFERENT one - see PRV_SPAM_MODELS. 0 = never. */
+    uint64_t pair_model_odd_us[16];
     uint8_t pair_n_models;
     uint32_t pair_adv_cnt[8];
     uint32_t pair_adv_sec[8];
@@ -587,6 +605,9 @@ typedef struct {
      * nearly twice the true rate, which would put one pair of earbuds over
      * the line. A count is not bent by thinning. */
     uint16_t pair_addr_prev[PRV_PAIR_ADDR_SLOTS];
+    /* The model each address last carried: an accessory is one model for
+     * as long as it keeps its address. */
+    uint8_t pair_addr_code[PRV_PAIR_ADDR_SLOTS];
     uint8_t pair_n_addrs;
 
     /* Payload-independent spam: addresses bucketed by the signal level they
@@ -687,6 +708,9 @@ typedef struct {
     uint32_t pair_advs;    /* pairing-popup advertisements in the window */
     uint8_t pair_addrs;    /* distinct addresses those came from         */
     const char *headline;
+    /* Of pair_models, the ones whose sender did what no accessory does:
+     * the number the diversity test is made on. See PRV_SPAM_MODELS. */
+    uint8_t pair_fakes;
 } prv_verdict_t;
 
 void prv_reset(prv_state_t *s);
@@ -697,6 +721,16 @@ void prv_reset(prv_state_t *s);
 void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name,
                          const uint8_t *adv, uint8_t adv_len, int8_t rssi,
                          uint64_t t_us);
+
+/* The same, for a caller that knows what KIND of address it was sent from.
+ * `addr_public` is true only for a public address - one assigned from a
+ * maker's registered block, which is the only kind whose first three bytes
+ * say who made the device. A random address says nothing of the sort,
+ * whatever its bytes, and the form above treats every address that way. */
+void prv_observe_ble_adv_from(prv_state_t *s, const uint8_t addr[6],
+                              bool addr_public, const char *name,
+                              const uint8_t *adv, uint8_t adv_len, int8_t rssi,
+                              uint64_t t_us);
 
 /* Name-only form, for callers with no payload to hand over. */
 void prv_observe_ble(prv_state_t *s, const uint8_t addr[6], const char *name,
