@@ -105,6 +105,26 @@ static pv_band_t s_last_band;
 static uint32_t s_sig_accum[PV_SIG_WORDS];
 static uint32_t s_locale_ms;
 
+/* HOW MUCH OF THAT WINDOW THE RECEIVER SPENT LOOKING ROUND.
+ *
+ * The landscape is gathered under every watch, and some watches camp: Watch
+ * locks on to a burst, Harvest sits on a channel for as long as handshakes
+ * are being taken there. A window gathered on one channel is that channel's
+ * neighbours and nothing else, and two of them in a row read as a move. It
+ * was seen on the bench: a minute of Harvest camping through a drill, and a
+ * tag on the desk went to "a tracker stayed with you" on a device that had
+ * not left the desk.
+ *
+ * So each judgement notes whether the receiver has been round the band
+ * lately - at least VIGIL_SWEEP_CHANNELS different channels inside the last
+ * couple of seconds, which a sweep manages several times over and a camp
+ * cannot - and the window is handed to the engine with the share of it for
+ * which that was true. The engine sets aside a window that was mostly a
+ * camp (pv_observe_locale_swept). */
+#define VIGIL_SWEEP_RECENT_MS 2000
+#define VIGIL_SWEEP_CHANNELS 7
+static uint32_t s_swept_ms;
+
 /* THE EVIDENCE MUST SURVIVE BEING HANDED THE RADIO BACK AND FORTH.
  *
  * This wiped the whole engine on every mount, and on the watchtower - which
@@ -143,6 +163,7 @@ static bool vigil_arm(void)
         step_sample((uint64_t)esp_timer_get_time());
         memset(s_sig_accum, 0, sizeof(s_sig_accum));
         s_locale_ms = 0;
+        s_swept_ms = 0;
         memset(&s_verdict, 0, sizeof(s_verdict));
         s_last_band = PV_BAND_CLEAR;
         s_motion_gated = false;
@@ -296,10 +317,18 @@ static void vigil_notes_locked(uint64_t now)
 /* Either task. Caller holds s_lock. */
 static void vigil_evaluate(uint64_t now, uint32_t dt_ms)
 {
+    if (__builtin_popcount(pharos_radio_air_visited(VIGIL_SWEEP_RECENT_MS)) >=
+        VIGIL_SWEEP_CHANNELS) {
+        s_swept_ms += dt_ms;
+    }
     s_locale_ms += dt_ms;
     if (s_locale_ms >= VIGIL_LOCALE_MS) {
+        const uint16_t swept = (uint16_t)(((uint64_t)s_swept_ms * 1000u) / s_locale_ms);
         s_locale_ms = 0;
-        pv_observe_locale_wide(&s_engine, s_sig_accum, now); /* empty: ignored */
+        s_swept_ms = 0;
+        /* An empty landscape is ignored by the engine; so is one gathered
+         * while the receiver was camped. */
+        pv_observe_locale_swept(&s_engine, s_sig_accum, swept, now);
         step_sample(now);
         memset(s_sig_accum, 0, sizeof(s_sig_accum)); /* a fresh picture */
     }
