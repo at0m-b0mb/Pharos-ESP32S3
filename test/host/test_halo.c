@@ -1512,7 +1512,10 @@ static void test_the_splash_names_the_build_it_is(void)
                 CHECK(buf[0] == '#', "wrote to a buffer of none");
                 continue;
             }
-            const size_t len = strnlen(buf, cap);
+            /* memchr, not strnlen: that one is POSIX, not C11, and the CI
+             * compiler is told C11 and means it. */
+            const char *nul = memchr(buf, 0, cap);
+            const size_t len = nul ? (size_t)(nul - buf) : cap;
             CHECK(len < cap, "not terminated in %u bytes", (unsigned)cap);
             CHECK(strncmp(buf, full, len) == 0, "'%s' cut to %u is '%s'", in[k], (unsigned)cap, buf);
         }
