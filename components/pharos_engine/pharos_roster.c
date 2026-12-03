@@ -63,10 +63,26 @@ static const oui_entry_t k_ouis[] = {
     /* Google - Pixel, Nest, Chromecast */
     { { 0x3C, 0x5A, 0xB4 }, "Google", RD_PHONE },
     { { 0xF4, 0xF5, 0xD8 }, "Google", RD_TV_MEDIA },
-    /* Amazon - Echo, Fire, Ring */
+    /* Amazon - Echo, Fire. 68:37:E9 was listed here as a Ring camera; the
+     * IEEE register gives it to Amazon Technologies like the two above it,
+     * and nothing says which product line a block went to. An Echo is not
+     * to be called a camera. */
     { { 0x44, 0x65, 0x0D }, "Amazon", RD_TV_MEDIA },
     { { 0xFC, 0x65, 0xDE }, "Amazon", RD_TV_MEDIA },
-    { { 0x68, 0x37, 0xE9 }, "Amazon", RD_CAMERA }, /* Ring */
+    { { 0x68, 0x37, 0xE9 }, "Amazon", RD_TV_MEDIA },
+    /* Ring - doorbells and cameras. Blocks registered to Ring LLC itself
+     * (IEEE MA-L, read 2026-12-03). */
+    { { 0x54, 0xE0, 0x19 }, "Ring", RD_CAMERA },
+    { { 0x5C, 0x47, 0x5E }, "Ring", RD_CAMERA },
+    { { 0x9C, 0x76, 0x13 }, "Ring", RD_CAMERA },
+    { { 0x34, 0x3E, 0xA4 }, "Ring", RD_CAMERA },
+    { { 0x18, 0x7F, 0x88 }, "Ring", RD_CAMERA },
+    { { 0x64, 0x9A, 0x63 }, "Ring", RD_CAMERA },
+    { { 0x90, 0x48, 0x6C }, "Ring", RD_CAMERA },
+    { { 0xAC, 0x9F, 0xC3 }, "Ring", RD_CAMERA },
+    { { 0xCC, 0x3B, 0xFB }, "Ring", RD_CAMERA },
+    { { 0xC4, 0xDB, 0xAD }, "Ring", RD_CAMERA },
+    { { 0x00, 0xB4, 0x63 }, "Ring", RD_CAMERA },
     /* Espressif - the ESP32/ESP8266 in a thousand IoT gadgets */
     { { 0x24, 0x0A, 0xC4 }, "Espressif", RD_IOT },
     { { 0x30, 0xAE, 0xA4 }, "Espressif", RD_IOT },
@@ -340,17 +356,25 @@ void rd_observe_wifi(rd_roster_t *r, const uint8_t mac[6], bool is_ap,
 }
 
 /* A handful of BLE GAP appearance values worth naming; the field is a 10-bit
- * category in the top of the 16. */
-static rd_class_t class_from_appearance(uint16_t appearance)
+ * category in the top of the 16.
+ *
+ * Categories from the Bluetooth SIG's Assigned Numbers (section 2.6). Three
+ * of the six rows here were wrong until 2026-12-03: 0x00A was called a
+ * watch and is a media player (a watch is 0x003), and 0x040 and 0x041 were
+ * called "wearable" and "earbuds" and are assigned to nothing (wearable
+ * audio is 0x025). An unlisted category falls to the caller's default. */
+rd_class_t rd_class_from_appearance(uint16_t appearance)
 {
     const uint16_t cat = appearance >> 6;
     switch (cat) {
-    case 0x001: return RD_PHONE;    /* Generic Phone           */
-    case 0x002: return RD_COMPUTER; /* Generic Computer        */
-    case 0x00A: return RD_WEARABLE; /* Watch                   */
-    case 0x00D: return RD_WEARABLE; /* Heart Rate / fitness     */
-    case 0x040: return RD_WEARABLE; /* Generic wearable         */
-    case 0x041: return RD_WEARABLE; /* earbuds / audio          */
+    case 0x001: return RD_PHONE;    /* Phone                    */
+    case 0x002: return RD_COMPUTER; /* Computer                 */
+    case 0x003: return RD_WEARABLE; /* Watch                    */
+    case 0x007: return RD_WEARABLE; /* Eye-glasses              */
+    case 0x00A: return RD_TV_MEDIA; /* Media Player             */
+    case 0x00D: return RD_WEARABLE; /* Heart Rate Sensor        */
+    case 0x011: return RD_WEARABLE; /* Running / Walking Sensor */
+    case 0x025: return RD_WEARABLE; /* Wearable Audio Device    */
     default:    return RD_UNKNOWN;
     }
 }
@@ -444,7 +468,7 @@ void rd_observe_ble(rd_roster_t *r, const uint8_t addr[6], bool addr_random,
     }
 
     if (d->klass == RD_UNKNOWN) {
-        const rd_class_t a = class_from_appearance(appearance);
+        const rd_class_t a = rd_class_from_appearance(appearance);
         d->klass = (a != RD_UNKNOWN) ? a : RD_WEARABLE; /* most BLE-only is */
     }
 
