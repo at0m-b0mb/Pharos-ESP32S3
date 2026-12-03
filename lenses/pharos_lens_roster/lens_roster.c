@@ -7,6 +7,21 @@
  * This lens is plumbing: it runs both radios in turn, feeds every frame and
  * advertisement to the engine, and hands the UI a snapshot. All the judgement
  * is in pharos_roster.c, which is pure and host-tested.
+ *
+ * IT LISTENS ALL THE TIME NOW.
+ *
+ * Roster used to wipe its table at the start of every turn and rebuild the
+ * room from the five seconds it then got: an inventory that forgot everything
+ * twelve times a minute, and never contained a device that happened to be
+ * quiet during its slice. It now overhears every beacon, probe, data frame
+ * and Bluetooth advertisement the receiver takes in, whichever watch holds
+ * the radio, and the table is armed once and kept. A device leaves it the way
+ * the engine always said it should - two minutes unheard - and not because
+ * the ring came round.
+ *
+ * Its own turn is still worth having: it is the sweep across every channel
+ * with data frames on and the fast Bluetooth scan, which is how a device on
+ * a channel nobody else visits gets heard at all.
  */
 #include <stdio.h>
 #include <string.h>
@@ -38,13 +53,26 @@ static pharos_bus_t s_ble_bus;
 EXT_RAM_BSS_ATTR static rd_roster_t s_roster;
 static SemaphoreHandle_t s_lock;
 
-static bool roster_mount(void)
+/* Armed once - by the first mount, or by the ring when this lens is set to
+ * overhear - and never again. A mount that reset the table threw away
+ * everything overheard since the last turn. */
+static bool s_primed;
+
+static bool roster_arm(void)
 {
     if (!s_lock) {
         s_lock = xSemaphoreCreateMutex();
     }
-    rd_reset(&s_roster);
-    return s_lock && pharos_bus_init(&s_bus, s_slots, ROSTER_RING) &&
+    if (!s_primed && s_lock) {
+        rd_reset(&s_roster);
+        s_primed = true;
+    }
+    return s_lock != NULL;
+}
+
+static bool roster_mount(void)
+{
+    return roster_arm() && pharos_bus_init(&s_bus, s_slots, ROSTER_RING) &&
            pharos_bus_init(&s_ble_bus, s_ble_slots, ROSTER_RING);
 }
 
@@ -94,6 +122,12 @@ static void roster_event(const pharos_event_t *ev)
         return;
     }
 
+    /* Only what the roster is built from. This runs under every other watch
+     * now, and an event it has no use for should not cost a lock. */
+    if (ev->type != PHAROS_EV_DOT11 && ev->type != PHAROS_EV_WPS &&
+        ev->type != PHAROS_EV_BLE_ADV) {
+        return;
+    }
     pharos_pulse_note(&s_pulse, ev->t_us);
     if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(2)) != pdTRUE) {
         return;
@@ -172,20 +206,38 @@ static void roster_event(const pharos_event_t *ev)
 static struct pharos_bus *roster_ingest(void) { return &s_bus; }
 static struct pharos_bus *roster_ingest_ble(void) { return &s_ble_bus; }
 
+/* Let go of what has not been heard for two minutes. Every five seconds,
+ * from whichever task is looking after the lens at the time: the tick on its
+ * own turn (UI task), the judge under everybody else's (analytics task). One
+ * stamp for both, so a hand-over neither skips a sweep nor doubles one. Each
+ * is a writer, and each takes the lock. */
+static uint64_t s_swept_us;
+
+static void roster_sweep(uint64_t now, TickType_t wait)
+{
+    if (now - s_swept_us < 5000000ull) {
+        return;
+    }
+    if (s_lock && xSemaphoreTake(s_lock, wait) == pdTRUE) {
+        s_swept_us = now;
+        rd_expire(&s_roster, now);
+        xSemaphoreGive(s_lock);
+    }
+}
+
 static void roster_tick(uint32_t dt_ms)
 {
     (void)dt_ms;
-    static uint32_t acc;
-    acc += dt_ms;
-    if (acc < 5000u) {
-        return;
-    }
-    acc = 0;
-    /* The second writer. Never concurrently with the first, now. */
-    if (s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) == pdTRUE) {
-        rd_expire(&s_roster, (uint64_t)esp_timer_get_time());
-        xSemaphoreGive(s_lock);
-    }
+    roster_sweep((uint64_t)esp_timer_get_time(), pdMS_TO_TICKS(5));
+}
+
+/* Judged while NOT holding the radio. There is no verdict to compute - the
+ * table is the verdict, and display() reads it - so judging is ageing. It
+ * exists as a function because the ring only reads the face of a listener
+ * that has one. */
+static void roster_judge(uint64_t now_us)
+{
+    roster_sweep(now_us, 1);
 }
 
 static bool k_roster_display(struct pharos_lens_display *o)
@@ -198,20 +250,19 @@ static bool k_roster_display(struct pharos_lens_display *o)
     rd_device_t worst;
     const bool have_worst = rd_at(&s_roster, 0, &worst);
     /* Whether anything actionable is in the list, decided while the lock is
-     * held rather than by walking the table again afterwards. */
-    bool actionable = false;
-    {
-        rd_device_t d;
-        for (unsigned i = 0; rd_at(&s_roster, i, &d); i++) {
-            if (d.exposure & (RD_EXP_OPEN | RD_EXP_WEP | RD_EXP_WPS_PIN)) {
-                actionable = true;
-                break;
-            }
-        }
-    }
+     * held - and in ONE pass. This walked rd_at() from the top, which sorts
+     * the whole table on every call; the ring now asks four times a second
+     * and the analytics task is waiting on this lock to file what it hears. */
+    const bool actionable =
+        (rd_exposure_any(&s_roster) &
+         (RD_EXP_OPEN | RD_EXP_WEP | RD_EXP_WPS_PIN)) != 0;
     xSemaphoreGive(s_lock);
 
-    snprintf(o->big, sizeof(o->big), "%u", n);
+    /* A FULL TABLE IS A FLOOR, NOT A COUNT. The table holds sixty-four and
+     * gives its stalest row to each newcomer; kept all day in a block of
+     * flats it is simply full, and "64" would be the size of an array
+     * presented as a fact about the room. */
+    snprintf(o->big, sizeof(o->big), n >= PR_ROSTER_MAX ? "%u+" : "%u", n);
     snprintf(o->band, sizeof(o->band), "%s", n == 1u ? "device here" : "devices here");
     if (!n) {
         snprintf(o->detail, sizeof(o->detail), "%s", "listening on both radios");
@@ -436,7 +487,15 @@ static bool k_roster_expand(unsigned row, unsigned sub,
 
 unsigned pharos_lens_roster_export(char *buf, unsigned cap, bool redact)
 {
-    return rd_export(&s_roster, buf, cap, redact);
+    /* Under the lock. This read the table bare from the console task, which
+     * was a small risk while the table was written five seconds a lap and is
+     * not one worth keeping now that it is written all the time. */
+    if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(50)) != pdTRUE) {
+        return 0;
+    }
+    const unsigned n = rd_export(&s_roster, buf, cap, redact);
+    xSemaphoreGive(s_lock);
+    return n;
 }
 
 unsigned pharos_lens_roster_count(void)
@@ -463,6 +522,16 @@ static const pharos_lens_t k_roster = {
     .on_stop = roster_stop,
     .on_tick = roster_tick,
     .on_event = roster_event,
+    /* Everything an inventory is built from, whichever watch holds the
+     * radio: the networks (beacons, and what WPS says about them), the
+     * clients (probes, data), and Bluetooth. Not the other management
+     * frames - a forged disconnect names an address that is not the sender,
+     * and overhearing those would list the victim of an attack as a client
+     * with a fixed address. */
+    .wants = PHAROS_WANT_BEACON | PHAROS_WANT_PROBE | PHAROS_WANT_DATA |
+             PHAROS_WANT_WPS | PHAROS_WANT_BLE,
+    .on_arm = roster_arm,
+    .on_judge = roster_judge,
     .ingest = roster_ingest,
     .ingest_aux = roster_ingest_ble,
     .display = k_roster_display,
