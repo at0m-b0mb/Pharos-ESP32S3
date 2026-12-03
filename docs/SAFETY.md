@@ -26,11 +26,13 @@ Pharos only listens — but the law in your jurisdiction may still regulate:
   traffic that is not addressed to you, even without decrypting it. Pharos works
   with frame *metadata* and never decrypts, but you must know your local rules.
 - **Processing personal data.** MAC addresses, probe SSIDs and device patterns
-  can be personal data under regimes like the GDPR. Pharos keeps nothing past a
-  session and redacts on write for exactly this reason — but the moment you
-  *export* a report, you are the data controller for what is in it.
-- **Radio regulations.** Pharos stays within a selected region's channel plan.
-  Set your region in Settings on first boot.
+  can be personal data under regimes like the GDPR. Pharos keeps nothing it
+  hears past a session for exactly this reason — but the moment you copy
+  anything off it (a `devices` listing, a photograph of the screen, a serial
+  log), you are the data controller for what is in it.
+- **Radio regulations.** Pharos stays within a region's channel plan. The
+  default is the World plan; the System page shows the region in force and
+  `region` on the serial console changes it.
 
 This project cannot give you legal advice. When in doubt, ask someone who can,
 in your jurisdiction, before you collect anything.
@@ -42,7 +44,8 @@ rogue AP:
 
 - **Do** escalate through the proper channel — the site owner, the SOC, the
   engagement lead.
-- **Do** preserve the evidence report if it matters.
+- **Do** record what the device showed if it matters: photograph the card and
+  its WHO AND WHAT page, and note the time. Findings are gone at power-off.
 - **Do not** retaliate, jam, or "hack back". Pharos cannot do any of those and
   neither should you; several are serious offences.
 

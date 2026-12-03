@@ -400,7 +400,7 @@ Each of these is stated in the source.
 - **Bluetooth Classic.** Only Low Energy adverts are heard. The serial modules found in real card skimmers are Classic, which is why there is no skimmer category and a serial bridge is never called one.
 - **Sub-GHz, NFC, infrared, iButton, cellular, LoRa.** No receiver for any of them. A Flipper using those radios is silent here.
 - **Anything not transmitting.** A device that is switched off, in a shielded bag, or purely listening (a passive handshake sniffer, a camera recording to a card) gives nothing to hear.
-- **Drones.** There is a `DRONE` card and a DRONES tally, and a Remote ID decoder exists in the source tree, but the decoder is **not yet** compiled into the firmware or connected to either radio. Nothing can raise a drone finding today. The decoder's own header says it has never seen a real aircraft. Even once wired it would only see aircraft that broadcast Remote ID.
+- **Drones.** There is a `DRONE` card and a DRONES tally, and a Remote ID decoder is being written, but it is **not yet** part of the firmware or connected to either radio. Nothing can raise a drone finding today. Even once wired it would only see aircraft that broadcast Remote ID.
 - **Renamed or re-addressed hardware.** Name matches fail on a rename; prefix matches fail on a randomised address.
 - **A careful evil twin.** Same settings, same channel, synchronised clock: Twin has nothing left to measure.
 - **Sound above about 22 kHz**, and anything near 21 kHz is at the edge of the microphone.
