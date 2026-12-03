@@ -67,7 +67,7 @@ When the room is quiet it gets on with its day - it listens on headphones, has a
 
 | Do this | And you get |
 |---|---|
-| **Look at it** | The keeper, one word (*all quiet* / *worth a look* / *act on this*), what is happening and what to do about it |
+| **Look at it** | The keeper, one word (*all quiet* / *worth a look* / *take care* / *act on this*), what is happening and what to do about it |
 | **Swipe, or tap an edge** | The places in a row, each a question - **The Room, Attacked?, Followed?, This place, Find it, More** - with dots on the rim to say where you are. A question's page lists its watches: a row opens one, the middle opens the one with the most to say, and back climbs one level |
 | **Tap the keeper** | **What I found**: every finding by name, most serious first, and every detector that has something to say |
 | **Tap a finding** | Its card - what it is, how long, how sure, what to do - and tap again for **technical details**: which detector saw it, its address and maker, score against ceiling, first and last seen |
@@ -128,7 +128,7 @@ no visible buttons cannot be learned by poking at it. The console banner
 explained the controls, which is no help at all to somebody holding the device
 and looking at the *glass*.
 
-So on first boot the glass explains itself — nine steps, once, remembered in
+So on first boot the glass explains itself — seven steps, once, remembered in
 NVS, replayable forever with `guide` on the console.
 
 <p align="center">
@@ -312,11 +312,16 @@ A **lens** is one tool. The dial is built from whatever lenses are compiled in; 
 | **Harvest** | 🔵 detect | Catches somebody collecting your handshakes to crack offline — the attack where nothing breaks and nobody complains. Separates the **forced** cycle (knock a client off, catch it reconnecting) from the **clientless PMKID** solicitation, and knows a rebooting router looks identical to one forced cycle. |
 | **Sentinel** | 🔵 audit | Answers the question that starts incidents: *what changed since I last swept this site?* Adopt a baseline while the estate is clean, then it diffs every later sweep — new radios, a network that quietly dropped its 802.11w, an AP gone missing — and scores a **downgrade** far above ordinary churn. |
 | **Probe** | 🟣 recon | Shows a room what its phones broadcast about their owners, and defeats MAC randomisation to prove the point. Awareness-session gold. |
-| **Range** | 🔴🔵 train | Plays synthesised attacks through the **real** detection engines so you can learn to read the gauge. Holds no radio at all. |
+| **Ward** | 🔵 detect | Guards one network you choose: camps on its channel and runs Watch's engine on that network's frames alone, and asks Twin about anything else wearing its name. |
+| **Roster** | 🔵 audit | Every device in the room, by maker and kind, with the single worst thing each one exposes. An inventory, never an accusation. |
+| **Rival** | 🔵 detect | Attack hardware that announces itself — a Flipper, a Pineapple, a Pwnagotchi, a deauther board — and Bluetooth pairing-popup spam. Presence is capped; only a tool being *used* reads as in use. |
+| **Whisper** | 🟢 personal | Inaudible 18–21 kHz tracking tones, on the microphone. Keeps no audio. |
+| **Survey** | 🔵 audit | Running counts for the session: networks, open ones, ones without 802.11w, devices naming networks, tools seen. |
+| **Ring** | ⚙️ setup | Which detectors take a turn on the radio, and the lap time that results. |
 | **Footprint** | 🔴 train | The red team's mirror: grades how *detectable* an attack is, names the family that gives it away, and tells you whether a hopping defender would even notice. Receive-only OPSEC. |
 | **System** | ⚙️ audit | Battery, region, and live proof the transmit fence is clean. |
 
-Red, blue, and purple all run on the **same engines**. The Range doesn't simulate a detector — it drives the actual one, so what you learn on it is exactly what you see in the field. See [docs/REDBLUE.md](docs/REDBLUE.md) for how Pharos serves each side.
+Red, blue, and purple all run on the **same engines**. A drill (`drill N` on the console, or Footprint's button) doesn't simulate a detector — it drives the actual one, so what you learn on it is exactly what you see in the field. **Everything the device can warn about, the exact words it uses and what it cannot see is in [docs/DETECTIONS.md](docs/DETECTIONS.md).** See [docs/REDBLUE.md](docs/REDBLUE.md) for how Pharos serves each side.
 
 ### For red teams: know your own signature
 

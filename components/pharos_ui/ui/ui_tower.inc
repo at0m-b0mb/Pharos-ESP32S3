@@ -132,7 +132,7 @@ static ptw_state_t tower_state_of(const struct pharos_lens_display *d)
  *
  * The observing lenses - the ones that answer a question about the room right
  * now. A trainer has nothing to watch, and the settings page is not a watch,
- * so putting either on the ring would pad the count in "6 watches armed" with
+ * so putting either on the ring would pad the count of watches armed with
  * things that cannot report. */
 static void tower_arm_all(void)
 {
@@ -159,16 +159,16 @@ static void tower_arm_all(void)
      * and is missed if you are elsewhere; a STANDING FACT changes over minutes
      * and is none the worse for being checked every other lap. Adding more
      * surveys now costs the event detectors nothing. */
-    /* `on` is whether it ships ARMED. All thirteen are available and one tap
-     * away in the Ring lens; ten are on to begin with, because that is what
-     * the dial can label comfortably.
+    /* `on` is whether it ships ARMED. All sixteen are available and one tap
+     * away in the Ring lens; NINE are on to begin with (count the `true`s
+     * below - this comment has been wrong about the number three times).
      *
-     * That number is measured, not chosen by eye: pd_ring_layout() leaves
-     * 21 px between names at ten watches, 12 px at twelve, and 10 px at
-     * thirteen - which is the point at which two names read as one long word.
-     * See test_ring.c, which pins the spacing at every count. Somebody who
-     * wants all thirteen can have them, knowing what they are trading. */
-    /* ---- SEVEN ARMED, NOT ELEVEN ----
+     * The history, because the reasoning still holds even though the number
+     * moved. It was eleven, then seven, for the two reasons below. Karma and
+     * Harvest came back, making nine, once they could listen under every
+     * other watch: an armed listener costs no radio time, only its own turn,
+     * and theirs come every third and fourth lap. */
+    /* ---- WHY SEVEN, WHEN IT WAS SEVEN ----
      *
      * Two reasons, and they point the same way.
      *
@@ -185,13 +185,13 @@ static void tower_arm_all(void)
      * lenses began logging `esp_wifi_init failed: ESP_ERR_NO_MEM` and simply
      * not running. Fewer turns is fewer chances to lose that race.
      *
-     * WHAT IS OFF IS NOT GONE. Karma, Harvest, Probe, Squall and the rest
-     * are still registered, still launchable, and still one tap away in the
-     * ring editor. What they lost is an automatic slice of every lap they
-     * mostly spent finding nothing. The seven that remain are the ones that
-     * answer the six questions the front page asks: is anyone attacking
-     * (watch, twin, mirage), what hardware is here (roster, census, rival),
-     * and is anything following me (vigil).
+     * WHAT IS OFF IS NOT GONE. Ward, Probe, Squall and the rest are still
+     * registered, still launchable, and still one tap away in the ring
+     * editor. What they lost is an automatic slice of every lap they mostly
+     * spent finding nothing. The nine that are on answer the questions the
+     * front page asks: is anyone attacking (watch, twin, mirage, karma,
+     * harvest), what hardware is here (roster, census, rival), and is
+     * anything following me (vigil).
      */
     static const struct { const char *id; uint8_t period; bool on; } k_ring[] = {
         /* Events: every lap. Miss the lap, miss the attack. */
@@ -705,7 +705,7 @@ static void tower_rotate(void)
     }
 
     /* THE RADIO HEARD DISCONNECTS AND THE WATCH THAT JUDGES THEM IS NOT
-     * LISTENING. Six of the seven default watches discard such frames, so a
+     * LISTENING. Most of the default watches discard such frames, so a
      * flood that began during their turn used to wait for Watch's slice -
      * up to thirty seconds. The receive callback counts them whoever holds
      * the radio; a burst hands Watch the radio now, with the channel it was

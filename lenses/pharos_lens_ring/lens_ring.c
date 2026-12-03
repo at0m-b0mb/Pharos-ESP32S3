@@ -1,6 +1,6 @@
 /* Pharos lens: Ring - choosing what the home screen watches
  *
- * Thirteen watches ship armed, and that is the right default for somebody who
+ * Nine watches ship armed, and that is the right default for somebody who
  * has just switched the device on and does not yet know what any of them do.
  * It is the wrong setting for almost everybody after that: somebody working a
  * Wi-Fi engagement does not need the microphone, somebody sweeping a room for

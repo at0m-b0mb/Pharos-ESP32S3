@@ -8,7 +8,7 @@ This file is a snapshot. The plan that follows from it is in [ROADMAP.md](ROADMA
 
 Of 78 distinct detections and user features found anywhere in the survey, Pharos **has 27**, has **22 in part**, and **lacks 29**.
 
-The single largest gap is architectural, not a missing signature: **a frame reaches one detector, the one holding the radio.** Every always-on tool in the survey runs all of its rules on every frame. Until that changes, most of the rows below marked *has* are true for about five seconds in every thirty.
+**Closed since this was written (2026-12-03):** every armed detector now overhears every frame, whoever holds the radio, and Bluetooth is heard in the background all the time; see [DETECTIONS.md](DETECTIONS.md) for how the device behaves today. What follows is the survey as it stood, kept because it is why that work was done. The single largest gap was architectural, not a missing signature: **a frame reached one detector, the one holding the radio.** Every always-on tool in the survey runs all of its rules on every frame. Until that changes, most of the rows below marked *has* are true for about five seconds in every thirty.
 
 ## Where Pharos already leads
 
@@ -90,7 +90,7 @@ Value and effort are 1 to 5. *Minimum* is the least listening that can decide it
 | Same BSSID on two channels / channel change | AntiHunter (two-channel twin), nzyme MULTIPLE_CHANNELS, Kismet CHANCHANGE and PROBECHAN | partial: Sentinel PS_CHANGE_MOVED against an adopted baseline only; Watch follows the DS channel for lock-on. | DS-channel field differs from the learned one for that address | 1 beacon against state | 3 | 2 |
 | Security downgrade on a known AP | Kismet CRYPTODROP/ADVCRYPTCHANGE, Canary (rank drop), nzyme | **has**: Sentinel PS_CHANGE_DOWNGRADE - needs REMEMBER HERE, session-only, disarmed by default. | Compare advertised suite with stored posture | 1 beacon against state | 4 | 2 |
 | Site baseline: new / missing / renamed radios | nzyme (approved lists, 5 min dwell), WatchTower, Bastille, Kismet DEVICEFOUND/LOST | **has**: Sentinel (pharos_sentinel.h). No NVS key for a baseline, so it does not survive a reboot. | Diff the current sweep against an adopted profile | One full sweep | 4 | 2 |
-| Karma / multi-SSID responder | Kismet DOT11KARMA, SignalSweep (4 SSIDs/60 s), Marauder MultiSSID (3), GhostESP (2), WAIDPS | **has**: Karma: breadth, absence, echo, impostor (pharos_karma.h). Disarmed in the default ring. | One radio answers names it never beacons, right after they are asked | Up to 60 s | 4 | 1 |
+| Karma / multi-SSID responder | Kismet DOT11KARMA, SignalSweep (4 SSIDs/60 s), Marauder MultiSSID (3), GhostESP (2), WAIDPS | **has**: Karma: breadth, absence, echo, impostor (pharos_karma.h). Armed by default, and listening under every other watch. | One radio answers names it never beacons, right after they are asked | Up to 60 s | 4 | 1 |
 | Look-alike SSID | nzyme SIMILAR_LOOKING_SSID (metric undocumented) | missing: No match in sources. | Edit distance / homoglyph compare against guarded names | 1 beacon | 3 | 2 |
 
 ### Attack hardware
