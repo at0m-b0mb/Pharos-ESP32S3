@@ -481,7 +481,7 @@ static void paint_quick(void)
     pharos_hud_create();
     theme_sync();
     batt_apply();
-    static char v_bright[16], v_sound[24], v_saver[24], v_keeper[16], v_voice[24], sum[40];
+    static char v_bright[16], v_sound[24], v_saver[24], v_keeper[16], sum[40];
     snprintf(v_bright, sizeof v_bright, "%u%%", (unsigned)pharos_theme_brightness());
     if (!pharos_audio_present()) {
         snprintf(v_sound, sizeof v_sound, "no speaker");
@@ -507,29 +507,16 @@ static void paint_quick(void)
         snprintf(sum, sizeof sum, "on USB power");
     }
     const uint32_t acc = pharos_theme()->accent;
-    /* The alarm's mute silences the voice too (one speaker, one switch
-     * above both), and the row says so rather than reading "on" over
-     * silence. */
-    const bool voice_quiet = pharos_audio_present() && pharos_audio_enabled() &&
-                             pharos_theme_voice() && quiet_now();
-    snprintf(v_voice, sizeof v_voice, "%s",
-             !pharos_audio_present() ? "no speaker"
-             : !pharos_audio_enabled() ? "muted with the alarm"
-             : voice_quiet ? "quiet with the alarm"
-             : pharos_theme_voice() ? "on - hello, hmm, cheer" : "off");
     struct pharos_hud_story_row rows[4] = {
         { "BRIGHTNESS", v_bright, "tap", acc, false },
         { "ALERT SOUND", v_sound, "tap", quiet_now() ? PS_WARN : acc, false },
         { "SCREEN SAVER", v_saver, "tap", acc, false },
         { "KEEPER", v_keeper, "tap", acc, false },
     };
-    struct pharos_hud_story_row rows2[1] = {
-        { "KEEPER'S VOICE", v_voice, "tap", voice_quiet ? PS_WARN : acc, false },
-    };
-    const bool second = (s_quick_page == 1u);
-    pharos_hud_story("Quick settings", sum, second ? rows2 : rows, second ? 1u : 4u,
-                     s_quick_page, 2, PH_MOOD_CALM,
-                     "strip for more - swipe up to close");
+    /* One page, four things. There was a second page for one row, the
+     * keeper's voice, and it has gone with the voice. */
+    pharos_hud_story("Quick settings", sum, rows, 4u, 0, 1, PH_MOOD_CALM,
+                     "tap a row to change it - swipe up to close");
     pharos_hud_pager(-1);
     pharos_bsp_display_unlock();
 }

@@ -84,11 +84,6 @@ void pharos_theme_keeper_next(void);
 bool pharos_theme_saver(void);
 void pharos_theme_saver_toggle(void);
 
-/* The keeper's voice: small sounds for mood changes, hello and a find. On
- * by default; alerts are a separate switch. */
-bool pharos_theme_voice(void);
-void pharos_theme_voice_toggle(void);
-
 void pharos_theme_load(void);
 void pharos_theme_save(void);
 

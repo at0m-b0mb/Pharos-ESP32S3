@@ -10,7 +10,6 @@
 static void aegis_pump(const pharos_lens_t *active, uint32_t dt_ms);
 static bool quiet_now(void);
 static void chime(pharos_alert_t a);
-static bool voice(pharos_voice_t v);
 static void screen_set(uint8_t level);
 static void screen_wake(bool by_touch);
 static bool drill_in_effect(uint64_t now);

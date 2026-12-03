@@ -208,7 +208,6 @@ static void drill_clear_now(void)
     }
     if (any) {
         ptw_acknowledge(&s_tower);
-        s_voice_resync = true; /* the keeper does not cheer its own drill */
     }
     /* A drill's card still on the glass goes with it. */
     if (s_view == VIEW_ALERT || s_view == VIEW_ITEM) {

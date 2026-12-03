@@ -125,17 +125,6 @@ static uint8_t s_screen;          /* 0 on, 1 dim, 2 dark */
 static uint64_t s_dark_since_us;  /* when it went dark, for "while you were away" */
 static uint64_t s_quiet_until_us;
 static view_t s_quick_back = VIEW_HOME;
-static unsigned s_quick_page; /* 0: the four; 1: the keeper's voice */
-
-/* THE KEEPER'S VOICE: its own switch, quiet mode, and a pause between
- * remarks so a jittery ring does not chatter. Hello and the ta-da are
- * exempt from the pause - one answers a touch, the other a thing seen once
- * - and hello does not start it either, so a greeting cannot gag the next
- * twenty seconds (found in review: a wake followed by a rise was lost).
- * Returns false only when the pause held the note back, so a caller that
- * tracks what was said can try again; a note the switch or quiet mode
- * refused counts as settled - silence was asked for. */
-static uint64_t s_voice_last_us;
 
 /* WHILE YOU WERE AWAY. Waking from dark with something new in the book
  * opens a card that says what, before anything else. */
@@ -231,12 +220,6 @@ static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
  * is worth a line on the front page, not an interruption. */
 static uint64_t s_alert_mark_us;      /* announced everything up to here  */
 static uint64_t s_alert_at_us;        /* when the card went up            */
-/* THE VOICE AND THE ALARM SHARE ONE THROAT. s_voiced_state is the home
- * state the keeper last spoke (or the alarm spoke for); s_voice_resync asks
- * the next home paint to take the state it finds as already spoken, because
- * a card just announced it with the chime. */
-static uint8_t s_voiced_state;
-static bool s_voice_resync;
 static int alert_candidate(void);
 static void dur_str(unsigned s, char *b, size_t cap);
 #define PHAROS_ALERT_SHOW_US (45ull * 1000000ull)

@@ -485,55 +485,6 @@ static void paint_home(void)
         h.worst_state = 2u;
     }
 
-    /* The keeper says what its face just started showing. A rise to yellow
-     * is a "hmm"; to orange or red, a worried note; back to green, a small
-     * cheer; and a paused ring gets a yawn. Never for a change the eye
-     * already saw, and never over the alarm: an attack or a tracker the
-     * card is about to announce gets the chime instead (alert_check runs
-     * next loop, after this paint, so it is asked here), and once a card
-     * has been up the voice takes the state it finds afterwards as spoken.
-     * Review found both: "worried" over a watch's own alarm, and "worried"
-     * again for a tracker whose card had just left. A fall short of green
-     * says nothing - less bad is not news to sing. */
-    {
-        /* Primed from the first paint: a ring that starts switched off (a
-         * failed fence, no watches) was never paused, so it gets no yawn. */
-        static bool s_voiced_on, s_voiced_primed;
-        if (!s_voiced_primed) {
-            s_voiced_on = s_tower_on;
-            s_voiced_primed = true;
-        }
-        const bool alarm_recent = (now - s_alert_at_us) < 5000000ull;
-        if (s_voice_resync || alert_candidate() >= 0) {
-            s_voiced_state = h.worst_state;
-            s_voice_resync = false;
-        } else if (h.worst_state != s_voiced_state) {
-            /* A note the pause held back is not spoken: leave the state
-             * where it was, and the next paint asks again - if the rise
-             * still stands when the pause ends it gets its note, and if it
-             * reversed meanwhile nothing is said, which is the chatter the
-             * pause exists to stop. */
-            const bool rise = h.worst_state > s_voiced_state;
-            bool said = true;
-            if (rise && h.worst_state == 1u) {
-                said = voice(PHAROS_VOICE_HMM);
-            } else if (rise && h.worst_state >= 2u && s_tower_on && !alarm_recent) {
-                said = voice(PHAROS_VOICE_WORRIED);
-            } else if (h.worst_state == 0u && s_tower_on) {
-                said = voice(PHAROS_VOICE_CHEER);
-            }
-            if (said) {
-                s_voiced_state = h.worst_state;
-            }
-        }
-        if (s_tower_on != s_voiced_on) {
-            if (!s_tower_on) {
-                voice(PHAROS_VOICE_YAWN);
-            }
-            s_voiced_on = s_tower_on;
-        }
-    }
-
     /* THE KEEPER'S FACE, DERIVED FROM THE VERDICT JUST SETTLED ABOVE.
      *
      * Last, after every override, so it reads the same worst_state the

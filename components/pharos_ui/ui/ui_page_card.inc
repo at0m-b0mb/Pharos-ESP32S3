@@ -106,7 +106,6 @@ static void paint_card(void)
             if (s_card_live == 1 && !live && s_tower.w[wi].hostile_us != s_cleared_for_us) {
                 s_cleared_for_us = s_tower.w[wi].hostile_us;
                 chime(PHAROS_ALERT_CLEAR);
-                voice(PHAROS_VOICE_CHEER);
             }
             s_card_live = live ? 1 : 0;
             if (live) {

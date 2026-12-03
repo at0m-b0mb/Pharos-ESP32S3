@@ -1,6 +1,6 @@
 /* Pharos UI - ui_screen.inc
  *
- * SOUND AND SCREEN: the chimes, the keeper's voice, dimming and waking.
+ * SOUND AND SCREEN: the chimes, dimming and waking.
  *
  * Part of pharos_ui.c, which includes this file: the UI runtime is one
  * translation unit split by topic, so every helper here is static and
@@ -19,23 +19,6 @@ static void chime(pharos_alert_t a)
     }
 }
 
-static bool voice(pharos_voice_t v)
-{
-    const uint64_t now = (uint64_t)esp_timer_get_time();
-    if (!pharos_theme_voice() || quiet_now()) {
-        return true;
-    }
-    const bool exempt = (v == PHAROS_VOICE_HELLO || v == PHAROS_VOICE_FOUND);
-    if (!exempt && now - s_voice_last_us < 20000000ull) {
-        return false;
-    }
-    if (v != PHAROS_VOICE_HELLO) {
-        s_voice_last_us = now;
-    }
-    pharos_audio_voice(v);
-    return true;
-}
-
 static void screen_set(uint8_t level)
 {
     if (level != s_screen) {
@@ -48,9 +31,8 @@ static void screen_set(uint8_t level)
 }
 
 /* `by_touch` is true when a finger (or the button, or the console) woke
- * the panel, false when an alert did. The hello answers a person: an alarm
- * that woke the screen itself already spoke, and "ALARM, then a cheerful
- * hello" was what a shelf device said about an attack (found in review). */
+ * the panel, false when an alert did. The keeper's happy face answers a
+ * person; an alarm that woke the screen itself gets no cheerful hello. */
 static void screen_wake(bool by_touch)
 {
     s_last_input_us = (uint64_t)esp_timer_get_time();
@@ -64,7 +46,6 @@ static void screen_wake(bool by_touch)
                               psg_unacked(&s_sight, PCAT_TRACKER, PH_FILTER_DEFAULT);
         if (by_touch && was_dark && !troubled) {
             s_hello_until_us = s_last_input_us + 2500000ull;
-            voice(PHAROS_VOICE_HELLO);
         }
         if (was_dark && s_dark_since_us && away_count(s_dark_since_us) &&
             s_view != VIEW_ALERT && s_view != VIEW_GUIDE) {

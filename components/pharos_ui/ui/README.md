@@ -9,7 +9,7 @@ changed is that each file is one topic you can read on its own.
 |---|---|
 | `ui_state.inc` | Every variable, type and constant the runtime shares, each with the note that says why it exists. Read this first. |
 | `ui_proto.inc` | Every static function declared once, so the topic files can be read in any order. Generated from the signatures; add a line when you add a function. |
-| `ui_screen.inc` | Sound and screen: the chimes, the keeper's voice, dimming, waking, the battery mark, theme changes. |
+| `ui_screen.inc` | Sound and screen: the chimes, dimming, waking, the battery mark, theme changes. |
 | `ui_lens.inc` | One lens at a time: starting and stopping a detector, and the pump that hands every radio event to the detectors that asked for it. |
 | `ui_tower.inc` | The watchtower: the ring of checks that take turns on the one radio, what each last said, attack live/over, the ring's own settings. |
 | `ui_findings.inc` | What I found: the sightings book, the hooks that write to it, and the alert that pushes a new attack or tracker to the front. |

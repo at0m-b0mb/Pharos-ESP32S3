@@ -31,7 +31,6 @@ static bool s_present;
 static bool s_enabled = true;
 static uint8_t s_volume = 70;
 static volatile pharos_alert_t s_pending = PHAROS_ALERT_NONE;
-static volatile pharos_voice_t s_pending_voice = PHAROS_VOICE_NONE;
 static TaskHandle_t s_task;
 
 /* ---- the vocabulary -------------------------------------------------
@@ -52,28 +51,6 @@ static const note_t k_alarm[]   = { { 1245, 80 }, { 0, 60 }, { 1245, 80 },
                                     { 0, 60 }, { 1245, 130 }, { 0, 0 } };
 static const note_t k_clear[]   = { { 988, 90 }, { 660, 130 }, { 0, 0 } };
 static const note_t k_ack[]     = { { 1320, 35 }, { 0, 0 } };
-
-/* The voice: short, melodic, quieter. A pentatonic hello, a two-note
- * "hmm", a falling worry, a rising cheer, a yawn that sinks, a ta-da. */
-static const note_t k_v_hello[]   = { { 880, 70 }, { 0, 30 }, { 1175, 90 }, { 0, 30 }, { 1319, 130 }, { 0, 0 } };
-static const note_t k_v_hmm[]     = { { 659, 90 }, { 784, 130 }, { 0, 0 } };
-static const note_t k_v_worried[] = { { 523, 110 }, { 0, 40 }, { 440, 170 }, { 0, 0 } };
-static const note_t k_v_cheer[]   = { { 784, 70 }, { 988, 70 }, { 1319, 150 }, { 0, 0 } };
-static const note_t k_v_yawn[]    = { { 784, 120 }, { 659, 140 }, { 523, 240 }, { 0, 0 } };
-static const note_t k_v_found[]   = { { 988, 60 }, { 0, 30 }, { 1319, 60 }, { 0, 30 }, { 1568, 140 }, { 0, 0 } };
-
-static const note_t *voice_for(pharos_voice_t v)
-{
-    switch (v) {
-    case PHAROS_VOICE_HELLO:   return k_v_hello;
-    case PHAROS_VOICE_HMM:     return k_v_hmm;
-    case PHAROS_VOICE_WORRIED: return k_v_worried;
-    case PHAROS_VOICE_CHEER:   return k_v_cheer;
-    case PHAROS_VOICE_YAWN:    return k_v_yawn;
-    case PHAROS_VOICE_FOUND:   return k_v_found;
-    default:                   return NULL;
-    }
-}
 
 static const note_t *sequence_for(pharos_alert_t a)
 {
@@ -156,8 +133,7 @@ static void audio_task(void *arg)
 
     for (;;) {
         const pharos_alert_t want = s_pending;
-        const pharos_voice_t say = s_pending_voice;
-        if (want == PHAROS_ALERT_NONE && say == PHAROS_VOICE_NONE) {
+        if (want == PHAROS_ALERT_NONE) {
             vTaskDelay(pdMS_TO_TICKS(50));
             if (open) {
                 idle_ms += 50;
@@ -170,9 +146,7 @@ static void audio_task(void *arg)
             continue;
         }
 
-        /* An alert always goes first; the voice waits its turn. */
-        const bool is_voice = (want == PHAROS_ALERT_NONE);
-        const note_t *seq = is_voice ? voice_for(say) : sequence_for(want);
+        const note_t *seq = sequence_for(want);
         if (seq && s_enabled && s_spk) {
             if (!open) {
                 esp_codec_dev_sample_info_t fs = {
@@ -188,27 +162,12 @@ static void audio_task(void *arg)
             }
             if (open) {
                 for (const note_t *n = seq; n->hz || n->ms; n++) {
-                    play_note(n->hz, n->ms, is_voice ? 5200 : 9000);
+                    play_note(n->hz, n->ms, 9000);
                 }
             }
         }
         idle_ms = 0;
-        if (is_voice) {
-            s_pending_voice = PHAROS_VOICE_NONE;
-        } else {
-            s_pending = PHAROS_ALERT_NONE;
-        }
-    }
-}
-
-void pharos_audio_voice(pharos_voice_t which)
-{
-    if (!s_present || !s_enabled || which == PHAROS_VOICE_NONE) {
-        return;
-    }
-    if (s_pending_voice == PHAROS_VOICE_NONE) {
-        s_pending_voice = which;
-        ESP_LOGI(TAG, "voice %u", (unsigned)which);
+        s_pending = PHAROS_ALERT_NONE;
     }
 }
 
@@ -307,7 +266,6 @@ uint8_t pharos_audio_volume(void) { return s_volume; }
 bool pharos_audio_init(void) { return false; }
 bool pharos_audio_present(void) { return false; }
 void pharos_audio_alert(pharos_alert_t which) { (void)which; }
-void pharos_audio_voice(pharos_voice_t which) { (void)which; }
 void pharos_audio_set_enabled(bool on) { (void)on; }
 bool pharos_audio_enabled(void) { return false; }
 void pharos_audio_set_volume(uint8_t pct) { (void)pct; }

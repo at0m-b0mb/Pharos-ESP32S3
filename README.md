@@ -79,8 +79,6 @@ Both keepers are built in Blender from source ([`tools/avatar/`](tools/avatar)):
 
 **The things it finds are modelled too.** A finding's card shows the thing itself at the keeper's side - a security camera, a body camera, a plate reader on its pole, camera glasses, a drone, a tracker tag, the orange handheld, the pocket sniffer with its face, a box with antennas, a transmitting mast, a phone leaking names - each built in Blender in the keeper's own studio ([`tools/avatar/build_props.py`](tools/avatar/build_props.py)), so the card says what it is talking about before you read a word. None is a brand's logo: a body camera is the shape of a body camera, not any company's.
 
-**The keeper has a voice.** A few notes on the speaker, never words: a hello when the screen wakes, a short *hmm* when something becomes worth a look, a worried note at a real finding, a cheer when the room goes quiet again, a yawn when it stops watching, and a little fanfare when it finds a camera, a drone or a tool. It stays quiet during quiet hours and when the alarm has something to say, and *Quick settings → page 2 → keeper's voice* turns it off.
-
 ## Why it is different
 
 Most hobby RF tools answer "is there an attack?" with a confident yes/no. Pharos will not, because the hardware will not let it be honest that way:
