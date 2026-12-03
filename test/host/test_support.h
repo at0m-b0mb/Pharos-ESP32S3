@@ -51,6 +51,7 @@ void test_range_calm_and_roaming(void);
 void test_range_probe_leak(void);
 void test_range_beacon_flood(void);
 void test_range_karma(void);
+void test_range_pair_spam(void);
 void test_range_vocabulary(void);
 
 /* Suites defined in test_chain.c */

@@ -7,11 +7,32 @@
  * translation unit split by topic, so every helper here is static and
  * shares the state in ui_state.inc. See ui/README.md for the map. */
 
+/* HOW LONG A DRILL'S VERDICTS CAN OUTLIVE ITS LAST FRAME.
+ *
+ * Twenty seconds covers every Wi-Fi drill: Watch's window is 15 s and Twin
+ * counts a radio as here for 20 (PT_FRESH_US).
+ *
+ * The Bluetooth drill needs longer, and by measurement rather than guess.
+ * What Rival overhears between turns is counted in HEARD time - a second of
+ * the background observer is a fifth of a second of evidence - so its
+ * four-second window is twenty seconds of wall clock, its eight-second
+ * hold is forty, and a finding outlives an empty window by another ten
+ * (PRV_SUSTAIN_GRACE_US). Played 400 times through the engine with the
+ * ring's own turns, the finding was still standing up to 39 s after the
+ * last prompt. Sixty leaves room; anything shorter and a stopped drill's
+ * finding is wiped while the verdict is still up, and comes straight back
+ * without the drill's mark on it. */
+static uint64_t drill_tail_us(void)
+{
+    return (s_drill.cfg.scenario == PR_SCENARIO_PAIR_SPAM) ? 60000000ull
+                                                           : 20000000ull;
+}
+
 /* A finding belongs to the drill if it was noted while frames were being
- * fed, or in the quarter-minute after (verdicts trail the frames). */
+ * fed, or in the tail after (verdicts trail the frames). */
 static bool drill_in_effect(uint64_t now)
 {
-    return s_drill_on || (s_drill_end_us && now - s_drill_end_us < 20000000ull);
+    return s_drill_on || (s_drill_end_us && now - s_drill_end_us < drill_tail_us());
 }
 
 bool pharos_ui_drill_start(unsigned scenario)
@@ -37,6 +58,7 @@ bool pharos_ui_drill_start(unsigned scenario)
     s_drill_v0_us = s_drill_have ? s_drill_next.t_us : 0;
     s_drill_t0_us = now;
     s_drill_fed = 0;
+    s_drill_unheard = 0;
     s_drill_end_us = 0;
     s_drill_on = s_drill_have;
     ESP_LOGW(TAG, "DRILL: playing '%s' to myself - nothing here is the room",
@@ -50,11 +72,47 @@ static void drill_tick(uint64_t now)
     if (!s_drill_on) {
         return;
     }
+    /* THE DRILL'S CLOCK STARTS ON ANOTHER TASK. `drill` is typed at the
+     * console, which stamps the start with its own reading of the clock; the
+     * tick that is already running here took its reading a moment earlier.
+     * Subtracted unsigned, that moment was not "a little before the start"
+     * but half a million years after it, and the whole script was due at
+     * once: on the board a pairing-spam drill delivered its storm in the
+     * first 170 ms, was "heard" before it had begun, and cost the real one a
+     * wasted turn and a longer wait. Before the start, nothing is due. */
+    if (now < s_drill_t0_us) {
+        return;
+    }
     unsigned k = 0;
+    unsigned passed = 0; /* sent but not heard: they cost time too */
     while (s_drill_have && (s_drill_next.t_us - s_drill_v0_us) <= (now - s_drill_t0_us)) {
         /* The real clock, strictly increasing: the engines reason about
          * order and age, and a frame from a virtual clock years in the past
          * would simply be out of every window. */
+        /* A BLUETOOTH DRILL IS HEARD THROUGH THE SCAN THAT IS REALLY RUNNING.
+         *
+         * The scenario produces every advertisement that was "sent". Fed
+         * whole, a pairing-spam drill would reach Rival as if it had the
+         * radio to itself, and the drill would prove nothing about the case
+         * it exists for: prompts overheard through a tenth of the air while
+         * another watch holds the radio. So each advertisement is kept only
+         * if the scan running at this moment - a lens's own, the background
+         * observer's, or none - would have been open when it was sent. When
+         * Rival takes its turn the window widens and so does the drill,
+         * which is exactly what happens in a room. */
+        if (s_drill_next.type == PHAROS_EV_BLE_ADV) {
+            uint16_t w = 0, i = 0;
+            pharos_radio_ble_scan_now(&w, &i);
+            const uint64_t sent = s_drill_t0_us + (s_drill_next.t_us - s_drill_v0_us);
+            if (!pr_scan_hears(sent, w, i)) {
+                s_drill_unheard++;
+                s_drill_have = pr_range_next(&s_drill, &s_drill_next);
+                if (++passed >= 256u) {
+                    break; /* a tick is a tick: the rest of them next time */
+                }
+                continue;
+            }
+        }
         s_drill_next.t_us = now + k++;
         if (s_drill_next.type == PHAROS_EV_DOT11 && !s_drill_next.u.dot11.ap_channel &&
             s_drill_next.u.dot11.type == PHAROS_FT_MGMT &&
@@ -87,6 +145,11 @@ static void drill_tick(uint64_t now)
         s_drill_end_us = now;
         ESP_LOGW(TAG, "DRILL: %u frames played; what is on the glass now is the drill's",
                  (unsigned)s_drill_fed);
+        if (s_drill_unheard) {
+            ESP_LOGW(TAG, "DRILL: %u more were sent while no Bluetooth scan was open, "
+                          "and went unheard as they would in a room",
+                     (unsigned)s_drill_unheard);
+        }
     }
 }
 
@@ -112,11 +175,12 @@ void pharos_ui_drill_stop(void)
     s_drill_on = false;
     s_drill_have = false;
     s_drill_end_us = now;               /* still in effect while windows drain */
-    /* 25 s: past Watch's 15 s window and past the 20 s for which Twin
-     * still counts a radio as here (PT_FRESH_US). */
-    s_drill_clear_us = now + 25000000ull;
-    ESP_LOGW(TAG, "DRILL: stopped; its findings clear in 18 s, once the engines' "
-                  "windows have drained");
+    /* Five seconds past the tail (see drill_tail_us): 25 s for a Wi-Fi
+     * drill, 65 s for the Bluetooth one. */
+    s_drill_clear_us = now + drill_tail_us() + 5000000ull;
+    ESP_LOGW(TAG, "DRILL: stopped; its findings clear in %u s, once the engines' "
+                  "windows have drained",
+             (unsigned)((drill_tail_us() + 5000000ull) / 1000000ull));
 }
 
 static void drill_clear_now(void)

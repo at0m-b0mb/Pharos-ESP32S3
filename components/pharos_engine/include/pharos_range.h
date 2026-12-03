@@ -47,11 +47,24 @@ typedef enum {
      * proves it end to end. The trainer still walks the six above. */
     PR_SCENARIO_BEACON_FLOOD, /* one radio inventing hundreds of networks  */
     PR_SCENARIO_KARMA,        /* a radio that answers to any name asked    */
+    /* The first BLUETOOTH drill: three real earbuds, then a gadget throwing
+     * pairing prompts from a new address each time. Rival's fixture, and the
+     * one that proves an attack OVERHEARD at a tenth of full hearing still
+     * ends in an alarm - see PR_PAIR_SPAM_* below. */
+    PR_SCENARIO_PAIR_SPAM,
     PR_SCENARIO_COUNT,
 } pr_scenario_t;
 /* How many scenarios the trainer's lessons cover (Footprint cycles these;
  * the drill accepts all PR_SCENARIO_COUNT). */
 #define PR_SCENARIO_LESSONS ((unsigned)PR_SCENARIO_PROBE_LEAK + 1u)
+
+/* The pairing-spam drill, in numbers a test can hold it to: five seconds of
+ * an ordinary room (three accessories, about four advertisements a second
+ * each), then fifty seconds of the same room with a spammer in it at twenty
+ * prompts a second, every one from a fresh address, across fourteen models. */
+#define PR_PAIR_SPAM_CALM_EVENTS  60u
+#define PR_PAIR_SPAM_STORM_EVENTS 1250u
+#define PR_PAIR_SPAM_MODELS       14u
 
 typedef struct {
     pr_scenario_t scenario;
@@ -87,6 +100,13 @@ typedef struct {
 } pr_range_t;
 
 void pr_range_init(pr_range_t *r, const pr_config_t *cfg);
+
+/* Would a scanner that opens for window_ms in every interval_ms have heard
+ * an advertisement sent at t_us? A scenario produces every advertisement
+ * that was sent; this is the scanner's half, kept here so the drill on the
+ * device and the tests on a desk thin a scenario by the same rule. A scanner
+ * that is not running (either figure zero) hears nothing. */
+bool pr_scan_hears(uint64_t t_us, uint16_t window_ms, uint16_t interval_ms);
 
 /* Produce the next synthetic event into *out, advancing the virtual clock.
  * Returns false when the scripted scenario has run its course. Feed *out to

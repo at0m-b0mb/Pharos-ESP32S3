@@ -59,6 +59,14 @@ void pr_range_init(pr_range_t *r, const pr_config_t *cfg)
     r->atk_seq = 30;
 }
 
+bool pr_scan_hears(uint64_t t_us, uint16_t window_ms, uint16_t interval_ms)
+{
+    if (!window_ms || !interval_ms) {
+        return false;
+    }
+    return (t_us % ((uint64_t)interval_ms * 1000ull)) < (uint64_t)window_ms * 1000ull;
+}
+
 /* Fill a management-frame event. Helper keeps the scenario code readable. */
 static void mk_mgmt(pharos_event_t *ev, uint64_t t_us, uint8_t subtype,
                     const uint8_t *a1, const uint8_t *a2, int8_t rssi,
@@ -367,6 +375,69 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
         r->emitted++;
         return true;
 
+    case PR_SCENARIO_PAIR_SPAM:
+        /* Bluetooth, not Wi-Fi. Three real accessories that never change
+         * their address or their model, heard about four times a second
+         * each - and then, from the fifth second, a gadget throwing pairing
+         * prompts twenty times a second, each from an address it has never
+         * used before, walking through fourteen different products. The
+         * accessories carry on throughout, because a real room does.
+         *
+         * Nothing here is gated to a scan window: every advertisement that
+         * was "sent" is produced. Whoever plays this decides how much of it
+         * a scanner would have heard - the drill thins it to the window the
+         * radio really keeps - so the same scenario is both the full-hearing
+         * fixture and the overheard one. */
+        if (r->emitted >= PR_PAIR_SPAM_CALM_EVENTS + PR_PAIR_SPAM_STORM_EVENTS) {
+            return false;
+        }
+        {
+            const bool calm = r->emitted < PR_PAIR_SPAM_CALM_EVENTS;
+            /* In the storm every fifth advertisement is an accessory's: four
+             * prompts and one honest advert in each fifth of a second. */
+            const unsigned k = calm ? 0u : (r->emitted - PR_PAIR_SPAM_CALM_EVENTS);
+            const bool honest = calm || (k % 5u) == 4u;
+            /* THE RANDOM DELAY EVERY REAL ADVERTISER ADDS. Bluetooth makes a
+             * device wait a random 0-10 ms on top of its interval, precisely
+             * so that two periodic things do not fall into step. Without it
+             * this script was exactly periodic at 50 ms, and against a
+             * scanner that opens for 10 ms in every 100 it locked in phase:
+             * every prompt heard, or none at all, decided by the instant
+             * the drill began. */
+            const uint32_t adv_delay = xs(r) % 10000u;
+            memset(out, 0, sizeof(*out));
+            out->type = PHAROS_EV_BLE_ADV;
+            pharos_ev_ble_t *b = &out->u.ble;
+            uint8_t model;
+            if (honest) {
+                const unsigned who = (calm ? r->emitted : (k / 5u)) % 3u;
+                r->t_us += calm ? (78000u + adv_delay) : 2000u;
+                set_mac(b->addr, 0x5C, 0x1B, 0xF4, r->phone[3], r->phone[4],
+                        (uint8_t)who);
+                model = (uint8_t)(0x30u + who);
+                b->rssi = jitter(r, (int8_t)(-52 - (int)who * 6), 2);
+            } else {
+                const uint32_t x = xs(r);
+                r->t_us += (((k % 5u) == 0u) ? 43000u : 45000u) + adv_delay;
+                set_mac(b->addr, 0x02, (uint8_t)(x >> 24), (uint8_t)(x >> 16),
+                        (uint8_t)(x >> 8), (uint8_t)(k >> 8), (uint8_t)k);
+                model = (uint8_t)(1u + (k % PR_PAIR_SPAM_MODELS));
+                b->rssi = jitter(r, -40, 2);
+            }
+            out->t_us = r->t_us;
+            b->addr_type = 1; /* random */
+            b->adv_type = 0;  /* ADV_IND */
+            /* Flags, then Apple's manufacturer data: a Nearby Action with a
+             * one-byte model - the shape a pairing prompt has on the air. */
+            static const uint8_t k_adv[12] = { 0x02, 0x01, 0x06, 0x07, 0xFF, 0x4C,
+                                               0x00, 0x0F, 0x05, 0x00, 0x00, 0x00 };
+            memcpy(b->data, k_adv, sizeof(k_adv));
+            b->data[9] = model;
+            b->data_len = (uint8_t)sizeof(k_adv);
+        }
+        r->emitted++;
+        return true;
+
     default:
         return false;
     }
@@ -429,9 +500,17 @@ static const pr_beat_t k_karma_beats[] = {
     { 5000, "That is a trap for phones. Forget open networks you do not use." },
 };
 
+static const pr_beat_t k_pair_beats[] = {
+    { 0,     "Three earbuds, each on one address, each one model." },
+    { 5000,  "Now twenty pairing prompts a second, each from a new address." },
+    { 9000,  "Overheard, that is only a lead: the watch asks for the radio." },
+    { 16000, "On its own turn it counts them properly, and then it says so." },
+};
+
 unsigned pr_range_beats(pr_scenario_t s, const pr_beat_t **beats)
 {
     switch (s) {
+    case PR_SCENARIO_PAIR_SPAM:     *beats = k_pair_beats;    return 4;
     case PR_SCENARIO_BEACON_FLOOD:  *beats = k_mirage_beats;  return 4;
     case PR_SCENARIO_KARMA:         *beats = k_karma_beats;   return 4;
     case PR_SCENARIO_DEAUTH_FLOOD:  *beats = k_flood_beats;   return 5;
@@ -455,6 +534,7 @@ const char *pr_scenario_name(pr_scenario_t s)
     case PR_SCENARIO_PROBE_LEAK:    return "Probe leak";
     case PR_SCENARIO_BEACON_FLOOD:  return "Fake network flood";
     case PR_SCENARIO_KARMA:         return "Bait network";
+    case PR_SCENARIO_PAIR_SPAM:     return "Pairing spam";
     default:                        return "?";
     }
 }
@@ -478,6 +558,8 @@ const char *pr_scenario_teaches(pr_scenario_t s)
         return "Why volume alone is a busy street, and three families a flood.";
     case PR_SCENARIO_KARMA:
         return "How a radio that says yes to every name gives itself away.";
+    case PR_SCENARIO_PAIR_SPAM:
+        return "Why overheard prompts are a lead, and the watch's own turn the judge.";
     default:
         return "";
     }
