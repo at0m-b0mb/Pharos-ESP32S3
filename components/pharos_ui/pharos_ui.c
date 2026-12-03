@@ -283,6 +283,7 @@ static void splash_version(char *out, size_t cap)
  * real one, and whatever they found is on the home page when it returns. */
 static volatile uint32_t s_splash_req_ms;
 static uint64_t s_splash_until_us;
+static bool s_splash_leaving;
 
 void pharos_ui_splash_replay(uint32_t hold_ms)
 {
@@ -362,6 +363,14 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
         pharos_bsp_display_unlock();
     }
     vTaskDelay(pdMS_TO_TICKS(PH_SPLASH_HOLD_MS)); /* let the identity be read */
+    /* And let it leave. The first page is drawn with the light out (see
+     * pharos_bsp_dip); cut to that from a lit splash and what is seen is a
+     * flash of black. Dimmed away first, it is a dissolve. */
+    if (pharos_bsp_display_lock(200)) {
+        pharos_bsp_fade_out(PH_SPLASH_FADE_MS);
+        pharos_bsp_display_unlock();
+        vTaskDelay(pdMS_TO_TICKS(PH_SPLASH_FADE_MS + 20u));
+    }
 
     /* FIRST BOOT: teach the device before handing it over.
      *
@@ -528,6 +537,16 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
             pharos_bsp_display_unlock();
             s_splash_until_us = now + (uint64_t)s_splash_req_ms * 1000ull;
             s_splash_req_ms = 0;
+            s_splash_leaving = true;
+        }
+        /* A replayed splash leaves the way the first one did: dimmed away,
+         * so the page under it is not cut to through black. */
+        if (s_splash_leaving &&
+            now + (uint64_t)PH_SPLASH_FADE_MS * 1000ull >= s_splash_until_us &&
+            pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+            pharos_bsp_fade_out(PH_SPLASH_FADE_MS);
+            pharos_bsp_display_unlock();
+            s_splash_leaving = false;
         }
         since_paint += dt_ms;
         if (since_paint >= 100) {

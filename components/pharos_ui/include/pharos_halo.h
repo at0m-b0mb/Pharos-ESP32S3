@@ -814,6 +814,8 @@ ph_mood_t ph_mood_glance(ph_mood_t frame, int bearing_deg, uint32_t since_ms);
  * tag itself). The splash used to carry a version typed into the source, and
  * it was eleven releases stale. */
 #define PH_SPLASH_HOLD_MS 1900u
+/* ...and how long it takes to dim away before the first page is drawn. */
+#define PH_SPLASH_FADE_MS 240u
 void ph_version_short(const char *full, char *out, size_t cap);
 
 /* "calm", "alarm"... for the console and the screen sweep. */

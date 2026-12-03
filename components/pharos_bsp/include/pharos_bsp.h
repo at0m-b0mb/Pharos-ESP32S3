@@ -101,10 +101,16 @@ bool pharos_bsp_display_lock(int timeout_ms);
 
 /* Change a page in the dark. Call with the display lock held, having just
  * made a change that redraws the whole screen: the panel goes black as LVGL
- * starts that frame and returns to the set brightness once the frame is on
- * the glass, so the page is never watched arriving strip by strip. Does
+ * starts that frame and fades back to the set brightness once the frame is
+ * on the glass, so the page is never watched arriving strip by strip. Does
  * nothing on a build with no panel, and nothing if no frame follows. */
 void pharos_bsp_dip(void);
+
+/* Dim the panel to black over `ms`, for a page change that is in no hurry
+ * (the splash leaving). Call with the display lock held; it returns at once.
+ * Follow it with the change and pharos_bsp_dip(); if none comes the panel
+ * lights again by itself inside a second. */
+void pharos_bsp_fade_out(uint32_t ms);
 
 /* How long LVGL has been taking to draw and send a frame since this was last
  * asked: the longest in milliseconds, how many ran past fifty, and how many

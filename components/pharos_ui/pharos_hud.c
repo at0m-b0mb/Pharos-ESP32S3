@@ -547,9 +547,21 @@ static void track_anim_cb(void *obj, int32_t v)
  * page rather than by the whole surface, which is also all the eye follows. */
 static void fade_in(lv_obj_t *const *objs, unsigned n)
 {
+    /* A PAGE THAT ARRIVES IN THE DARK ARRIVES COMPLETE. The panel's own
+     * brightness fades it in (pharos_bsp_dip), all of it at once, and a
+     * headline fading up behind that is the same job done twice - at the
+     * price of heavier frames exactly when the brightness fade needs LVGL
+     * free to run it. */
+    const bool dark = !(s_fx_off & PHAROS_HUD_FX_DIP);
     for (unsigned i = 0; i < n; i++) {
         if (!objs[i]) continue;
         lv_anim_delete(objs[i], text_opa_anim_cb);
+        if (dark) {
+            if (lv_obj_get_style_text_opa(objs[i], LV_PART_MAIN) != LV_OPA_COVER) {
+                lv_obj_set_style_text_opa(objs[i], LV_OPA_COVER, 0);
+            }
+            continue;
+        }
         lv_obj_set_style_text_opa(objs[i], 0, 0);
 
         lv_anim_t a;
@@ -1100,6 +1112,23 @@ static void beam_aim(lv_obj_t *page, int from, int to, unsigned n)
 
 static void zones_mode(bool detail);
 
+/* The keeper springing onto a page - or simply being there, when the page
+ * arrives in the dark. A spring is a scaled image redrawn every frame; the
+ * dark frame is the one that must be short, and the ones after it must be
+ * light. See fade_in(). */
+static void page_pop(lv_obj_t *o, int32_t full)
+{
+    if (!o) return;
+    if (s_fx_off & PHAROS_HUD_FX_DIP) {
+        keeper_pop(o, full);
+        return;
+    }
+    lv_anim_delete(o, scale_cb);
+    if ((int32_t)lv_image_get_scale(o) != full) {
+        lv_image_set_scale(o, (uint32_t)full);
+    }
+}
+
 static void page_show(hud_page_t want)
 {
     if (want == s_current) return;
@@ -1125,7 +1154,7 @@ static void page_show(hud_page_t want)
     case PAGE_HOME: {
         lv_obj_t *const o[] = { s_h_word, s_h_sub };
         fade_in(o, 2);
-        keeper_pop(s_h_keeper, 256);
+        page_pop(s_h_keeper, 256);
         break;
     }
     case PAGE_BROWSE: {
@@ -1146,13 +1175,13 @@ static void page_show(hud_page_t want)
     case PAGE_STORY: {
         lv_obj_t *const o[] = { s_st_title, s_st_sum };
         fade_in(o, 2);
-        keeper_pop(s_st_keeper, 256);
+        page_pop(s_st_keeper, 256);
         break;
     }
     case PAGE_CARD: {
         lv_obj_t *const o[] = { s_c_kicker, s_c_title, s_c_line[0] };
         fade_in(o, 3);
-        keeper_pop(s_c_keeper, 256);
+        page_pop(s_c_keeper, 256);
         break;
     }
     default:

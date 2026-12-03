@@ -61,6 +61,7 @@ int pharos_bsp_rotation(void) { return 0; }
 bool pharos_bsp_orientation(int16_t *p, int16_t *r) { (void)p; (void)r; return false; }
 bool pharos_bsp_display_lock(int timeout_ms) { (void)timeout_ms; return false; }
 void pharos_bsp_dip(void) { }
+void pharos_bsp_fade_out(uint32_t ms) { (void)ms; }
 void pharos_bsp_refresh_stats(uint32_t *max_ms, uint32_t *slow, uint32_t *frames)
 {
     if (max_ms) *max_ms = 0;
@@ -129,6 +130,7 @@ bool pharos_bsp_orientation(int16_t *p, int16_t *r)
 }
 bool pharos_bsp_display_lock(int timeout_ms) { (void)timeout_ms; return false; }
 void pharos_bsp_dip(void) { }
+void pharos_bsp_fade_out(uint32_t ms) { (void)ms; }
 void pharos_bsp_refresh_stats(uint32_t *max_ms, uint32_t *slow, uint32_t *frames)
 {
     if (max_ms) *max_ms = 0;
@@ -417,23 +419,36 @@ static volatile uint32_t s_refr_max_ms, s_refr_slow, s_refr_n;
  *   lit      that frame has been handed to the panel, and the brightness
  *            goes back to where it was
  *
- * BACK IN ONE STEP, NOT A FADE. The first version faded up over 150 ms with
- * an LVGL animation, and on the board the page was lit 611 ms after it went
- * dark, having been drawn in 205: the frames after a page change are heavy
- * (the keeper springing in is a scaled image), an animation only advances
- * between frames, and the fade sat at its first step waiting for them. A
- * fade that depends on the thing it is hiding is not a fade.
+ * AND IT COMES BACK AS A FADE, WHICH TOOK TWO TRIES.
+ *
+ * The first version faded up over 150 ms with an LVGL animation, and at boot
+ * the page was lit 611 ms after it went dark, having been drawn in 205: an
+ * animation only advances between frames, and the frames after a page
+ * change were the heaviest there are (the keeper springing in is a scaled
+ * image, redrawn every frame). The second version gave up and cut back to
+ * full brightness in one step - and the owner, looking at the glass, saw
+ * exactly what that is: the splash, a flash of black, the home page.
+ *
+ * So it fades again, and what was in its way has gone instead: a page that
+ * arrives in the dark arrives complete (see page_show() - no spring, no
+ * headline fading up behind the brightness doing the same job), which makes
+ * the dark frame shorter and leaves the frames after it light enough for
+ * the fade to run. pharos_bsp_fade_out() is the other half, for a change
+ * that is in no hurry: the splash dims away before the home page is drawn.
  *
  * The operator's level (and the screen saver's) is remembered here and is
- * what the panel returns to; a change to it made in the dark waits for the
- * frame rather than lighting half a page. An arming that no frame follows
- * inside PHAROS_DIP_ARM_MS is forgotten, so a dip can never arrive late and
- * blink a page that is not changing. */
-#define PHAROS_DIP_ARM_MS  120u
-enum { DIP_NONE = 0, DIP_ARMED, DIP_DARK };
+ * where a fade ends; a change to it made mid-dip waits for the end rather
+ * than lighting half a page. An arming that no frame follows inside
+ * PHAROS_DIP_ARM_MS is forgotten, and a fade-out that no page change
+ * follows comes back by itself after PHAROS_DIP_RESCUE_MS: neither can
+ * leave the panel dark. */
+#define PHAROS_DIP_FADE_MS   160u
+#define PHAROS_DIP_ARM_MS    120u
+#define PHAROS_DIP_RESCUE_MS 700u
+enum { DIP_NONE = 0, DIP_ARMED, DIP_DARK, DIP_FADING, DIP_OUT };
 static volatile uint8_t s_dip;
 static volatile uint8_t s_level = 255u; /* 0..255, what the panel should be at */
-static uint32_t s_dip_armed_tick, s_dip_dark_tick;
+static uint32_t s_dip_armed_tick, s_dip_dark_tick, s_dip_drawn_ms;
 static int s_panel_pct = -1;
 
 static void panel_level(unsigned level)
@@ -445,12 +460,73 @@ static void panel_level(unsigned level)
     }
 }
 
+static void dip_fade_cb(void *var, int32_t v)
+{
+    (void)var;
+    panel_level(((unsigned)s_level * (unsigned)v) / 255u);
+}
+
+static void dip_done_cb(lv_anim_t *a)
+{
+    (void)a;
+    if (s_dip == DIP_FADING) {
+        ESP_LOGI(TAG, "page change: drawn in the dark in %u ms, lit again %u ms after it went out",
+                 (unsigned)s_dip_drawn_ms, (unsigned)lv_tick_elaps(s_dip_dark_tick));
+    } else if (s_dip == DIP_OUT) {
+        ESP_LOGW(TAG, "dimmed for a page change that never came - lit again");
+    }
+    s_dip = DIP_NONE;
+    panel_level(s_level);
+}
+
+static void dip_fade_up(uint32_t delay_ms)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, (void *)&s_dip);
+    lv_anim_set_exec_cb(&a, dip_fade_cb);
+    lv_anim_set_values(&a, 0, 255);
+    lv_anim_set_delay(&a, delay_ms);
+    lv_anim_set_duration(&a, PHAROS_DIP_FADE_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_completed_cb(&a, dip_done_cb);
+    /* Not applied until its delay is over: the rescue must not light the
+     * panel the instant it is queued. */
+    lv_anim_set_early_apply(&a, delay_ms == 0u);
+    lv_anim_start(&a);
+}
+
+static void dip_out_done_cb(lv_anim_t *a)
+{
+    (void)a;
+    /* Dark, and waiting for the page change this was for. If it never
+     * comes, come back anyway. */
+    if (s_dip == DIP_OUT) {
+        dip_fade_up(PHAROS_DIP_RESCUE_MS);
+    }
+}
+
+void pharos_bsp_fade_out(uint32_t ms)
+{
+    if (s_dip != DIP_NONE) {
+        return;
+    }
+    s_dip = DIP_OUT;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, (void *)&s_dip);
+    lv_anim_set_exec_cb(&a, dip_fade_cb);
+    lv_anim_set_values(&a, 255, 0);
+    lv_anim_set_duration(&a, ms ? ms : 1u);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
+    lv_anim_set_completed_cb(&a, dip_out_done_cb);
+    lv_anim_start(&a);
+}
+
 void pharos_bsp_dip(void)
 {
     s_dip_armed_tick = lv_tick_get();
-    if (s_dip == DIP_NONE) {
-        s_dip = DIP_ARMED;
-    }
+    s_dip = DIP_ARMED;
 }
 
 static void display_refr_start_cb(lv_event_t *e)
@@ -459,9 +535,17 @@ static void display_refr_start_cb(lv_event_t *e)
     s_refr_t0 = lv_tick_get();
     if (s_dip == DIP_ARMED) {
         if (lv_tick_elaps(s_dip_armed_tick) > PHAROS_DIP_ARM_MS) {
-            s_dip = DIP_NONE; /* whatever this frame is, it is not the change */
+            /* Whatever this frame is, it is not the page change. A fade
+             * already under way is left to finish. */
+            if (lv_anim_get((void *)&s_dip, dip_fade_cb)) {
+                s_dip = DIP_FADING;
+            } else {
+                s_dip = DIP_NONE;
+                panel_level(s_level);
+            }
             return;
         }
+        lv_anim_delete((void *)&s_dip, dip_fade_cb);
         panel_level(0);
         s_dip_dark_tick = lv_tick_get();
         s_dip = DIP_DARK;
@@ -476,10 +560,9 @@ static void display_refr_ready_cb(lv_event_t *e)
     if (ms > 50u) s_refr_slow++;
     if (ms > 0u) s_refr_n++;
     if (s_dip == DIP_DARK) {
-        const uint32_t dark = lv_tick_elaps(s_dip_dark_tick);
-        s_dip = DIP_NONE;
-        panel_level(s_level);
-        ESP_LOGI(TAG, "page change: dark for %u ms", (unsigned)dark);
+        s_dip_drawn_ms = lv_tick_elaps(s_dip_dark_tick);
+        s_dip = DIP_FADING;
+        dip_fade_up(0);
     }
 }
 
@@ -1105,7 +1188,7 @@ void pharos_bsp_brightness(uint8_t level)
      * page change dips to black and has to know where to come back to; and
      * held until the dip is over if one is under way. */
     s_level = level;
-    if (s_dip != DIP_DARK) {
+    if (s_dip == DIP_NONE) {
         s_panel_pct = -1;
         panel_level(level);
     }
