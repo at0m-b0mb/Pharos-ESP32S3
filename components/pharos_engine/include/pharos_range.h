@@ -87,6 +87,11 @@ typedef enum {
 #define PR_PMKID_APPROACHES  32u
 #define PR_PMKID_NETWORKS    4u
 
+/* The proven forgery's second half: three clients come back, in 24 frames
+ * of joining, and then each of them uses the network. */
+#define PR_PROVEN_REJOINS    24u
+#define PR_PROVEN_CLIENTS    3u
+
 typedef struct {
     pr_scenario_t scenario;
     uint32_t seed;      /* deterministic; same seed, same range          */

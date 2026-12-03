@@ -312,16 +312,30 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
             r->emitted++;
             return true;
         }
-        /* Phase 2: the stampede back. This is the evidence the attack landed. */
-        if (r->emitted >= 24) return false;
+        /* Phase 2: the stampede back. This is the evidence the attack landed.
+         *
+         * AND THEN THEY USE THE NETWORK, because they are its clients. The
+         * drill used to end on the last join. A client that joins and then
+         * says nothing is what Harvest watches for - "something keeps
+         * joining this network and never using it" - so once the stampede
+         * was really played on the device, three of them read as exactly
+         * that, and the reading outlived the drill's clean-up and came back
+         * on the glass without the drill's mark. One frame of traffic each
+         * is what a client that got back on does next. */
+        if (r->emitted >= PR_PROVEN_REJOINS + PR_PROVEN_CLIENTS) return false;
         r->t_us += 60000;
         {
             uint8_t client[6];
             memcpy(client, r->victim, 6);
-            client[5] = (uint8_t)(0xCC + (r->emitted % 3u));
-            mk_mgmt(out, r->t_us, (r->emitted & 1u) ? PHAROS_ST_ASSOC_REQ
-                                                    : PHAROS_ST_AUTH,
-                    r->ap_bssid, client, jitter(r, -55, 4), 0, 0);
+            client[5] = (uint8_t)(0xCC + (r->emitted % PR_PROVEN_CLIENTS));
+            if (r->emitted >= PR_PROVEN_REJOINS) {
+                mk_data(out, r->t_us, r->ap_bssid, client, r->ap_bssid,
+                        jitter(r, -55, 4), 0, 0);
+            } else {
+                mk_mgmt(out, r->t_us, (r->emitted & 1u) ? PHAROS_ST_ASSOC_REQ
+                                                        : PHAROS_ST_AUTH,
+                        r->ap_bssid, client, jitter(r, -55, 4), 0, 0);
+            }
         }
         r->emitted++;
         return true;

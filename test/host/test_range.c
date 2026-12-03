@@ -225,15 +225,23 @@ static void range_every_answer_is_a_frame(void)
     c.dwell_permil = 1000;
     pr_range_init(&r, &c);
     pharos_event_t ev;
-    unsigned deauth = 0, back = 0;
+    unsigned deauth = 0, back = 0, used = 0;
     for (;;) {
         memset(&ev, 0xA5, sizeof ev);
         if (!pr_range_next(&r, &ev)) break;
-        if (ev.u.dot11.subtype == PHAROS_ST_DEAUTH) deauth++;
-        if (ev.u.dot11.subtype == PHAROS_ST_AUTH || ev.u.dot11.subtype == PHAROS_ST_ASSOC_REQ) back++;
+        const bool mgmt = ev.u.dot11.type == PHAROS_FT_MGMT;
+        if (mgmt && ev.u.dot11.subtype == PHAROS_ST_DEAUTH) deauth++;
+        if (mgmt && (ev.u.dot11.subtype == PHAROS_ST_AUTH ||
+                     ev.u.dot11.subtype == PHAROS_ST_ASSOC_REQ)) back++;
+        if (ev.u.dot11.type == PHAROS_FT_DATA) {
+            CHECK(back == PR_PROVEN_REJOINS, "traffic only after everybody is back (%u)", back);
+            used++;
+        }
     }
     CHECK(deauth == 435u, "the storm is 435 disconnects, none played twice (%u)", deauth);
-    CHECK(back == 24u, "and the 24 frames of clients returning follow it (%u)", back);
+    CHECK(back == PR_PROVEN_REJOINS, "and the 24 frames of clients returning follow it (%u)",
+          back);
+    CHECK(used == PR_PROVEN_CLIENTS, "each of whom then uses the network (%u)", used);
 }
 
 void test_range_calm_and_roaming(void)
@@ -849,6 +857,28 @@ static void hs_drills_follow_any_other(void)
     }
 }
 
+/* A DRILL FOR ONE DETECTOR IS HEARD BY ALL OF THEM.
+ *
+ * The proven forgery is Watch's drill, and Harvest hears every frame of it.
+ * Its clients came back and then said nothing, which is the one thing
+ * Harvest is built to notice about a join: three of them, "something keeps
+ * joining this network and never using it", SUSPECTED - held for two
+ * minutes after a drill whose mark comes off after twenty-five seconds.
+ * Found on the board once the stampede was really played. */
+static void range_proven_clients_use_the_network(void)
+{
+    for (unsigned full = 0; full < 2; full++) {
+        hs_run_t o;
+        hs_play(PR_SCENARIO_DEAUTH_PROVEN, 7, full != 0, &o);
+        CHECK(o.most_unused == 0, "%s: nobody is billed for joining and never using it (%u)",
+              full ? "camped" : "hopping", (unsigned)o.most_unused);
+        CHECK(!o.alarm_us, "%s: and Harvest does not call a disconnect storm a harvest",
+              full ? "camped" : "hopping");
+        CHECK(o.last.band < PH_BAND_SUSPECTED, "%s: nor is left holding a suspicion (%s, %u)",
+              full ? "camped" : "hopping", ph_band_name(o.last.band), (unsigned)o.last.score);
+    }
+}
+
 /* How long the device keeps a Harvest drill's findings marked as the
  * drill's after its last frame: drill_tail_us() in ui/ui_drill.inc. The
  * engine must have let go of everything by then, or a drill's finding
@@ -861,6 +891,7 @@ void test_range_hs_grab(void)
     hs_run_t o;
 
     hs_drills_follow_any_other();
+    range_proven_clients_use_the_network();
 
     hs_play(PR_SCENARIO_HS_GRAB, 0xBEEF, true, &o);
     CHECK(!o.calm_finding, "three clients using a network are not an attack");

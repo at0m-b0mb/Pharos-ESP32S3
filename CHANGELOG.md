@@ -151,7 +151,7 @@ reason read four bytes early. A disconnect tool that sets the retry bit
 escapes Watch's frozen-counter test. Sentinel never admits a 65th radio.
 Repeated attack episodes each announce, with no limit on how often.
 
-**Four faults in the drills, found by playing all of them on the board
+**Five faults in the drills, found by playing all of them on the board
 for this release.** The proven-forgery drill (`drill 3`) stopped at the
 end of its storm and never played the clients coming back: at that point
 the scenario answered "here is a frame" without writing one, and the
@@ -167,12 +167,25 @@ minutes before it: it disconnected clients of the address those drills
 beacon as a protected network, and Harvest rightly discounts a forced
 rejoin on a network that showed 802.11w. From a cold start it was called
 in seconds, which is the only way it had ever been tested. The two
-handshake drills now play on networks of their own. Each scenario is held
-to writing every frame it announces, and both handshake drills are played
+handshake drills now play on networks of their own. And once the
+proven-forgery drill's clients really did come back, they came back and
+said nothing, which is the one thing Harvest watches a join for: three of
+them read as "joining this network and never using it" for two minutes
+after a drill whose mark comes off at twenty-five seconds. They now use
+the network, as a client that got back on does. Each scenario is held to
+writing every frame it announces, and both handshake drills are played
 after every other drill.
 
+**And one on the front page, found the same way.** A second kind of attack
+on a network took over the first one's entry and its line, but the entry
+stayed the first watch's in the books. A disconnect flood on a network
+that had been copied four minutes earlier read ATTACK OVER, quiet for
+255 s, until it reached the alarm: the page was asking the copy's watch
+whether frames were still arriving. The watch whose words are on an
+attack's entry now owns it.
+
 **Also:** the fuzz harness reads the new WPA-element parser; the host
-suite went from 1,469,729 checks to 4,180,094.
+suite went from 1,469,729 checks to 4,180,104.
 
 ## v4.5.0 - the whole ring listens
 

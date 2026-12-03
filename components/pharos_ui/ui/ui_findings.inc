@@ -112,7 +112,22 @@ static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
         const bool same = addr ? (it->has_addr && memcmp(it->addr, addr, 6) == 0)
                                : (!it->has_addr && strncmp(it->name, name, PSG_NAME - 1) == 0); /* as the book stores it */
         if (same) {
-            if (!s_item_src[i]) s_item_src[i] = src;
+            /* THE WATCH WHOSE WORDS ARE ON AN ATTACK'S ENTRY OWNS IT.
+             *
+             * An attack's entry is the network's, so a second kind of
+             * attack on the same network takes over the first one's entry
+             * and its line. The owner used to stay whoever wrote it first:
+             * a disconnect flood on a network that had been copied four
+             * minutes earlier was "Deauth: ..." on the glass and Twin's in
+             * the books, and the front page - which asks the OWNER whether
+             * frames are still arriving - said ATTACK OVER, quiet for 255 s,
+             * of an attack in its first second. Seen on the bench, drill 4
+             * then drill 3, 2026-12-03. */
+            if (!s_item_src[i] ||
+                (cat == PCAT_ATTACK && src && name &&
+                 strncmp(it->name, name, PSG_NAME - 1) == 0)) {
+                s_item_src[i] = src;
+            }
             /* Noted while a drill is in effect: it is the drill's, and
              * says so for as long as it is on the glass. A real finding
              * noted outside one clears the mark. */
