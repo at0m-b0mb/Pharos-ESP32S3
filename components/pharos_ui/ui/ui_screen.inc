@@ -111,10 +111,15 @@ static void batt_apply(void)
  * lens moves a number, and the one place that owns the face notices. */
 static void theme_sync(void)
 {
-    /* The keeper is part of the look too: switching it rebuilds the face
-     * the same way a theme does, so every cached image goes. */
+    /* ONLY A THEME REBUILDS THE FACE. Choosing the other keeper used to as
+     * well, and tearing down every widget on the glass and making it again
+     * is a frame of black: on Quick settings, a page with no keeper on it,
+     * a tap on the keeper tile was a black flash and nothing else. It never
+     * needed one. Each keeper picture knows which frame it holds and both
+     * keepers' frames are the same size, so the next paint of any page
+     * simply draws the one now chosen (pharos_keeper.c, show_pack). */
     static unsigned seen = (unsigned)-1;
-    const unsigned now = pharos_theme_index() | (pharos_theme_keeper() << 8);
+    const unsigned now = pharos_theme_index();
     if (seen == now) {
         return;
     }

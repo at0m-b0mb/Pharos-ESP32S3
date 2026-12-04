@@ -1475,6 +1475,17 @@ int ph_story_fact_rank(const char *label, bool real_addr)
     return 10;
 }
 
+bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack)
+{
+    if (!in_drill) {
+        return false;
+    }
+    if (attack || fresh) {
+        return true;
+    }
+    return was_drills;
+}
+
 const char *ph_todo_for_find(int cat, const char *name)
 {
     if (cat >= 0) {

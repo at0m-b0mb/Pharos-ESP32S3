@@ -17,6 +17,36 @@ the network that was hit, and says so: the frames are forged in its name, so
 the attacker's own address is not something a receiver can know. A thing
 whose address was not kept says nothing about one.
 
+**A drill no longer claims what was already in the room.** Everything noted
+while a drill played was marked as the drill's. A Flipper that had been found
+five minutes earlier was heard again during a drill, read "DRILL: this is
+only a drill" on its card, and was cleared from the front page with the
+drill's findings when it ended. A drill now owns what it raises: every attack
+noted while it plays, and anything first heard then. What was in the book
+before it began stays the room's. Something real that first appears during a
+drill is still marked until it is heard again after it, because a verdict
+reached while the drill's frames are in the air cannot be told from one they
+caused.
+
+**And what a drill did raise goes when it ends.** A finished drill's findings
+were acknowledged and their mark removed, which left them in What I found
+and in the front page's tally: "POSSIBLE ATTACK, fake networks flooding, 1m
+ago", a minute after the rehearsal that made it, with nothing to say it had
+been one. They leave every list and count now (`psg_retire`). Something real
+among them is announced as new the next time it is heard.
+
+**The alert sound tile works in every state.** In Quick settings it switched
+the quiet hour and nothing else, so on a device that was muted it read
+"Muted", took the tap, and still read "Muted". It goes round now: on, quiet
+for an hour, muted, on again, and each state says what the next tap does.
+Turning the sound on plays the short tick, so it is heard to have worked.
+
+**Choosing a keeper does not black the screen.** Changing keeper tore down
+every widget on the glass and built it again, which is a frame of black, on
+a page that does not show the keeper. Nothing needed it: each keeper picture
+knows which frame it holds, so the next page simply draws the one chosen.
+Only a change of theme rebuilds the face.
+
 ## v4.7.0 - set properly
 
 > [!NOTE]

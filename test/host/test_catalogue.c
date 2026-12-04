@@ -265,6 +265,57 @@ static void test_a_full_book_still_takes_what_matters(void)
     CHECK(!zero_left, "the longest-unheard of the least went first");
 }
 
+/* A rehearsal's entries leave every list when it ends, and anything real
+ * that carried its mark comes back as itself. */
+static void test_a_rehearsals_finds_leave_the_lists(void)
+{
+    banner("book: retired, then noted for real");
+    psg_t b;
+    psg_reset(&b, 0);
+    uint8_t ap[6] = { 0xac, 0x22, 0x0b, 0x10, 0x20, 0x30 };
+    uint8_t cam[6] = { 0x2c, 0xaa, 0x8e, 0x01, 0x02, 0x03 };
+    psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "fake networks flooding", NULL, 1000);
+    psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "Deauth: DRILL-NET ch6", ap, 1000);
+    psg_note(&b, PCAT_TOOL, PH_CONF_MED, "Flipper Zero", NULL, 1000);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "a camera", cam, 1000);
+    CHECK_EQ(psg_count(&b, PCAT_ATTACK, PH_CONF_MED), 2);
+    for (int i = 0; i < 4; i++) {
+        psg_retire(&b, i);
+    }
+    psg_retire(&b, -1);
+    psg_retire(&b, 99);
+    psg_retire(NULL, 0);
+    CHECK_EQ(psg_count(&b, PCAT_ATTACK, PH_CONF_MED), 0);
+    CHECK_EQ(psg_count(&b, PCAT_TOOL, PH_CONF_MED), 0);
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_MED), 0);
+    CHECK(psg_worst(&b, PH_CONF_MED) == NULL, "nothing of it is the front page's sentence");
+    CHECK(!psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "nothing of it waits to be announced");
+    CHECK_EQ(b.n, 4u);   /* still in the book: indexes do not move */
+
+    /* The Flipper was real. Heard again, it is a tool at its own grade and
+     * the front page says so. */
+    CHECK(!psg_note(&b, PCAT_TOOL, PH_CONF_MED, "Flipper Zero", NULL, 2000000),
+          "the same entry, not a second one");
+    CHECK_EQ(psg_count(&b, PCAT_TOOL, PH_CONF_MED), 1);
+    CHECK(psg_worst(&b, PH_CONF_MED) != NULL, "a real tool is back on the front page");
+    /* So was the camera, which has an address. */
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "a camera", cam, 2000000);
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_CONF_MED), 1);
+    CHECK(b.it[3].alerted_us == 0 && !b.it[3].acked, "and may be announced");
+    /* A real attack of the same name comes back the way an attack does:
+     * reopened by whoever watches the air, then graded by its own note. */
+    {
+        const int idx = psg_find(&b, PCAT_ATTACK, "fake networks flooding", NULL);
+        CHECK(idx >= 0 && b.it[idx].acked, "a retired attack reads as seen, so it is reopened");
+        psg_reopen(&b, idx, 3000000);
+        psg_note(&b, PCAT_ATTACK, PH_CONF_MED, "fake networks flooding", NULL, 3000000);
+        CHECK(psg_unacked(&b, PCAT_ATTACK, PH_CONF_MED), "and announced as a new one");
+        CHECK(b.it[idx].conf == (uint8_t)PH_CONF_MED, "at the grade it earned itself");
+    }
+    /* The rehearsal's own network is never heard again, and stays gone. */
+    CHECK_EQ(psg_count(&b, PCAT_ATTACK, PH_CONF_MED), 1);
+}
+
 /* "I HAVE SEEN IT" reaches the book, and a repeat is a new word. */
 static void test_acknowledged_findings_step_aside(void)
 {
@@ -422,6 +473,7 @@ void test_catalogue(void)
 {
     test_a_full_book_still_takes_what_matters();
     test_acknowledged_findings_step_aside();
+    test_a_rehearsals_finds_leave_the_lists();
     test_there_is_no_counter_for_what_we_cannot_see();
     test_no_row_claims_our_own_chip();
     test_every_grade_is_legal_for_its_source();

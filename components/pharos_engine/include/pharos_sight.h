@@ -135,6 +135,18 @@ int psg_find(const psg_t *b, pcat_cat_t cat, const char *name, const uint8_t add
  * its word rather than guessing from repeated notes. */
 void psg_reopen(psg_t *b, int index, uint64_t now_us);
 
+/* THIS ENTRY WAS NOT THE ROOM'S. A rehearsal wrote it and the rehearsal is
+ * over: it leaves every list and every count, and nothing is announced
+ * about it.
+ *
+ * The book never deletes (callers keep side data by index), so the entry is
+ * put below every filter instead, the way a thing only ever glimpsed is. It
+ * is not forgotten: if the same thing is noted for real it takes the grade
+ * that note gives it and is announced as new, which is what makes this safe
+ * to do to something real that was first heard during a rehearsal. An
+ * attack comes back through psg_reopen, as an attack always does. */
+void psg_retire(psg_t *b, int index);
+
 /* Is there an unacknowledged finding of this category in the book? */
 bool psg_unacked(const psg_t *b, pcat_cat_t cat, ph_conf_t filter);
 

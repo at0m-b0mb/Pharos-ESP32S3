@@ -1037,6 +1037,30 @@ unsigned ph_story_rows_per_find(unsigned finds, unsigned rows);
  * last and is still shown: a new fact must not vanish by not being listed. */
 int ph_story_fact_rank(const char *label, bool real_addr);
 
+/* WHOSE FIND IS IT: THE DRILL'S, OR THE ROOM'S.
+ *
+ * Everything noted while a drill plays used to be the drill's. That is right
+ * for what the drill raises and wrong for what was already there: a Flipper
+ * that had been in the room for five minutes was heard again during a drill,
+ * read "DRILL - this is only a drill" on its card, and was cleared from the
+ * front page with the drill's findings when it ended. A real device called
+ * a rehearsal is the same mistake as a rehearsal called real, the other way
+ * round.
+ *
+ *   outside a drill      the room's, always: a note there clears the mark
+ *   an attack            the drill's. A verdict reached while the drill's
+ *                        frames are in the engines' windows cannot be told
+ *                        from one they caused, and an alarm that might be
+ *                        the drill's must never read as the room's.
+ *   first heard now      the drill's, for the same reason. If it is real it
+ *                        is heard again after the drill and noted as real.
+ *   already in the book  whatever it was before: the room's stays the
+ *                        room's, the drill's stays the drill's.
+ *
+ * `was_drills` is the entry's mark before this note; `fresh` is true when
+ * this note created the entry. */
+bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack);
+
 /* THE CARD: the keeper high, then kind, name, when, and up to four lines
  * of what to do (wrapped at 26 characters, 24 px apart), then a hint. */
 #define PH_CARD_KEEPER_Y (-112)

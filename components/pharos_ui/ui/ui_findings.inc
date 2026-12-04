@@ -117,7 +117,7 @@ static void open_entry(int e, view_t back)
 static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
                        const uint8_t addr[6], uint64_t now, const char *src)
 {
-    psg_note(&s_sight, cat, conf, name, addr, now);
+    const bool fresh = psg_note(&s_sight, cat, conf, name, addr, now);
     static uint16_t s_item_gen[PSG_MAX];
     for (unsigned i = 0; i < s_sight.n; i++) {
         const psg_item_t *it = &s_sight.it[i];
@@ -125,6 +125,7 @@ static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
             /* The book reused this slot for a different thing. */
             s_item_gen[i] = it->gen;
             s_item_src[i] = NULL;
+            s_item_drill[i] = false;
         }
         const bool same = addr ? (it->has_addr && memcmp(it->addr, addr, 6) == 0)
                                : (!it->has_addr && strncmp(it->name, name, PSG_NAME - 1) == 0); /* as the book stores it */
@@ -145,10 +146,13 @@ static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
                  strncmp(it->name, name, PSG_NAME - 1) == 0)) {
                 s_item_src[i] = src;
             }
-            /* Noted while a drill is in effect: it is the drill's, and
-             * says so for as long as it is on the glass. A real finding
-             * noted outside one clears the mark. */
-            s_item_drill[i] = drill_in_effect(now);
+            /* What a drill raises is the drill's, and says so for as long
+             * as it is on the glass. What was in the book before it began
+             * is still the room's (ph_drill_owns). A real finding noted
+             * outside a drill clears the mark. */
+            s_item_drill[i] = ph_drill_owns(drill_in_effect(now),
+                                            s_item_drill[i], fresh,
+                                            cat == PCAT_ATTACK);
             break;
         }
     }

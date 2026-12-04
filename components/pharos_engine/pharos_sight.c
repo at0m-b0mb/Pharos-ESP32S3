@@ -82,6 +82,21 @@ void psg_reopen(psg_t *b, int index, uint64_t now_us)
     it->conf = (uint8_t)PH_CONF_LOW;
 }
 
+void psg_retire(psg_t *b, int index)
+{
+    if (!b || index < 0 || (unsigned)index >= b->n) {
+        return;
+    }
+    psg_item_t *it = &b->it[index];
+    it->conf = (uint8_t)PH_CONF_LOW;
+    it->alerted_us = 0;
+    it->alerted_conf = 0;
+    /* What can be acknowledged is: an attack, and anything with no address.
+     * A note for real takes that back (an attack's through psg_reopen). A
+     * device with an address is never acknowledged, and is not here. */
+    it->acked = !it->has_addr || it->cat == (uint8_t)PCAT_ATTACK;
+}
+
 bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
               const uint8_t addr[6], uint64_t now_us)
 {
