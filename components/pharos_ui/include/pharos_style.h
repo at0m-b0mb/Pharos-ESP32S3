@@ -329,6 +329,34 @@ int16_t ps_gauge_tick(uint8_t pct);
 unsigned ps_wrap(const char *s, unsigned cap, char *out, unsigned nlines,
                  unsigned linesz);
 
+/* A CUT MAY NOT LAND INSIDE A CHARACTER.
+ *
+ * Every fit and wrap in this interface counts bytes, which is the right
+ * over-estimate for width (a two-byte letter is still one glyph wide) and
+ * the wrong place to cut: a network called "Caf\xC3\xA9 du Nord" cut after
+ * the 0xC3 hands the font half a letter. Returns the largest length <= n
+ * that ends on a whole UTF-8 character of s. */
+unsigned ps_utf8_floor(const char *s, unsigned n);
+
+/* SET THE DEVICE'S OWN LINES THE WAY A TYPESETTER WOULD.
+ *
+ * The engines and this interface write plain ASCII, which is what a serial
+ * console, a host test and a log all want. The glass is not a console. On
+ * the way to it, a line the DEVICE wrote has its typewriter marks replaced:
+ *
+ *     " - "  between two phrases   ->  a middle dot
+ *     "..."                        ->  an ellipsis
+ *     an apostrophe inside a word  ->  a typographic one
+ *
+ * ONLY FOR TEXT THE DEVICE WROTE. A network or a device name is somebody
+ * else's and is drawn exactly as it was heard: "Guest - 5G" with its hyphen
+ * changed is a different name. Callers that carry a name do not come here.
+ *
+ * Nothing it writes is wider than what it replaces, so a line that was
+ * fitted in ASCII still fits. `out` holds at most outsz - 1 bytes and is
+ * always terminated; a line too long for it is cut on a whole character. */
+void ps_typeset(const char *in, char *out, unsigned outsz);
+
 /* THE WORKING RADIUS ON A PAGE THAT HAS A GAUGE.
  *
  * PR_SAFE_R is where the GLASS stops. On the live and home faces the score

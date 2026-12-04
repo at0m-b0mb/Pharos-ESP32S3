@@ -303,9 +303,12 @@ static void paint_home(void)
     /* The clock is uptime until something sets the time - a wall clock this
      * device has no way to know would be a made-up number on the largest text
      * on the screen. */
-    static char clk[12];
+    /* The colon is U+2236, which the device's font draws as Inter's raised
+     * colon: between digits it belongs at their middle, not on the baseline
+     * (tools/fonts/build_fonts.py). */
+    static char clk[16];
     const uint32_t up_s = (uint32_t)(now / 1000000ull);
-    snprintf(clk, sizeof(clk), "%s%02u:%02u", quiet_now() ? "\xEF\x80\xA6 " /* LV_SYMBOL_MUTE */ : "",
+    snprintf(clk, sizeof(clk), "%s%02u\xE2\x88\xB6%02u", quiet_now() ? "\xEF\x80\xA6 " /* LV_SYMBOL_MUTE */ : "",
              (unsigned)((up_s / 60u) % 100u), (unsigned)(up_s % 60u));
     h.clock = clk;
 
@@ -552,7 +555,7 @@ static void paint_home(void)
             snprintf(say2, sizeof(say2), "tap me to start watching");
         } else if (worst && (worst - s_sight.it) < (int)PSG_MAX &&
                    s_item_drill[worst - s_sight.it]) {
-            snprintf(say2, sizeof(say2), "this is a drill - all is well");
+            snprintf(say2, sizeof(say2), "this is a drill" UI_DOT "all is well");
         } else if (first_look) {
             snprintf(say2, sizeof(say2), "give me a minute");
         } else if (attack_stopped) {

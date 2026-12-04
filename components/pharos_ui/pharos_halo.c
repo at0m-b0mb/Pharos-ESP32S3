@@ -696,10 +696,10 @@ ps_type_t ph_fit_line(const char *s, int16_t dy, int16_t r, ps_type_t max,
      * say so - a caller that wants to move the line somewhere wider needs to
      * know it was cut, and the old interface could not tell it.
      *
-     * The ellipsis is three ASCII dots, not U+2026. The device's font is
-     * subset and a missing glyph draws as a box, which looks like corruption
-     * rather than truncation; an SSID with one in it was reported as a bug
-     * once already. */
+     * The ellipsis is three ASCII dots here, because this is the layer the
+     * host suite and the console read; the glass sets its own lines with a
+     * real one (ps_typeset). The cut itself never lands inside a character:
+     * a name is as likely to be UTF-8 as not. */
     unsigned room = r ? ps_capacity(min, dy, r) : ph_band_capacity(min, dy);
     if (room >= cap) {
         room = cap - 1;
@@ -708,13 +708,14 @@ ps_type_t ph_fit_line(const char *s, int16_t dy, int16_t r, ps_type_t max,
         /* No room even for the ellipsis: give back as much as there is. The
          * alternative is an empty string, which reads as "nothing to say"
          * when the truth is "no room to say it". */
-        const unsigned n = (room < len) ? room : len;
+        const unsigned n = ps_utf8_floor(s, (room < len) ? room : len);
         memcpy(out, s, n);
         out[n] = '\0';
         return min;
     }
-    memcpy(out, s, room - 3);
-    memcpy(out + room - 3, "...", 4);
+    const unsigned keep = ps_utf8_floor(s, room - 3);
+    memcpy(out, s, keep);
+    memcpy(out + keep, "...", 4);
     return min;
 }
 

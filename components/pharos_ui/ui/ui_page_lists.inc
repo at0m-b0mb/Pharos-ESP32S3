@@ -59,7 +59,7 @@ static void paint_browse(void)
                                                                    : l->name[j]);
         }
         nm[j] = '\0';
-        snprintf(kick[k], sizeof kick[k], "%s - %s", nm, ph_domain_name(dom));
+        snprintf(kick[k], sizeof kick[k], "%s" UI_DOT "%s", nm, ph_domain_name(dom));
         rows[k].kicker = kick[k];
         rows[k].name = l->purpose ? l->purpose : l->summary;
         rows[k].age = lens_launchable(l) ? "start" : "locked";
@@ -201,15 +201,15 @@ static void paint_family(void)
          * Census says, "worth a look" is what it means here. */
         static const char *const k_word[4] = { "all quiet", "worth a look",
                                                "take care", "act on this" };
-        snprintf(sum, sizeof sum, "%s - %u watching", k_word[worst > 3u ? 3u : worst],
+        snprintf(sum, sizeof sum, "%s" UI_DOT "%u watching", k_word[worst > 3u ? 3u : worst],
                  watching);
     }
     (void)worst_band;
     const uint8_t mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, worst, UINT32_MAX),
                                                 (uint32_t)(now / 1000ull));
     pharos_hud_story(k_modes[s_fam].title, sum, rows, k, s_fam_page, pages, mood,
-                     pages > 1u ? (s_fam_page + 1u < pages ? "tap a row - more below"
-                                                           : "tap a row - more above")
+                     pages > 1u ? (s_fam_page + 1u < pages ? "tap a row" UI_DOT "more below"
+                                                           : "tap a row" UI_DOT "more above")
                                 : "tap a row to open it");
     pharos_bsp_display_unlock();
 }
@@ -402,7 +402,7 @@ static void paint_story(void)
         }
         char newest[16];
         age_str(now, last, newest, sizeof(newest));
-        snprintf(sum, sizeof(sum), "%u found - newest %s", n, newest);
+        snprintf(sum, sizeof(sum), "%u found" UI_DOT "newest %s", n, newest);
     } else {
         sum[0] = '\0';
     }
@@ -489,7 +489,7 @@ static void paint_quick(void)
         /* The lasting mute (System lens, console `alarm off`) - a different
          * switch from the quiet hour, and the page must not read "on" over
          * it (found in review). */
-        snprintf(v_sound, sizeof v_sound, "muted - see System");
+        snprintf(v_sound, sizeof v_sound, "muted" UI_DOT "see System");
     } else if (quiet_now()) {
         const uint64_t t = (uint64_t)esp_timer_get_time();
         const uint64_t left = (s_quiet_until_us > t ? s_quiet_until_us - t : 0u) / 60000000ull;
@@ -498,11 +498,11 @@ static void paint_quick(void)
         snprintf(v_sound, sizeof v_sound, "on");
     }
     snprintf(v_saver, sizeof v_saver, "%s",
-             pharos_theme_saver() ? "dims after a minute" : "off - always on");
+             pharos_theme_saver() ? "dims after a minute" : "off" UI_DOT "always on");
     snprintf(v_keeper, sizeof v_keeper, "%s", pharos_theme_keeper_name());
     if (s_batt_ok && s_batt.present) {
         snprintf(sum, sizeof sum, "battery %u%%%s", (unsigned)s_batt.soc_pct,
-                 s_batt.charging ? " - charging" : s_batt.external ? " - on USB" : "");
+                 s_batt.charging ? UI_DOT "charging" : s_batt.external ? UI_DOT "on USB" : "");
     } else {
         snprintf(sum, sizeof sum, "on USB power");
     }
@@ -516,7 +516,7 @@ static void paint_quick(void)
     /* One page, four things. There was a second page for one row, the
      * keeper's voice, and it has gone with the voice. */
     pharos_hud_story("Quick settings", sum, rows, 4u, 0, 1, PH_MOOD_CALM,
-                     "tap a row to change it - swipe up to close");
+                     "tap a row to change it" UI_DOT "swipe up to close");
     pharos_hud_pager(-1);
     pharos_bsp_display_unlock();
 }

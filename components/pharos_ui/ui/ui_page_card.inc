@@ -61,10 +61,10 @@ static void paint_card(void)
     /* When it started, when it was last heard, and how sure - the three
      * facts somebody deciding whether to act actually needs. */
     if (it->last_us - it->first_us < 5000000ull) {
-        snprintf(when, sizeof(when), "seen %s - %s certainty", a1,
+        snprintf(when, sizeof(when), "seen %s" UI_DOT "%s certainty", a1,
                  ph_conf_name((ph_conf_t)it->conf));
     } else {
-        snprintf(when, sizeof(when), "first %s, last %s - %s",
+        snprintf(when, sizeof(when), "first %s, last %s" UI_DOT "%s",
                  a1, a2, ph_conf_name((ph_conf_t)it->conf));
     }
 
@@ -109,8 +109,8 @@ static void paint_card(void)
             }
             s_card_live = live ? 1 : 0;
             if (live) {
-                snprintf(kicker, sizeof(kicker), "ATTACK - LIVE");
-                snprintf(when, sizeof(when), "still going - started %s", a1);
+                snprintf(kicker, sizeof(kicker), "ATTACK" UI_DOT "LIVE");
+                snprintf(when, sizeof(when), "still going" UI_DOT "started %s", a1);
                 hint = "tap me: who is doing it";
             } else {
                 const uint64_t h = s_tower.w[wi].hostile_us;
@@ -120,7 +120,7 @@ static void paint_card(void)
                 dur_str(lasted, dur, sizeof dur);
                 dur_str(attack_quiet_s(wi, now), quiet, sizeof quiet);
                 snprintf(kicker, sizeof(kicker), "STOPPED");
-                snprintf(when, sizeof(when), "quiet %s - lasted %s", quiet, dur);
+                snprintf(when, sizeof(when), "quiet %s" UI_DOT "lasted %s", quiet, dur);
                 explain = "The attack has stopped. It may come back, so stay "
                           "off this network a while. Tap me to clear.";
                 hint = "tap me to clear";
@@ -134,7 +134,7 @@ static void paint_card(void)
      * being tested - but nobody may read this card as the room. */
     if (s_item >= 0 && s_item < (int)PSG_MAX && s_item_drill[s_item]) {
         static char dk[32];
-        snprintf(dk, sizeof(dk), "DRILL - %.20s", kicker);
+        snprintf(dk, sizeof(dk), "DRILL" UI_DOT "%.20s", kicker);
         snprintf(kicker, sizeof(kicker), "%s", dk);
         hint = "this is only a drill";
     }
@@ -183,7 +183,7 @@ static unsigned fact_addr(unsigned n, const char *label, const uint8_t a[6])
                       : (sig && sig->registrant) ? sig->registrant
                       : "maker not listed";
     return fact_add(n, label, UI_DIM_RGB,
-                    "%02X:%02X:%02X:%02X:%02X:%02X - %s",
+                    "%02X:%02X:%02X:%02X:%02X:%02X" UI_DOT "%s",
                     a[0], a[1], a[2], a[3], a[4], a[5], maker);
 }
 
@@ -234,7 +234,7 @@ static unsigned item_facts(const psg_item_t *it, int item, uint64_t now)
         }
     }
     n = fact_add(n, "WHAT", hot, "%s", it->name);
-    n = fact_add(n, "HOW SURE", UI_DIM_RGB, "%s certainty - %s",
+    n = fact_add(n, "HOW SURE", UI_DIM_RGB, "%s certainty" UI_DOT "%s",
                  ph_conf_name((ph_conf_t)it->conf),
                  ph_item_kicker(it->cat, it->conf));
     if (it->has_addr) {
@@ -287,7 +287,7 @@ static void paint_tech(void)
     const psg_item_t *it = &s_sight.it[s_item];
     const unsigned n = item_facts(it, s_item, (uint64_t)esp_timer_get_time());
     facts_paint("Who and what", it->name, n,
-                n > PHAROS_HUD_ROWS ? "tap for more - swipe right: back"
+                n > PHAROS_HUD_ROWS ? "tap for more" UI_DOT "swipe right: back"
                                     : "swipe right: back");
     pharos_bsp_display_unlock();
 }
@@ -346,18 +346,18 @@ static unsigned check_facts(const pharos_lens_t *l,
         n = fact_add(n, "WHAT GAVE IT AWAY", hot, "%s", d->why);
     }
     if (!have) {
-        n = fact_add(n, "RIGHT NOW", UI_DIM_RGB, "listening - no verdict yet");
+        n = fact_add(n, "RIGHT NOW", UI_DIM_RGB, "listening" UI_DOT "no verdict yet");
     } else if (d->has_score && !d->has_alert) {
         /* Only a score that IS a threat scale is a certainty. A lens that
          * states its own severity (has_alert) is using the number for
          * something else - how busy a channel is, how weak a network - and
          * "how sure" over that would be a claim nobody made. */
-        n = fact_add(n, "HOW SURE", hot, "%s - %u of a possible %u",
+        n = fact_add(n, "HOW SURE", hot, "%s" UI_DOT "%u of a possible %u",
                      d->band[0] ? d->band : ph_verdict_word(lv),
                      (unsigned)d->score, (unsigned)d->ceiling);
     } else {
         n = fact_add(n, "RIGHT NOW", hot, "%s%s%s", d->big,
-                     (d->big[0] && d->band[0]) ? " - " : "", d->band);
+                     (d->big[0] && d->band[0]) ? UI_DOT : "", d->band);
     }
     if (d->has_subject) {
         n = fact_addr(n, "NETWORK HIT", d->subject_addr);
@@ -374,7 +374,7 @@ static unsigned check_facts(const pharos_lens_t *l,
     if (d->detail[0]) {
         n = fact_add(n, "READING", UI_DIM_RGB, "%s", d->detail);
     }
-    n = fact_add(n, "CHECKED BY", UI_DIM_RGB, "%s - %s", l->name,
+    n = fact_add(n, "CHECKED BY", UI_DIM_RGB, "%s" UI_DOT "%s", l->name,
                  l->purpose ? l->purpose : l->summary);
     if (check_paused_others(l)) {
         n = fact_add(n, "OTHER CHECKS", PS_WARN,
@@ -432,7 +432,7 @@ static void paint_check(const pharos_lens_t *active)
     }
     if (d.simulated) {
         char dk[40];
-        snprintf(dk, sizeof(dk), "DRILL - %.28s", kicker);
+        snprintf(dk, sizeof(dk), "DRILL" UI_DOT "%.28s", kicker);
         snprintf(kicker, sizeof(kicker), "%s", dk);
     }
     snprintf(title, sizeof(title), "%s", ck ? ck->title : active->name);

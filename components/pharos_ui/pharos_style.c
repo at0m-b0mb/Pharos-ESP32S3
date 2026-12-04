@@ -167,6 +167,72 @@ int16_t ps_gauge_tick(uint8_t pct)
     return (int16_t)((PS_GAUGE_SWEEP * (int)pct) / 100);
 }
 
+unsigned ps_utf8_floor(const char *s, unsigned n)
+{
+    if (!s) {
+        return 0;
+    }
+    /* A continuation byte is 10xxxxxx. Standing on one means the cut is
+     * inside a character: step back to its first byte. */
+    while (n > 0u && (((unsigned char)s[n]) & 0xC0u) == 0x80u) {
+        n--;
+    }
+    return n;
+}
+
+static bool ts_letter(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+void ps_typeset(const char *in, char *out, unsigned outsz)
+{
+    if (!out || outsz == 0u) {
+        return;
+    }
+    out[0] = '\0';
+    if (!in) {
+        return;
+    }
+    unsigned o = 0;
+    for (unsigned i = 0; in[i]; ) {
+        const char *put = NULL;
+        unsigned take = 1;
+        if (in[i] == ' ' && in[i + 1] == '-' && in[i + 2] == ' ') {
+            put = " \xC2\xB7 ";      /* U+00B7 */
+            take = 3;
+        } else if (in[i] == '.' && in[i + 1] == '.' && in[i + 2] == '.') {
+            put = "\xE2\x80\xA6";    /* U+2026 */
+            take = 3;
+        } else if (in[i] == '\'' && i > 0u && ts_letter(in[i - 1]) &&
+                   ts_letter(in[i + 1])) {
+            put = "\xE2\x80\x99";    /* U+2019 */
+        }
+        if (put) {
+            const unsigned n = (unsigned)strlen(put);
+            if (o + n >= outsz) {
+                break;
+            }
+            memcpy(out + o, put, n);
+            o += n;
+        } else {
+            /* One whole character of the source, however many bytes. */
+            unsigned n = 1;
+            while ((((unsigned char)in[i + n]) & 0xC0u) == 0x80u) {
+                n++;
+            }
+            if (o + n >= outsz) {
+                break;
+            }
+            memcpy(out + o, in + i, n);
+            o += n;
+            take = n;
+        }
+        i += take;
+    }
+    out[o] = '\0';
+}
+
 unsigned ps_wrap(const char *s, unsigned cap, char *out, unsigned nlines,
                  unsigned linesz)
 {
@@ -205,7 +271,18 @@ unsigned ps_wrap(const char *s, unsigned cap, char *out, unsigned nlines,
                 cut--;
             }
             if (cut == 0u) {
-                cut = max;
+                cut = ps_utf8_floor(p, max);
+                if (cut == 0u) {
+                    /* The line is narrower than one character is long. It
+                     * still takes that character, whole: half of one is
+                     * nothing a font can draw, and taking none would never
+                     * end. */
+                    cut = 1u;
+                    while ((((unsigned char)p[cut]) & 0xC0u) == 0x80u &&
+                           cut < linesz - 1u) {
+                        cut++;
+                    }
+                }
             }
         }
         memcpy(out + used * linesz, p, cut);
@@ -223,7 +300,7 @@ unsigned ps_wrap(const char *s, unsigned cap, char *out, unsigned nlines,
         char *last = out + (used - 1u) * linesz;
         unsigned n = (unsigned)strlen(last);
         if (n + 2u > max) {
-            n = (max >= 2u) ? (max - 2u) : 0u;
+            n = ps_utf8_floor(last, (max >= 2u) ? (max - 2u) : 0u);
         }
         last[n] = '.';
         last[n + 1u] = '.';
