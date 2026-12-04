@@ -125,7 +125,7 @@ def sheet(shots, path, cols=5, cell=200, pad=10):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--out', default='assets/screens/sweep')
+    ap.add_argument('--out', default='build/sweep')
     ap.add_argument('--port')
     ap.add_argument('--lens', nargs='*', help="only these lens ids")
     ap.add_argument('--detail', action='store_true',

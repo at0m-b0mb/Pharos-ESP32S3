@@ -33,7 +33,7 @@ SRCS := \
   $(ROOT)/components/pharos_core/pharos_conf.c
 
 BIN := pharos_render
-OUT := $(ROOT)/assets/screens
+OUT := $(ROOT)/build/render
 
 .PHONY: all render gallery check clean
 all: render gallery
@@ -45,7 +45,7 @@ render: $(BIN)
 	./$(BIN) | python3 rasterize.py $(OUT)
 
 gallery: render
-	python3 gallery.py $(OUT) $(ROOT)/assets/branding/gallery.png
+	python3 gallery.py $(OUT) $(OUT)/gallery.png
 
 check: $(BIN)
 	./$(BIN) --check

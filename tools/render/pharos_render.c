@@ -16,7 +16,7 @@
  * the panel's safe radius, so "does the UI fit on a circle" is a test result
  * rather than an opinion. See test/host/test_render.c.
  *
- *   make -C tools/render        # writes PNGs into assets/screens
+ *   make -C tools/render        # writes PNGs into build/render
  */
 #include <stdarg.h>
 #include <stdio.h>

@@ -2,7 +2,61 @@
 
 ## Unreleased
 
-Nothing in the firmware. The website changed, and it deploys on its own.
+### The interface, set properly
+
+**The typeface is Inter.** Every size on the glass is built from Inter by
+[`tools/fonts/build_fonts.py`](tools/fonts/build_fonts.py): the text cut at
+Medium for everything that is read, the display cut at SemiBold for titles
+and the verdict word. The sizes are the six the layout has always used and
+the baseline sits within a pixel of where it was, so nothing moved; Inter is
+narrower at every size, so everything that fitted still fits. Digits are
+tabular: a clock, a percentage or a count no longer shifts sideways as it
+changes. The clock's colon is the raised one, level with the middle of the
+digits. Network and device names with accented Latin letters are drawn as
+written, where they used to show boxes.
+
+**Punctuation is typeset.** A line the device writes separates two phrases
+with a middle dot where it had a spaced hyphen, a row that opens something
+is marked with a chevron where it had a greater-than sign, and an apostrophe
+is an apostrophe. Only the device's own lines: a network's name is drawn
+exactly as it was heard (`ps_typeset`, host-tested, including that it never
+makes a line wider).
+
+**No cut lands inside a character.** Every fit and wrap counted bytes, and a
+name in UTF-8 cut at the wrong byte handed the font half a letter. Cuts step
+back to a whole character now, tested at every width.
+
+**The glow behind the keeper is smooth.** It was drawn from a smooth map and
+still showed rings, because the graphics library blends into the 16-bit
+frame with five bits of alpha: eight levels across the whole glow, each a
+ring, and an amber glow ended in a green rim. The map is dithered by half a
+blend step in a fixed even pattern ([`tools/aura/gen_aura.py`](tools/aura/gen_aura.py)).
+It costs nothing to draw.
+
+**Lists line up.** Each card in a list was as wide as the circle allowed at
+its own height, so four rows were four widths. They are one width now, the
+narrowest row's, and their edges align.
+
+**Advice that turns a page turns it evenly.** Five lines of advice were shown
+as four and then one, and the second page was two words alone on the glass.
+The pages share the lines now: three, then two.
+
+**A row answers the finger.** A row lights the moment it is touched and lets
+go when the finger does, instead of showing nothing until the page behind it
+had been drawn.
+
+### The repository
+
+The README is a description of the device again, with photographs of the
+interface as it is; how it is tested moved to [docs/TESTING.md](docs/TESTING.md).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) credits the open-source work
+the firmware is built on. Internal review notes, pictures of interfaces that
+no longer exist and two unused scripts are gone, and the simulator writes its
+pictures to `build/render` instead of into the tree.
+
+### The website
+
+The website changed, and it deploys on its own.
 
 **The installer page lets you choose the release.** It installed the newest
 one and nothing else. Now the newest is chosen when the page opens and every
@@ -539,10 +593,8 @@ window, so always-on Bluetooth needs a much shorter one.
 
 **Also:** `screen dump` works again (the app image is copied into PSRAM at
 boot, and the dump's second buffer no longer fitted - it streams a row at a
-time now); a hop task that is made once instead of every start; the survey
-behind the plan in [docs/LANDSCAPE.md](docs/LANDSCAPE.md) - 78 detections
-and features across the comparable defensive tools, checked against this
-source; bench tools in `tools/bench/`.
+time now); a hop task that is made once instead of every start; bench tools
+in `tools/bench/`.
 
 ## v4.3.0 - four questions on the ring
 
@@ -2597,7 +2649,7 @@ An alarm requires the ABSENCE family specifically.
 
 ### Tamper-evident evidence chain (new)
 
-Chain of custody for an engagement, on a £40 board. Every committed record is
+Chain of custody for an engagement. Every committed record is
 hash-linked to the one before it with a vendored, NIST-vector-tested SHA-256:
 
     H(n) = SHA-256( H(n-1) || seq || t_us || kind || payload )
