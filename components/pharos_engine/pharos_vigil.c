@@ -931,15 +931,15 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
         out->headline = "A tag followed you across several places";
         break;
     case PV_BAND_PERSISTENT:
-        out->headline = "A tracker stayed with you - keep watching";
+        out->headline = "A tracker stayed with you: keep watching";
         break;
     case PV_BAND_SEEN:
-        out->headline = "Trackers nearby - ordinary in a public place";
+        out->headline = "Trackers nearby: ordinary in a public place";
         break;
     case PV_BAND_QUIET:
     default:
         out->headline = s->n_locales <= 1
-                            ? "Nothing following yet - but you have not moved"
+                            ? "Nothing following yet, but you have not moved"
                             : "No tracker has followed you between places so far";
         break;
     }
@@ -1041,7 +1041,7 @@ const char *pv_band_advice(pv_band_t b)
                "and a few minutes in one place proves nothing. Keep it running "
                "while you travel if you have a reason to be concerned.";
     case PV_BAND_SEEN:
-        return "Trackers are nearby. That is completely ordinary - a busy room "
+        return "Trackers are nearby. That is completely ordinary: a busy room "
                "contains several, all in other people's bags. It only becomes "
                "meaningful if one is still here after you have moved.";
     case PV_BAND_PERSISTENT:
@@ -1052,7 +1052,7 @@ const char *pv_band_advice(pv_band_t b)
     case PV_BAND_FOLLOWING:
         return "A tracker has been present across several distinct places. "
                "That is a fact about radio, not a statement about anybody's "
-               "intent - it may be yours, a friend's, or in a parcel you are "
+               "intent: it may be yours, a friend's, or in a parcel you are "
                "carrying. Check those first. If it is none of them: your phone "
                "can usually make an unknown tag play a sound, most trackers "
                "carry a serial number the police can act on, and a report from "

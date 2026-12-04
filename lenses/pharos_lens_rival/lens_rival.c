@@ -538,7 +538,7 @@ static bool k_rival_display(struct pharos_lens_display *o)
     } else if (v.notes & PRV_NOTE_LEAD) {
         /* Not a finding: something overheard that a turn has yet to judge.
          * Said, so a closer listen out of turn is not a mystery. */
-        snprintf(o->why, sizeof(o->why), "overheard something - checking");
+        snprintf(o->why, sizeof(o->why), "overheard something, checking");
     } else if (v.worst_kind != PRV_KIND_NONE) {
         /* What the most capable thing in the room can actually DO. This used
          * to be a second row per device in the list, where it was miscounted

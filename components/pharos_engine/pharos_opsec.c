@@ -37,7 +37,7 @@ static const char *guidance_for(po_tell_t tell, const pw_verdict_t *v)
                "and no access point sends sixteen frames to one client in half "
                "a second; real disconnects are unicast and sparse.";
     case PO_TELL_FORGERY:
-        return "The frames do not hold up as coming from the AP they name - "
+        return "The frames do not hold up as coming from the AP they name: "
                "wrong signal level, a sequence counter that does not follow "
                "the AP's own, or no protection on a network that requires it. "
                "That last one is a contradiction, not a measurement: it does "
@@ -45,13 +45,13 @@ static const char *guidance_for(po_tell_t tell, const pw_verdict_t *v)
     case PO_TELL_AFTERMATH:
         return "The clients you knocked off came straight back, and the "
                "reassociation spike is tied to your burst. This is the tell "
-               "you cannot design away - it is the attack succeeding.";
+               "you cannot design away: it is the attack succeeding.";
     case PO_TELL_RATE:
         return "Raw volume carries the score. Rate alone caps below the alarm "
                "band, but it is what a defender notices first and what widens "
                "the ingest drop-count they will cite.";
     case PO_TELL_REASON:
-        return "Every frame carries the same reason code - a monoculture no "
+        return "Every frame carries the same reason code, a monoculture no "
                "real network produces. It is a fingerprint of the tool, not "
                "of a disconnect.";
     case PO_TELL_POSTURE:
@@ -83,7 +83,7 @@ void po_assess(const pw_verdict_t *camped, const pw_verdict_t *hopping,
     out->dominant_tell = PO_TELL_NONE;
 
     if (!camped) {
-        out->headline = "No camped verdict - cannot judge worst-case visibility";
+        out->headline = "No camped verdict: cannot judge worst-case visibility";
         return;
     }
 
@@ -115,19 +115,19 @@ void po_assess(const pw_verdict_t *camped, const pw_verdict_t *hopping,
 
     switch (out->grade) {
     case PO_GRADE_BLARING:
-        out->headline = "Blaring - a camped defender alarms and every family agrees";
+        out->headline = "Blaring: a camped defender alarms and every family agrees";
         break;
     case PO_GRADE_LOUD:
         out->headline = out->invisible_to_hoppers
                             ? "Loud when watched, but a hopping defender would miss it"
-                            : "Loud - a camped defender alarms on this";
+                            : "Loud: a camped defender alarms on this";
         break;
     case PO_GRADE_FAINT:
-        out->headline = "Faint - visible to a camped defender but below the alarm";
+        out->headline = "Faint: visible to a camped defender but below the alarm";
         break;
     case PO_GRADE_GHOST:
     default:
-        out->headline = "Ghost - even a camped defender barely registers this";
+        out->headline = "Ghost: even a camped defender barely registers this";
         break;
     }
 }

@@ -433,7 +433,7 @@ void pp_grade_device(const pp_device_t *d, pp_verdict_t *out)
         out->grade = (out->notes & PP_NOTE_NO_RANDOM) ? PP_GRADE_B : PP_GRADE_A_PLUS;
         out->headline = (out->notes & PP_NOTE_NO_RANDOM)
                             ? "Names nothing, but always uses the same address"
-                            : "Asks for nothing by name - this is what good looks like";
+                            : "Asks for nothing by name: this is what good looks like";
         return;
     }
 
@@ -536,7 +536,7 @@ const char *pp_grade_advice(const pp_verdict_t *v)
     if (v->notes & PP_NOTE_RELINKED) {
         return "Randomisation is on, but the device was still followed through "
                "an address change. Forgetting old networks is what actually "
-               "helps - the names are the leak, not the address.";
+               "helps: the names are the leak, not the address.";
     }
     if (v->narrowest >= PP_PLACE_WORKPLACE) {
         return "Forget the networks that name a specific place. A phone only "

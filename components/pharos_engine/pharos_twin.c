@@ -488,7 +488,7 @@ const char *pt_band_advice(pt_band_t band)
                "deployment. Many BSSIDs on one SSID is roaming, not an attack.";
     case PT_BAND_MIXED:
         return "The radios carrying this name are not identical. Usually a "
-               "mixed estate or a migration in progress - worth confirming.";
+               "mixed estate or a migration in progress, and worth confirming.";
     case PT_BAND_ANOMALOUS:
         return "One radio does not belong with the others. It is not asking "
                "for less than they do, so this is odd rather than hostile.";

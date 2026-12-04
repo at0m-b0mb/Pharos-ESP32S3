@@ -839,14 +839,14 @@ const char *rd_exposure_headline(const rd_device_t *d)
      * text needs cutting shortens its text. */
     if (d->exposure & RD_EXP_STREAMING)   return "uploading continuously";
     if (d->exposure & RD_EXP_OPEN)        return "unencrypted open network";
-    if (d->exposure & RD_EXP_WEP)         return "WEP - broken since 2004";
-    if (d->exposure & RD_EXP_WPA1)        return "WPA1/TKIP - deprecated";
-    if (d->exposure & RD_EXP_WPS_PIN)     return "WPS PIN - brute-forceable";
-    if (d->exposure & RD_EXP_WPS)         return "WPS on - PIN forceable";
+    if (d->exposure & RD_EXP_WEP)         return "WEP: broken since 2004";
+    if (d->exposure & RD_EXP_WPA1)        return "WPA1/TKIP: deprecated";
+    if (d->exposure & RD_EXP_WPS_PIN)     return "WPS PIN: brute-forceable";
+    if (d->exposure & RD_EXP_WPS)         return "WPS on: PIN forceable";
     if (d->exposure & RD_EXP_PROBES_OPEN) return "will auto-join open Wi-Fi";
-    if (d->exposure & RD_EXP_NO_MFP)      return "no 802.11w - deauth works";
+    if (d->exposure & RD_EXP_NO_MFP)      return "no 802.11w: deauth works";
     if (d->exposure & RD_EXP_NAME_LEAK)   return "broadcasts a real name";
-    if (d->exposure & RD_EXP_FIXED_MAC)   return "fixed MAC - trackable";
+    if (d->exposure & RD_EXP_FIXED_MAC)   return "fixed MAC: trackable";
     return NULL;
 }
 

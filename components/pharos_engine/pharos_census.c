@@ -43,7 +43,7 @@ void pc_grade(const pc_ap_t *ap, pc_verdict_t *out)
     if (ap->beacons < GATE_BEACONS) {
         out->notes |= PC_NOTE_THIN;
         out->grade = PC_GRADE_UNGRADED;
-        out->headline = "Heard too briefly to grade - stay in range";
+        out->headline = "Heard too briefly to grade: stay in range";
         return;
     }
 
@@ -66,23 +66,23 @@ void pc_grade(const pc_ap_t *ap, pc_verdict_t *out)
     if (open) {
         auth = 0;
         out->caps_applied |= PC_CAP_OPEN;
-        out->headline = "Open network - no key, no protection, anyone within range";
+        out->headline = "Open network: no key, no protection, anyone within range";
     } else if (wep) {
         auth = 2;
         out->caps_applied |= PC_CAP_WEP;
-        out->headline = "WEP - broken since 2001 and crackable in minutes";
+        out->headline = "WEP: broken since 2001 and crackable in minutes";
     } else if (wpa1_only) {
         auth = 8;
         out->caps_applied |= PC_CAP_WPA1;
-        out->headline = "Original WPA only - superseded twice over";
+        out->headline = "Original WPA only: superseded twice over";
     } else if (ap->rsn.has_owe) {
         auth = 18;
         out->notes |= PC_NOTE_OWE;
-        out->headline = "Encrypted but unauthenticated - anyone may still join";
+        out->headline = "Encrypted but unauthenticated: anyone may still join";
     } else if (ap->akm_8021x) {
         auth = 38;
         out->notes |= PC_NOTE_ENTERPRISE;
-        out->headline = "Enterprise authentication - per-user credentials";
+        out->headline = "Enterprise authentication: per-user credentials";
     } else if (ap->rsn.has_sae && ap->rsn.has_psk) {
         auth = 36;
         out->notes |= PC_NOTE_TRANSITION;
@@ -91,18 +91,18 @@ void pc_grade(const pc_ap_t *ap, pc_verdict_t *out)
          * network that graded A while an attack this device can SEE would
          * land on it was overstating its own safety. */
         out->caps_applied |= PC_CAP_TRANSITION;
-        out->headline = "WPA3 transition mode - a client can still be pushed to WPA2";
+        out->headline = "WPA3 transition mode: a client can still be pushed to WPA2";
     } else if (ap->rsn.has_sae) {
         auth = 45;
-        out->headline = "WPA3-Personal - offline password guessing does not work here";
+        out->headline = "WPA3-Personal: offline password guessing does not work here";
     } else if (ap->rsn.has_psk) {
         auth = 28;
-        out->headline = "WPA2-Personal - the handshake can be captured and attacked offline";
+        out->headline = "WPA2-Personal: the handshake can be captured and attacked offline";
     } else {
         /* RSN present but no AKM we recognise. Do not invent a grade. */
         out->notes |= PC_NOTE_THIN;
         out->grade = PC_GRADE_UNGRADED;
-        out->headline = "Unrecognised authentication - not graded";
+        out->headline = "Unrecognised authentication: not graded";
         return;
     }
     out->c_auth = clamp8(auth, 0, 45);
@@ -179,7 +179,7 @@ void pc_grade(const pc_ap_t *ap, pc_verdict_t *out)
     out->grade = grade_of(out->score);
 
     if (out->grade == PC_GRADE_A_PLUS) {
-        out->headline = "WPA3 with protected management frames - the attacks this "
+        out->headline = "WPA3 with protected management frames: the attacks this "
                         "device can see would not land";
     }
 }
@@ -221,7 +221,7 @@ const char *pc_grade_advice(const pc_verdict_t *v)
                "hardware allows.";
     }
     if (v->caps_applied & PC_CAP_TKIP) {
-        return "TKIP is offered. Disable it - mixed mode drags the whole "
+        return "TKIP is offered. Disable it: mixed mode drags the whole "
                "network down to its weakest cipher.";
     }
     if (v->caps_applied & PC_CAP_WPS_PIN) {

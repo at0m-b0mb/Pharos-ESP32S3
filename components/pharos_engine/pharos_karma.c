@@ -550,7 +550,7 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
     case PK_BAND_NORMAL:
     default:
         out->headline = (out->notes & PK_NOTE_NO_PROBES)
-                            ? "No probe requests heard yet - nothing to answer"
+                            ? "No probe requests heard yet: nothing to answer"
                             : "Access points answer only for what they announce";
         break;
     }
@@ -574,7 +574,7 @@ const char *pk_band_advice(pk_band_t band)
         return "Radios here answer only for networks they also announce. That "
                "is what an honest access point looks like.";
     case PK_BAND_MIXED:
-        return "One radio carries several networks and announces all of them - "
+        return "One radio carries several networks and announces all of them, "
                "normal for a corporate or guest deployment.";
     case PK_BAND_SUSPICIOUS:
         return "A radio answered for a network it has never announced. Camp on "

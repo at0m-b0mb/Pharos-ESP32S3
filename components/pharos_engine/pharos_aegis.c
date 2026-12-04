@@ -233,7 +233,7 @@ void pa_evaluate(const pa_state_t *s, uint64_t now_us, pa_verdict_t *out)
              * for something that stopped happening ten minutes ago. */
             out->headline = "Something serious happened here while you were not watching";
         } else {
-            out->headline = "Several findings at once - this is an incident";
+            out->headline = "Several findings at once: this is an incident";
         }
         break;
     case PA_BAND_ELEVATED:
@@ -300,7 +300,7 @@ const char *pa_band_advice(pa_band_t b)
                "at a time and only reports what it was pointed at, so this is "
                "the absence of a finding rather than a clean bill of health.";
     case PA_BAND_NOTED:
-        return "There is background activity - probing, or small changes. "
+        return "There is background activity: probing, or small changes. "
                "Normal for a live building. Worth a skim, not a response.";
     case PA_BAND_ELEVATED:
         return "One finding is real enough to look at. Open the lens named "
@@ -308,7 +308,7 @@ const char *pa_band_advice(pa_band_t b)
                "the reasoning this summary does not.";
     case PA_BAND_INCIDENT:
         return "More than one independent stage has fired. Capture evidence "
-               "now - write a report while the detail is still in memory - and "
+               "now, with a report while the detail is still in memory, and "
                "escalate to whoever owns this network. Note the times: the "
                "peaks below are latched and each says how long ago it was.";
     default:

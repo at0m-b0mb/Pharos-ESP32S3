@@ -103,10 +103,16 @@ beneath it. It is centred, and shares the room above and below evenly. The
 keeper's own sentences there have real apostrophes.
 
 **Small things.** Advice that ends a page on a full stop and has more behind
-it was drawn "radio....": the mark for more replaces the stop. Ten sentences
-on the checks' pages joined two thoughts with a typed hyphen and are written
-as sentences. A check's status line that is the name of a network is drawn
-as the name was heard, with nothing typeset.
+it was drawn "radio....": the mark for more replaces the stop. A check's
+status line that is the name of a network is drawn as the name was heard,
+with nothing typeset.
+
+**The detectors write sentences.** Some ninety lines across the checks
+joined two thoughts with a typed hyphen: "Warmer - keep going", "WPS on -
+PIN forceable", "Trackers nearby - ordinary in a public place". Each is
+written with the mark it wanted, a colon, a comma or a full stop, and none
+is longer than it was. The words are otherwise the same, and
+[docs/DETECTIONS.md](docs/DETECTIONS.md) quotes them as they now read.
 
 ### The microphone check
 

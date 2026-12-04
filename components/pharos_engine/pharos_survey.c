@@ -294,7 +294,7 @@ bool psv_line(const psv_report_t *r, unsigned index, char *buf, unsigned cap)
     }
     if (!k) {
         if (index == 0) {
-            snprintf(buf, cap, "listening - nothing yet");
+            snprintf(buf, cap, "listening, nothing yet");
             return true;
         }
     }

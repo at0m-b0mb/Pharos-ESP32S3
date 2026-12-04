@@ -1050,16 +1050,16 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
          * because one radio approaching three networks had scored it. The
          * headline names what actually scored, and says why it is ordinary. */
         out->headline = (out->families & PH_FAM_REACH)
-                            ? "One radio tried several networks - often a phone roaming"
+                            ? "One radio tried several networks: often a phone roaming"
                         : (out->failing_joins && !out->forced_cycles)
-                            ? "A device keeps failing to join - usually an old password"
+                            ? "A device keeps failing to join: usually an old password"
                         : out->pmkid_orphans
-                            ? "One PMKID request - routine when a phone roams"
+                            ? "One PMKID request: routine when a phone roams"
                         : out->touch_and_go
-                            ? "A device joined once and left - often a wrong password"
+                            ? "A device joined once and left: often a wrong password"
                         : out->forced_cycles
-                            ? "One drop and rejoin - what a router reboot looks like"
-                            : "Handshakes seen - normal traffic, nothing forcing them";
+                            ? "One drop and rejoin: what a router reboot looks like"
+                            : "Handshakes seen: normal traffic, nothing forcing them";
         break;
     case PH_BAND_QUIET:
     default:
@@ -1092,7 +1092,7 @@ const char *ph_band_advice(ph_band_t b)
     case PH_BAND_SUSPECTED:
         return "A handshake followed a disconnection closely, or a PMKID was "
                "requested and never completed. One instance has innocent "
-               "explanations - a rebooting access point, a roaming client. "
+               "explanations: a rebooting access point, a roaming client. "
                "Watch this channel and see whether it repeats.";
     case PH_BAND_HARVEST_LIKELY:
         return "The pattern repeats or spans several devices: disconnect, "

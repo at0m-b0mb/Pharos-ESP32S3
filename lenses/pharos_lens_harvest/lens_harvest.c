@@ -451,7 +451,7 @@ static bool k_harvest_display(struct pharos_lens_display *o)
     if ((v.notes & PH_NOTE_LEAD) && v.score < 45u) {
         /* Not a finding: something overheard that only a closer listen can
          * judge. Said, so a hand-over nobody asked for is not a mystery. */
-        snprintf(o->why, sizeof(o->why), "overheard a join - checking");
+        snprintf(o->why, sizeof(o->why), "overheard a join, checking");
     }
     /* WHY it thinks so, on the glass. The engine has computed these families
      * all along; nothing was carrying them to the face, so this lens lit no

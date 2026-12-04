@@ -693,7 +693,7 @@ static const pr_beat_t k_twin_beats[] = {
 
 static const pr_beat_t k_probe_beats[] = {
     { 0,    "A phone announces the networks it remembers, to everyone." },
-    { 1800, "It names a workplace and a home - that identifies a person." },
+    { 1800, "It names a workplace and a home. That identifies a person." },
     { 3200, "It changes address. The sequence counter gives it away anyway." },
     { 4200, "Grade: the fix is forgetting old networks, not the address." },
 };
@@ -719,7 +719,7 @@ static const pr_beat_t k_mirage_beats[] = {
 static const pr_beat_t k_karma_beats[] = {
     { 0,    "A phone asks aloud for the networks it remembers." },
     { 1500, "One radio answers yes to every name, within 20 ms." },
-    { 3000, "It never announced any of them - and one belongs to a real AP." },
+    { 3000, "It never announced any of them, and one belongs to a real AP." },
     { 5000, "That is a trap for phones. Forget open networks you do not use." },
 };
 
@@ -788,7 +788,7 @@ const char *pr_scenario_teaches(pr_scenario_t s)
     case PR_SCENARIO_ROAMING:
         return "Why many BSSIDs on one SSID is not an attack.";
     case PR_SCENARIO_DEAUTH_FLOOD:
-        return "How a flood earns three families - and why hopping caps it.";
+        return "How a flood earns three families, and why hopping caps it.";
     case PR_SCENARIO_DEAUTH_PROVEN:
         return "Why a contradiction may alarm even from a hopping receiver.";
     case PR_SCENARIO_EVIL_TWIN:

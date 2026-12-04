@@ -1333,7 +1333,7 @@ static void test_the_keeper_says_something_useful(void)
     /* The modelled thing follows the name inside a category, and every
      * category the book can hold has one, so no card is ever bare. */
     CHECK(ph_prop_of(PCAT_CAMERA, "Wyze camera") == PH_PROP_CAMERA, "a camera");
-    CHECK(ph_prop_of(PCAT_CAMERA, "Meta device - glasses?") == PH_PROP_GLASSES, "glasses");
+    CHECK(ph_prop_of(PCAT_CAMERA, "Meta device, glasses?") == PH_PROP_GLASSES, "glasses");
     CHECK(ph_prop_of(PCAT_CAMERA, "Axon body camera") == PH_PROP_BODYCAM, "body camera");
     CHECK(ph_prop_of(PCAT_CAMERA, "Digital Ally body cam") == PH_PROP_BODYCAM, "body cam");
     CHECK(ph_prop_of(PCAT_CAMERA, "Flock plate reader") == PH_PROP_PLATECAM, "plate reader");
@@ -1427,7 +1427,7 @@ static void test_the_keeper_says_something_useful(void)
         ph_attack_name("wifi.watch", "x", "ABCDEFGHIJKLM\xc3\xa9", 6, nm, sizeof nm);
         CHECK(strcmp(nm, "Deauth: ABCDEFGHIJKLM ch6") == 0, "a lead byte at the cut is dropped: %s", nm);
         CHECK(ph_glyph_of_category(PCAT_ATTACK, "Deauth: Glasses ch6") !=
-              ph_glyph_of_category(PCAT_CAMERA, "Meta device - glasses?"),
+              ph_glyph_of_category(PCAT_CAMERA, "Meta device, glasses?"),
               "an attack named after a network called Glasses keeps the attack glyph");
     }
 }

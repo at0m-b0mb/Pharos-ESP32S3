@@ -806,7 +806,7 @@ static void screen_locate(const pl_verdict_t *v)
     screen_lumen_live("locate", "LOCATE", pl_trend_name(v->trend),
                       v->closeness, 0, det,
                       "signal is still climbing",
-                      "Warmer - keep going.",
+                      "Warmer: keep going.",
                       fam, 0x00u, h, false, PS_GOOD);
 }
 

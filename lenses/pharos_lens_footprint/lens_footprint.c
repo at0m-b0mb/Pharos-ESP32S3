@@ -409,7 +409,7 @@ static bool k_footprint_display(struct pharos_lens_display *o)
 
     if (drill) {
         snprintf(o->detail, sizeof(o->detail), "%s", "drill, not this room");
-        snprintf(o->why, sizeof(o->why), "%.14s - a hopper scores %u",
+        snprintf(o->why, sizeof(o->why), "%.14s: a hopper scores %u",
                  pr_scenario_name(sc), r.hopping_score);
     } else if (frames < 20u) {
         /* NOTHING HEARD IS A RESULT, NOT A GAP TO FILL.

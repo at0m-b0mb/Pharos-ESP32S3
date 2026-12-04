@@ -224,7 +224,7 @@ static bool k_whisper_display(struct pharos_lens_display *o)
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pac_band_name(v.band));
     if (v.notes & PAC_NOTE_DEAF) {
-        snprintf(o->detail, sizeof(o->detail), "MIC SILENT - cannot hear");
+        snprintf(o->detail, sizeof(o->detail), "MIC SILENT: cannot hear");
     } else {
         snprintf(o->detail, sizeof(o->detail), "%s  %u%% of windows",
                  pac_probe_name(v.strongest), v.duty_pct);
