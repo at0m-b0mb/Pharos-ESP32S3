@@ -1,10 +1,10 @@
 name: pages
 
-# Publishes the browser flasher to GitHub Pages and puts the AUDITED release
-# firmware next to it (same-origin, so no CORS). Nothing binary is committed to
-# git - the workflow pulls the .bin from the release the release.yml workflow
-# already built and fence/lens-audited, and serves it under a stable path the
-# manifest points at.
+# Publishes the browser flasher to GitHub Pages and puts the AUDITED firmware of
+# every release next to it (same-origin, so no CORS), so the page can offer a
+# choice of release. Nothing binary is committed to git - the images are pulled
+# from the releases the release.yml workflow already built and fence/lens-
+# audited. The newest is also served under the stable path it always had.
 
 on:
   # Deliberately NOT `release: published`.
@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (e.g. v1.5.0). Blank = newest."
+        description: "Release the page offers first (e.g. v4.6.1); later ones are left off. Blank = newest."
         required: false
 
 permissions:
@@ -70,15 +70,8 @@ jobs:
         run: |
           set -eo pipefail
           TAG="${{ steps.vars.outputs.tag }}"
-          mkdir -p _site/firmware
 
-          # The flasher page + manifest.
-          cp docs/flasher/index.html _site/index.html
-          cp docs/flasher/manifest.json _site/manifest.json
-          # A logo for the tab/card, straight from the repo's branding.
-          cp assets/branding/logo.png _site/logo.png || true
-
-          # Wait for the firmware asset to exist.
+          # Wait for the newest firmware asset to exist.
           #
           # Triggering on workflow_run means the release build has already
           # finished, so this normally passes on the first look. It stays as
@@ -102,30 +95,34 @@ jobs:
             sleep 20
           done
 
-          # The audited firmware, under the stable path the manifest references.
+          # The page, and EVERY release it can install.
           #
-          # Match the VERSIONED name exactly. A glob of '*-esp32s3.bin' now
-          # matches two assets - the versioned image and the stable
-          # version-less copy that release.yml also uploads for curl/esptool -
-          # and `--output` refuses to write more than one:
-          #   unable to write more than one asset with `--output`, got 2 assets
-          gh release download "$TAG" --repo "${{ github.repository }}" \
-            --pattern "pharos-${TAG}-esp32s3.bin" \
-            --output _site/firmware/pharos-esp32s3.bin --clobber
+          # The page has a release picker. A browser will only install an
+          # image served from the page's own origin, so the site carries a
+          # copy of each release's image and a manifest beside it, plus
+          # releases.json for the picker. tools/site/build_site.py downloads
+          # them from the releases, and refuses any that is not a whole flash
+          # image, is cut short, or does not match the checksum its release
+          # published. A refused OLD release is left off the picker with a
+          # warning; a refused NEWEST one fails this job, and the site keeps
+          # what it had. Dispatching with an older tag rolls the site back to
+          # it: later releases are left off.
+          python3 tools/site/test_build_site.py
+          python3 tools/site/build_site.py --repo "${{ github.repository }}" \
+            --latest "$TAG" --out _site
 
-          # Never ship an empty or truncated image to the flasher.
-          size=$(stat -c%s _site/firmware/pharos-esp32s3.bin)
-          echo "firmware: ${size} bytes"
-          if [ "$size" -lt 200000 ]; then
-            echo "::error::firmware looks truncated (${size} bytes)"
-            exit 1
-          fi
-
-          # Reflect the real version in the manifest (cosmetic in the flasher UI).
-          VER="${TAG#v}"
-          sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"${VER}\"/" _site/manifest.json
-
-          ls -lR _site
+          # What the page itself needs, said here so a missing file is a red
+          # job and not a page with a hole in it.
+          for f in index.html releases.json manifest.json keeper.webp \
+                   keeper.json firmware/pharos-esp32s3.bin \
+                   "firmware/${TAG}/pharos-${TAG}-esp32s3.bin" \
+                   "firmware/${TAG}/manifest.json"; do
+            [ -s "_site/$f" ] || { echo "::error::_site/$f is missing or empty"; exit 1; }
+          done
+          grep -q "\"latest\": \"${TAG}\"" _site/releases.json \
+            || { echo "::error::releases.json does not name ${TAG} as newest"; exit 1; }
+          du -sh _site
+          ls _site _site/firmware
 
       - uses: actions/upload-pages-artifact@v3
         with:

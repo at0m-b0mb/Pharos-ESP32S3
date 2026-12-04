@@ -41,3 +41,8 @@ __pycache__/
 # repositories, so they land as bare gitlinks that clone to nothing.
 /.claude/
 *.blend1
+
+# The website as tools/site/build_site.py assembles it, and its downloads.
+# A hundred megabytes of release images that belong to the releases.
+/_site/
+/.site-download/
