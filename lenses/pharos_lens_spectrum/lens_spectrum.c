@@ -261,12 +261,13 @@ static bool k_spectrum_row(unsigned index, struct pharos_lens_row *out)
                      : fill >= 4u ? "busy" : fill >= 1u ? "some" : "light";
     /* A silent channel says so once, in the right-hand column. */
     if (cell.frames) {
-        snprintf(out->left, sizeof(out->left), "ch %-2u  %u ap  %s", c,
-                 (unsigned)(cell.beacons > 999 ? 999 : cell.beacons), load);
+        snprintf(out->left, sizeof(out->left), "ch %u, %s", c, load);
     } else {
-        snprintf(out->left, sizeof(out->left), "ch %-2u  %u ap", c,
-                 (unsigned)(cell.beacons > 999 ? 999 : cell.beacons));
+        snprintf(out->left, sizeof(out->left), "ch %u", c);
     }
+    /* How many networks sit on it, in the middle column. */
+    snprintf(out->mid, sizeof(out->mid), "%u ap",
+             (unsigned)(cell.beacons > 999 ? 999 : cell.beacons));
     if (cell.frames) {
         snprintf(out->right, sizeof(out->right), "%d dBm", (int)cell.peak_rssi);
     } else {

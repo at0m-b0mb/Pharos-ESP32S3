@@ -41,6 +41,23 @@ the same above the centre as below it. The width is measured to the card's
 rounded corner, which is worth twenty pixels a row, and a row's name is set
 a size larger.
 
+**What is in a row lines up.** The cards follow the glass; their contents
+do not. Every row's bar, text and chevron sit where the narrowest row's
+would, so a list starts its lines in one place and a page of readings is a
+table.
+
+**A short list sits in the middle.** One finding was drawn in the first of
+four slots with the lower half of the glass empty under it. A list that
+fits on one page is laid out for the rows it has, about the centre, each as
+wide as the circle is there. A list with a second page keeps its four
+slots, so a row does not move when the page turns.
+
+**Readings have a column of their own.** Weak networks padded each name
+with spaces to line up the channel and the signal after it, which a
+proportional typeface cannot do: the column landed wherever the name ended.
+A row can now carry a middle reading, set flush right beside the value, and
+the channel and signal, the networks on a channel and the like are in it.
+
 **Quick settings is four tiles.** It was four list rows, each saying "tap".
 It is a square of tiles in the middle of the glass now: what the setting
 is, what it is set to in large type, and what a tap will do ("tap for 75%",

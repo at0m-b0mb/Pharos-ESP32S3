@@ -21,7 +21,7 @@
 ---
 
 <p align="center">
-  <img src="assets/screens/tour.png" width="100%" alt="Five pages photographed off the device: home, Attacked?, Followed?, a finding, quick settings">
+  <img src="assets/screens/tour.png" width="100%" alt="Five pages photographed off the device: home, Attacked?, Followed?, What I found, quick settings">
 </p>
 
 ## What it is
