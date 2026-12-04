@@ -404,7 +404,10 @@ ph_prop_t ph_prop_of(unsigned cat, const char *name)
         if (has_word(name, "jammed", "Jam"))        return PH_PROP_JAM;
         if (has_word(name, "handshake", "Harvest")) return PH_PROP_HARVEST;
         if (has_word(name, "changed", "Changed"))   return PH_PROP_CHANGED;
-        if (has_word(name, "inaudible", "Whisper")) return PH_PROP_WHISPER;
+        /* "tracking tone" is the name now; "inaudible" was, and an entry
+         * noted before the change is still an entry. */
+        if (has_word(name, "tracking tone", "Whisper") ||
+            has_word(name, "inaudible", "Inaudible")) return PH_PROP_WHISPER;
         if (has_word(name, "radio", "Radio"))       return PH_PROP_TOOLBOX;
         return PH_PROP_ATTACK;
     case 4:  /* PCAT_TOOL */
@@ -1417,6 +1420,18 @@ const char *ph_todo_for(int cat)
     case PCAT_LEAK:    return "a phone is oversharing";
     default:           return "worth a closer look";
     }
+}
+
+const char *ph_todo_for_find(int cat, const char *name)
+{
+    if (cat >= 0) {
+        switch (ph_prop_of((unsigned)cat, name)) {
+        case PH_PROP_WHISPER: return "close apps that listen";
+        case PH_PROP_CHANGED: return "check what has changed";
+        default: break;
+        }
+    }
+    return ph_todo_for(cat);
 }
 
 const char *ph_explain_for(int cat)

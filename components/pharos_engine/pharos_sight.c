@@ -328,7 +328,7 @@ bool psg_headline(const psg_t *b, ph_conf_t filter, uint64_t now_us,
 
     /* HOW LONG AGO, IN THE UNITS A PERSON USES.
      *
-     * Seconds up to a minute, then minutes, then hours. "4 min ago" is the
+     * Seconds up to a minute, then minutes, then hours. "4m ago" is the
      * difference between "there is a camera here" and "there was one" and
      * somebody glancing at the glass has to be able to tell those apart -
      * the same reason the home ring fades a dot by age.
@@ -344,7 +344,7 @@ bool psg_headline(const psg_t *b, ph_conf_t filter, uint64_t now_us,
     } else if (age_s < 60u) {
         snprintf(buf, cap, "%s, %us ago", what, (unsigned)age_s);
     } else if (age_s < 3600u) {
-        snprintf(buf, cap, "%s, %umin ago", what, (unsigned)(age_s / 60u));
+        snprintf(buf, cap, "%s, %um ago", what, (unsigned)(age_s / 60u));
     } else {
         snprintf(buf, cap, "%s, %uh ago", what, (unsigned)(age_s / 3600u));
     }

@@ -163,7 +163,7 @@ static bool k_system_display(struct pharos_lens_display *o)
 
     snprintf(o->advice, sizeof(o->advice), "%s",
              s.fence_ok ? "Press ALARM SOUND to change the alarm."
-                        : "Fence not clean - do not deploy.");
+                        : "Fence not clean. Do not deploy.");
 
     /* The four things that are either true or not. Pips, not prose. */
     o->families = (uint8_t)((s.fence.wrap_linked ? 1u : 0u) |

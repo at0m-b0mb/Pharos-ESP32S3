@@ -345,7 +345,7 @@ static bool k_sentinel_display(struct pharos_lens_display *o)
                  (unsigned)s_n_aps, s_n_aps == 1u ? "" : "s");
         snprintf(o->advice, sizeof(o->advice), "%s",
                  s_baseline.adopted
-                     ? "Learning this place - give me a minute to hear every network."
+                     ? "Learning this place. Give me a minute to hear every network."
                      : "Remember this place as it is now.");
         o->has_score = false;
         o->has_alert = true;

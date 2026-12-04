@@ -561,7 +561,7 @@ static void paint_home(void)
         } else if (attack_stopped) {
             snprintf(say2, sizeof(say2), "press the middle to clear");
         } else if (worst) {
-            snprintf(say2, sizeof(say2), "%s", ph_todo_for(worst->cat));
+            snprintf(say2, sizeof(say2), "%s", ph_todo_for_find(worst->cat, worst->name));
         } else if (sum.latched_index >= 0) {
             snprintf(say2, sizeof(say2), "%s", sub);
         } else if (s_sight.n) {

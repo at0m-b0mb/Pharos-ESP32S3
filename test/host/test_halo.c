@@ -1357,6 +1357,24 @@ static void test_the_keeper_says_something_useful(void)
      * the exact strings attack_latch_tick and ph_attack_name produce. */
     CHECK(ph_prop_of(PCAT_ATTACK, "someone is deauthing") == PH_PROP_DEAUTH, "deauth, unnamed");
     CHECK(ph_prop_of(PCAT_ATTACK, "Deauth: Home-WiFi ch6") == PH_PROP_DEAUTH, "deauth, named");
+    /* A find whose category's line would be the wrong advice has its own,
+     * and it fits the same place. */
+    {
+        static const char *const k_own[] = { "a silent tracking tone",
+                                             "this site has changed" };
+        for (unsigned i = 0; i < sizeof k_own / sizeof k_own[0]; i++) {
+            const char *t = ph_todo_for_find(PCAT_ATTACK, k_own[i]);
+            CHECK(t && strcmp(t, ph_todo_for(PCAT_ATTACK)) != 0,
+                  "\"%s\" is told to stay off Wi-Fi", k_own[i]);
+            CHECK(ps_text_w(PS_TYPE_LABEL, (unsigned)strlen(t)) <= PH_HOME_SAY_W,
+                  "\"%s\" is too wide to say", t);
+        }
+        CHECK(strcmp(ph_todo_for_find(PCAT_ATTACK, "an evil twin"),
+                     ph_todo_for(PCAT_ATTACK)) == 0, "a twin keeps the Wi-Fi line");
+        CHECK(strcmp(ph_todo_for_find(PCAT_TRACKER, NULL),
+                     ph_todo_for(PCAT_TRACKER)) == 0, "no name: the category's line");
+        CHECK(ph_todo_for_find(-1, NULL)[0], "an unknown category still says something");
+    }
     CHECK(ph_prop_of(PCAT_ATTACK, "Deauth: unnamed net ch1") == PH_PROP_DEAUTH, "deauth, no name");
     CHECK(ph_prop_of(PCAT_ATTACK, "an evil twin") == PH_PROP_TWIN, "twin, unnamed");
     CHECK(ph_prop_of(PCAT_ATTACK, "Twin: Cafe ch11") == PH_PROP_TWIN, "twin, named");
@@ -1365,7 +1383,8 @@ static void test_the_keeper_says_something_useful(void)
     CHECK(ph_prop_of(PCAT_ATTACK, "the band is jammed") == PH_PROP_JAM, "jam");
     CHECK(ph_prop_of(PCAT_ATTACK, "handshakes being taken") == PH_PROP_HARVEST, "harvest");
     CHECK(ph_prop_of(PCAT_ATTACK, "this site has changed") == PH_PROP_CHANGED, "changed");
-    CHECK(ph_prop_of(PCAT_ATTACK, "an inaudible tracker") == PH_PROP_WHISPER, "whisper");
+    CHECK(ph_prop_of(PCAT_ATTACK, "a silent tracking tone") == PH_PROP_WHISPER, "whisper");
+    CHECK(ph_prop_of(PCAT_ATTACK, "an inaudible tracker") == PH_PROP_WHISPER, "whisper, as it was named");
     CHECK(ph_prop_of(PCAT_ATTACK, "somebody else's radio") == PH_PROP_TOOLBOX, "a foreign radio");
     CHECK(ph_prop_of(PCAT_ATTACK, "something new") == PH_PROP_ATTACK, "an attack with no picture of its own");
     CHECK(ph_prop_of(PCAT_ATTACK, NULL) == PH_PROP_ATTACK, "no name: the mast");

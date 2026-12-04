@@ -865,6 +865,51 @@ static void set_line_fit(lv_obj_t *o, int16_t dy, ps_type_t max,
     set_text(o, buf);
 }
 
+/* A PAGE TITLE IS FITTED BY ITS OWN WIDTH, NOT BY A COUNT OF ITS LETTERS.
+ *
+ * The fit functions allow every character the width of the widest, which is
+ * the safe assumption for a line nobody has read in advance. A page's title
+ * is three words this file can measure: "Quick settings" is fourteen
+ * letters and was set at 16 px under a rule that had room for thirteen at
+ * 28, on a page where "What I found" beside it was 28 - and it fits at 28
+ * with room to spare, because half its letters are i, t and c.
+ *
+ * So the title is measured in the real font against the chord at its far
+ * edge, at TITLE and then BODY; only if neither holds it does the counting
+ * rule take over and cut. A title that has not changed is not measured
+ * again: this runs on every repaint. */
+#define TITLE_AIR 8
+static void set_title_fit(lv_obj_t *o, int16_t dy, const char *src)
+{
+    if (!o) {
+        return;
+    }
+    if (!src) {
+        src = "";
+    }
+    const char *cur = lv_label_get_text(o);
+    if (cur && strcmp(cur, src) == 0) {
+        return;
+    }
+    const int32_t sp = lv_obj_get_style_text_letter_space(o, LV_PART_MAIN);
+    for (int t = (int)PS_TYPE_TITLE; t >= (int)PS_TYPE_BODY; t--) {
+        const lv_font_t *f = font_of((ps_type_t)t);
+        const int16_t px = PS_TYPE_PX[t];
+        const int16_t far = (int16_t)((dy < 0) ? dy - px / 2 : dy + px / 2);
+        const int32_t room = 2 * ((int32_t)pr_chord_halfwidth(PR_SAFE_R, far) - TITLE_AIR);
+        lv_point_t sz;
+        lv_text_get_size(&sz, src, f, sp, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (sz.x <= room) {
+            if (lv_obj_get_style_text_font(o, LV_PART_MAIN) != f) {
+                lv_obj_set_style_text_font(o, f, 0);
+            }
+            set_text(o, src);
+            return;
+        }
+    }
+    set_line_fit(o, dy, PS_TYPE_LABEL, PS_TYPE_LABEL, src);
+}
+
 /* The same, for a line the device wrote: fitted in ASCII, where the fit
  * functions count, and set with real punctuation afterwards (which is never
  * wider - see ps_typeset). */
@@ -2542,12 +2587,22 @@ bool pharos_hud_create(void)
          * screen in the guide: it is the key to every other screen. */
         {
             const uint32_t v[4] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
+            /* THE KEY SITS IN THE MIDDLE OF ITS SPACE, BOTH WAYS.
+             *
+             * It began at -58 with a pitch of 46, so its last row ended five
+             * pixels above the sentence beneath it and sixty below the
+             * title; and its swatches stood at -112 with the words running
+             * right from -72, so the block was forty pixels left of centre
+             * with nothing to its right. The longest meaning is about 125 px
+             * at LABEL: swatch, gap and words are 187 px together, and that
+             * is what is centred. The rows share the room between the title
+             * and the first line evenly. */
             for (unsigned i = 0; i < 4; i++) {
-                const int dy = -58 + (int)i * 46;
-                s_g_swatch[i] = mk_surface(p, 44, 34, -112, dy, v[i],
+                const int dy = -84 + (int)i * 44;
+                s_g_swatch[i] = mk_surface(p, 44, 34, -72, dy, v[i],
                                            LV_OPA_COVER, 10);
-                s_g_sw_txt[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 26, dy, "");
-                lv_obj_set_width(s_g_sw_txt[i], 196);
+                s_g_sw_txt[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 43, dy, "");
+                lv_obj_set_width(s_g_sw_txt[i], 150);
                 lv_label_set_long_mode(s_g_sw_txt[i], LV_LABEL_LONG_DOT);
                 lv_obj_set_style_text_align(s_g_sw_txt[i], LV_TEXT_ALIGN_LEFT, 0);
                 show(s_g_swatch[i], false);
@@ -3234,8 +3289,7 @@ void pharos_hud_story(const char *title, const char *summary,
     const bool empty = (n == 0 && page == 0);
     /* The same page serves WHAT I FOUND, the quick settings and the
      * detector list - one card design, one set of touch targets. */
-    set_line_fit(s_st_title, PH_STORY_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
-                 title ? title : "What I found");
+    set_title_fit(s_st_title, PH_STORY_TITLE_Y, title ? title : "What I found");
 
     /* Not through the typesetter: on WHO AND WHAT this line is the name of
      * the thing, which is drawn as it was heard. */
@@ -3295,8 +3349,7 @@ void pharos_hud_tiles(const char *title, const char *summary,
     page_show(PAGE_STORY);
     story_layout(STORY_TILES);
     toast_tick();
-    set_line_fit(s_st_title, PH_STORY_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
-                 title ? title : "");
+    set_title_fit(s_st_title, PH_STORY_TITLE_Y, title ? title : "");
     set_line_fit_ours(s_st_sum, PH_STORY_SUM_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
                       summary ? summary : "");
     show(s_st_sum, true);
@@ -3363,8 +3416,17 @@ void pharos_hud_card(const struct pharos_hud_card *c)
     }
     set_line_scroll(s_c_title, PH_CARD_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
                     c->title ? c->title : "");
-    set_line_fit_ours(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
-                      c->when ? c->when : "");
+    /* This line is the device's own words, except when it is "on <network>,
+     * channel 6": a name is drawn as it was heard, and a network called
+     * "Bob's - 5G" is not ours to give a better apostrophe. The page that
+     * composed the line knows which it is. */
+    if (c->when_heard) {
+        set_line_fit(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                     c->when ? c->when : "");
+    } else {
+        set_line_fit_ours(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                          c->when ? c->when : "");
+    }
 
     /* MORE TO SAY THAN FOUR LINES HOLD: THE TEXT TURNS ITS OWN PAGE.
      *
@@ -3392,8 +3454,13 @@ void pharos_hud_card(const struct pharos_hud_card *c)
             continue;
         }
         if (i == per - 1u && page + 1u < pages) {
+            /* A page that ends on a full stop and has another behind it
+             * was drawn "radio...." - the sentence's own stop and then the
+             * mark for more. The mark replaces the stop. */
             char more[CARD_CAP + 8];
-            snprintf(more, sizeof more, "%s\xE2\x80\xA6", lines[at]);
+            size_t ln = strlen(lines[at]);
+            while (ln && (lines[at][ln - 1] == '.' || lines[at][ln - 1] == ' ')) ln--;
+            snprintf(more, sizeof more, "%.*s\xE2\x80\xA6", (int)ln, lines[at]);
             set_text(s_c_line[i], more);
         } else {
             set_text(s_c_line[i], lines[at]);
@@ -3555,7 +3622,7 @@ void pharos_hud_detail(const char *lens, const char *head_left,
     }
 
     char pg[24];
-    if (pages > 1u) snprintf(pg, sizeof pg, "%u / %u", page + 1u, pages);
+    if (pages > 1u) snprintf(pg, sizeof pg, "page %u of %u", page + 1u, pages);
     else            pg[0] = '\0';
     set_text(s_d_page, pg);
     (void)openable;
@@ -3766,8 +3833,16 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
             pharos_keeper_show(s_g_keeper, PH_KEEPER_VIEW_GUIDE, m);
         }
     }
-    set_text_fit(s_g_l1, PS_TYPE_BODY, PS_Y_GUIDE_L1, g->line1);
-    set_text_fit(s_g_l2, PS_TYPE_BODY, PS_Y_GUIDE_L2, g->line2);
+    /* The guide is the device talking, so its apostrophes are real ones.
+     * Typeset first and fitted second: nothing here is near its limit, and
+     * the fit must see the string that is drawn. */
+    {
+        char l1[96], l2[96];
+        ps_typeset(g->line1 ? g->line1 : "", l1, sizeof l1);
+        ps_typeset(g->line2 ? g->line2 : "", l2, sizeof l2);
+        set_text_fit(s_g_l1, PS_TYPE_BODY, PS_Y_GUIDE_L1, l1);
+        set_text_fit(s_g_l2, PS_TYPE_BODY, PS_Y_GUIDE_L2, l2);
+    }
     set_text_fit(s_g_hint, PS_TYPE_LABEL, PS_Y_GUIDE_HINT, g->hint);
 
     /* Progress. Ten is the most the strip can hold at a legible spacing; a

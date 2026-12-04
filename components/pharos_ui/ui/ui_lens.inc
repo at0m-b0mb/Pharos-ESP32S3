@@ -122,6 +122,14 @@ static void request_apply(void)
          * inspect a lens over USB landed on whatever was next in the rota. */
         s_tower_on = false;
         s_tower_pending = NULL;
+        /* AND ASKING FOR ONE IS SOMEBODY BEING HERE.
+         *
+         * A check left open for two minutes goes back to the ring, counted
+         * from the last touch. The console never counted as a touch, so a
+         * board that had sat for two minutes took `lens mic.whisper`, opened
+         * the microphone and closed it again 123 ms later: the idle rule
+         * ran on the next tick with a clock that was already over. */
+        s_last_input_us = (uint64_t)esp_timer_get_time();
         s_view = VIEW_LIVE;
         s_stop = -1;             /* not a place: no borrowed caption  */
         s_browse_tools = false;

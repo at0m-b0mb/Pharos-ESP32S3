@@ -47,7 +47,7 @@ Attack interrupts play the alarm chime; tracker interrupts play the softer "susp
 | Karma | `a radio answering all` | Yes |
 | Harvest | `handshakes being taken` | Yes |
 | Squall | `the band is jammed` | As a possible attack only: see Squall's limits (off by default) |
-| Whisper | `an inaudible tracker` | Yes (off by default) |
+| Whisper | `a silent tracking tone` | Yes (off by default) |
 | Sentinel | `this site has changed` | No: tops out at elevated, so a possible attack only |
 | Rival | `somebody else's radio` | No: tops out at elevated, so a possible attack only |
 
@@ -327,7 +327,7 @@ A network that was protected and is now open scores 90; one that lost 802.11w sc
 
 ### Spectrum and Footprint
 
-**Spectrum** shows which 2.4 GHz channels are busy ("Heard in passing while hopping - a rough figure."). It is a map, not a detector.
+**Spectrum** shows which 2.4 GHz channels are busy ("Heard in passing while hopping, so a rough figure."). It is a map, not a detector.
 
 **Footprint** grades whatever deauthentication activity it hears twice from the same frames: as a defender camped on the channel would see it, and as a hopping one would ("A hopping defender would miss it." / "A defender sees this either way."). It is aimed at someone testing their own tooling. Its score describes that tooling, not a threat to you, so the ring never reads more than `noted`.
 

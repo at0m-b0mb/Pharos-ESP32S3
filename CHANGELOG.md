@@ -72,6 +72,66 @@ The pages share the lines now: three, then two.
 go when the finger does, instead of showing nothing until the page behind it
 had been drawn.
 
+**Every page has a picture.** Beside the keeper, most pages showed a model of
+the thing they are about and ten showed a small line drawing instead, because
+what they report is not an object: a grade, a guard, a list, a load, a
+direction. Each has its own model now, made in the same scene and palette as
+the rest. Weak networks is an access point with its padlock standing open,
+Guard one network an access point behind a shield, Devices around you a
+laptop, a phone and a speaker, How busy the air is a row of bars, Find a
+transmitter a handheld finder; System, Survey, Ring, Aegis and Footprint have
+theirs too. 212 KB of flash for the ten.
+
+**A page's title is measured, not counted.** "Quick settings" was set at
+16 px beside pages whose titles were 28, because the fit allowed every letter
+the width of the widest and found room for thirteen. It is measured in the
+real font now, and fits at 28 with room to spare.
+
+**One way of saying when, and which page.** The home page said "7min ago"
+where every list and card said "7m ago", and a page of readings numbered
+itself "1 / 5" where a list said "page 1 of 5". Both say it the second way.
+
+**The advice is about the find.** Everything the attack watches raise is
+filed as an attack, and the home page's line for an attack is "stay off Wi-Fi
+here", which it also said under a tone in the air and under a network that
+had only changed. Those two have their own lines: "close apps that listen"
+and "check what has changed".
+
+**The colour key sits in the middle of its page.** In the guide it stood
+forty pixels left of centre, with its last row five pixels above the sentence
+beneath it. It is centred, and shares the room above and below evenly. The
+keeper's own sentences there have real apostrophes.
+
+**Small things.** Advice that ends a page on a full stop and has more behind
+it was drawn "radio....": the mark for more replaces the stop. Ten sentences
+on the checks' pages joined two thoughts with a typed hyphen and are written
+as sentences. A check's status line that is the name of a network is drawn
+as the name was heard, with nothing typeset.
+
+### The microphone check
+
+**Whisper called the bottom of its own meter a tone.** It measures five
+pitches and asks whether one stands above the others. In a quiet room the
+18 kHz reading sat about ten counts above nothing, out of 32,768, which is
+the converter's own noise and not sound, and nothing asked whether a reading
+was large enough to be one. So a flicker there stood "above the room": on the
+bench the verdict went QUIET, TONE PRESENT, TRACE and back inside five
+seconds, and the home page said an inaudible tracker had been found. A
+reading within sixteen counts of the bottom of the meter no longer counts as
+present, in any band you cannot hear. On the host, the flicker that scored
+BEACON LIKELY two times in three scores QUIET every time, and a tone six
+times larger, still far too faint to hear, is found as before. On the board:
+forty seconds of the same room, QUIET; a 19 kHz tone played from a laptop,
+BEACON LIKELY 80 within a second; QUIET again when it stopped.
+
+**It is called what it is.** The finding was "an inaudible tracker", which
+reads as an object in your bag. It is "a silent tracking tone".
+
+**Asking for a check over USB counts as somebody being here.** A check left
+open for two minutes goes back to the ring, counted from the last touch, and
+the console was not a touch: on a board that had sat for two minutes,
+`lens mic.whisper` opened the microphone and closed it 123 ms later.
+
 ### The repository
 
 The README is a description of the device again, with photographs of the

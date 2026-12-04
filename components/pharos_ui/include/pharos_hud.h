@@ -325,6 +325,8 @@ struct pharos_hud_card {
     uint32_t rgb;        /* the state colour: kicker, aura          */
     const char *title;
     const char *when;
+    uint8_t when_heard;  /* `when` carries a name from the air: draw
+                          * it as it was heard, with no typesetting   */
     const char *explain;
     const char *hint;    /* what a press does from here             */
     uint8_t mood;        /* ph_mood_t                               */

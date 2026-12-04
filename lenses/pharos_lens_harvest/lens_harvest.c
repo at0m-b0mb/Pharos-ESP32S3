@@ -421,7 +421,7 @@ static bool k_harvest_display(struct pharos_lens_display *o)
      * absence. Only when there is no louder finding to report. */
     if (v.band <= PH_BAND_HANDSHAKES && (v.notes & PH_NOTE_NO_PMKID)) {
         snprintf(o->advice, sizeof(o->advice), "%s",
-                 "This network hands out no PMKIDs - the clientless attack fails here");
+                 "This network hands out no PMKIDs, so the clientless attack fails here");
     } else {
         snprintf(o->advice, sizeof(o->advice), "%s", v.headline ? v.headline : "");
     }

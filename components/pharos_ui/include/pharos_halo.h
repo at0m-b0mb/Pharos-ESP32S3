@@ -1031,6 +1031,16 @@ const char *ph_mood_name(ph_mood_t m);
  * the honest generic answer. Every string fits PH_HOME_SAY_W at
  * PS_TYPE_LABEL - test_halo.c measures them. */
 const char *ph_todo_for(int cat);
+
+/* THE SAME, FOR ONE FIND - because a category is wider than its advice.
+ *
+ * Everything the attack watches raise is filed under ATTACK, and the line
+ * for ATTACK is "stay off Wi-Fi here". Under a tone in the air that is the
+ * wrong thing to do about it and reads as the device not knowing what it
+ * found. Where the find's own picture (ph_prop_of) says the category's line
+ * does not apply, this gives the line that does; otherwise it is
+ * ph_todo_for(). Held to the same width by the same test. */
+const char *ph_todo_for_find(int cat, const char *name);
 /* The same, said at length for the alert card and the detail page: two or
  * three short sentences a person can act on. */
 const char *ph_explain_for(int cat);

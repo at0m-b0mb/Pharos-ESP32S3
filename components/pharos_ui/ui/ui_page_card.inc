@@ -465,7 +465,8 @@ static void paint_check(const pharos_lens_t *active)
     if (!says) {
         say[says++] = have ? "watching now" : "give me a moment";
     }
-    snprintf(when, sizeof(when), "%s", say[(unsigned)(now / 3000000ull) % says]);
+    const char *const saying = say[(unsigned)(now / 3000000ull) % says];
+    snprintf(when, sizeof(when), "%s", saying);
 
     /* WHAT TO DO - or, while there is nothing to do, what this looks for,
      * so a quiet page still teaches what the check is. */
@@ -490,6 +491,7 @@ static void paint_check(const pharos_lens_t *active)
         .prop = ck ? ck->prop : (uint8_t)ph_tool_prop_of(active->id),
         .title = title,
         .when = when,
+        .when_heard = (saying == subj),
         .explain = explain,
         .hint = hint,
         .action = action,

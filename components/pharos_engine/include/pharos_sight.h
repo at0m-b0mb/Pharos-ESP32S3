@@ -149,7 +149,7 @@ bool psg_unacked(const psg_t *b, pcat_cat_t cat, ph_conf_t filter);
  * the common one. */
 const psg_item_t *psg_worst(const psg_t *b, ph_conf_t filter);
 
-/* The sentence for the front page: "an Axon body camera, 2 min ago".
+/* The sentence for the front page: "an Axon body camera, 2m ago".
  *
  * Writes at most `cap` bytes and returns false when there is nothing to say,
  * leaving `buf` empty - a caller must then say something true about having
