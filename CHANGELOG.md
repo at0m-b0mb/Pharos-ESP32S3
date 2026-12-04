@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## v4.7.0 - set properly
 
-### The interface, set properly
+> [!NOTE]
+> **Coming from v4.6.1, or anything since v4.4.0, no erase is needed.** The
+> partition table has not changed.
+
+### The interface
 
 **The typeface is Inter.** Every size on the glass is built from Inter by
 [`tools/fonts/build_fonts.py`](tools/fonts/build_fonts.py): the text cut at
