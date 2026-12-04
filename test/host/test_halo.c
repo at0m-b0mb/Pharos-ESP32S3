@@ -1375,6 +1375,43 @@ static void test_the_keeper_says_something_useful(void)
                      ph_todo_for(PCAT_TRACKER)) == 0, "no name: the category's line");
         CHECK(ph_todo_for_find(-1, NULL)[0], "an unknown category still says something");
     }
+    /* A short list of finds shares the page's rows among them, and never
+     * asks for more rows than the page has. */
+    {
+        CHECK(ph_story_rows_per_find(1, 4) == 4, "one find has the page");
+        CHECK(ph_story_rows_per_find(2, 4) == 2, "two finds have a pair of rows each");
+        CHECK(ph_story_rows_per_find(0, 4) == 1, "none is a list");
+        for (unsigned rows = 0; rows <= 8; rows++) {
+            for (unsigned finds = 0; finds <= 40; finds++) {
+                const unsigned per = ph_story_rows_per_find(finds, rows);
+                CHECK(per >= 1u, "%u finds on %u rows: a find has no row", finds, rows);
+                if (finds >= 3u) {
+                    CHECK(per == 1u, "%u finds: a list is one row a find", finds);
+                }
+                if (rows && finds && finds <= 2u) {
+                    CHECK(per * finds <= rows || rows < finds,
+                          "%u finds x %u rows each is more than %u", finds, per, rows);
+                }
+            }
+        }
+        /* What a person asks comes first; what the row above already says
+         * is not repeated; a fact nobody ranked is still shown, last. */
+        CHECK(ph_story_fact_rank("WHO IS DOING IT", false) == 0, "who comes first");
+        CHECK(ph_story_fact_rank("AIMED AT", false) <
+              ph_story_fact_rank("NETWORK HIT", false), "the target before its address");
+        CHECK(ph_story_fact_rank("ITS ADDRESS", true) <
+              ph_story_fact_rank("WHEN", true), "a real address before when");
+        CHECK(ph_story_fact_rank("ITS ADDRESS", false) >
+              ph_story_fact_rank("THE NUMBERS", false),
+              "\"there is no address\" after every fact");
+        CHECK(ph_story_fact_rank("ITS ADDRESS", false) >= 0, "and it is still said");
+        CHECK(ph_story_fact_rank("WHAT", true) < 0, "the name is the row above");
+        CHECK(ph_story_fact_rank("WHAT GAVE IT AWAY", true) < 0, "so is a watch's reason");
+        CHECK(ph_story_fact_rank(NULL, true) < 0, "no label is no fact");
+        CHECK(ph_story_fact_rank("SOMETHING NEW", true) >
+              ph_story_fact_rank("ITS ADDRESS", false), "an unranked fact goes last");
+        CHECK(ph_story_fact_rank("SOMETHING NEW", true) >= 0, "and is not dropped");
+    }
     CHECK(ph_prop_of(PCAT_ATTACK, "Deauth: unnamed net ch1") == PH_PROP_DEAUTH, "deauth, no name");
     CHECK(ph_prop_of(PCAT_ATTACK, "an evil twin") == PH_PROP_TWIN, "twin, unnamed");
     CHECK(ph_prop_of(PCAT_ATTACK, "Twin: Cafe ch11") == PH_PROP_TWIN, "twin, named");

@@ -575,6 +575,15 @@ struct ui_fact {
 #define UI_DIM_RGB 0x7FA6B5u
 static struct ui_fact s_facts[UI_FACTS_MAX];
 
+/* A SHORT LIST OF FINDS SPENDS ITS SPARE ROWS ON FACTS (see
+ * ph_story_rows_per_find). The facts are copied here, because s_facts is
+ * rewritten for each find; and each drawn row remembers which find it is
+ * about, as an index into the drawn order, so a tap on a fact opens the
+ * find it belongs to. */
+EXT_RAM_BSS_ATTR static struct ui_fact s_story_fact[PHAROS_HUD_ROWS];
+static uint8_t s_story_row_find[PHAROS_HUD_ROWS];
+static unsigned s_story_row_n;
+
 /* HOW LONG A FACE HAS BEEN SHOWING ITS MOOD.
  *
  * Some of the keeper's motion happens once, when a mood begins: the arm

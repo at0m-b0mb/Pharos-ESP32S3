@@ -55,6 +55,7 @@ static uint8_t watch_level(const ptw_watch_t *w);
 static uint8_t entry_level(int e);
 static uint64_t entry_last(int e);
 static unsigned story_order(int16_t *idx, unsigned cap);
+static unsigned item_facts(const psg_item_t *it, int item, uint64_t now);
 static void open_card(int item, view_t back);
 static void open_entry(int e, view_t back);
 static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,

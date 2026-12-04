@@ -1422,6 +1422,59 @@ const char *ph_todo_for(int cat)
     }
 }
 
+unsigned ph_story_rows_per_find(unsigned finds, unsigned rows)
+{
+    if (rows == 0u) {
+        return 1u;
+    }
+    if (finds == 1u) {
+        return rows;
+    }
+    if (finds == 2u && rows >= 2u) {
+        return rows / 2u;
+    }
+    return 1u;
+}
+
+int ph_story_fact_rank(const char *label, bool real_addr)
+{
+    static const struct {
+        const char *label;
+        int8_t rank;
+    } k[] = {
+        { "WHO IS DOING IT", 0 },
+        { "AIMED AT", 1 },
+        { "NETWORK HIT", 2 },
+        { "WHEN", 3 },
+        { "LAST HEARD", 3 },
+        { "FOUND BY", 4 },
+        { "CHECKED BY", 4 },
+        { "HOW SURE", 5 },
+        { "RIGHT NOW", 5 },
+        { "WHERE", 6 },
+        { "READING", 7 },
+        { "THE NUMBERS", 8 },
+        /* The find's own row is its name, and a watch's row quotes what
+         * gave it away. */
+        { "WHAT", -1 },
+        { "WHAT GAVE IT AWAY", -1 },
+        /* About the page that is open, not about the find. */
+        { "OTHER CHECKS", -1 },
+    };
+    if (!label) {
+        return -1;
+    }
+    if (strcmp(label, "ITS ADDRESS") == 0) {
+        return real_addr ? 2 : 9;
+    }
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+        if (strcmp(label, k[i].label) == 0) {
+            return k[i].rank;
+        }
+    }
+    return 10;
+}
+
 const char *ph_todo_for_find(int cat, const char *name)
 {
     if (cat >= 0) {

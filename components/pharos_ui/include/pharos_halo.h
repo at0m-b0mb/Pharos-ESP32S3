@@ -1014,6 +1014,29 @@ const char *ph_mood_name(ph_mood_t m);
 #define PH_STORY_E1_Y       42
 #define PH_STORY_E2_Y       78
 
+/* A SHORT LIST OF FINDS SAYS MORE ABOUT EACH.
+ *
+ * One find on a page of four rows was one row and an empty glass, with what
+ * is known about it (who, at what, from which address, since when) two taps
+ * away. So the rows a short list does not need carry those facts: with one
+ * find it has all four rows, with two each has a pair, and from three up a
+ * find is one row, as a list should be.
+ *
+ * `finds` is how many there are in all and `rows` how many a page holds.
+ * Never 0, never more than `rows`. */
+unsigned ph_story_rows_per_find(unsigned finds, unsigned rows);
+
+/* WHICH FACT GOES UNDER A FIND FIRST. Lower is sooner; negative is a fact
+ * that has no place there, because the row above it already says it.
+ *
+ * Who is doing it and what it is aimed at come first: they are what a person
+ * asks. Then the address, then when, then which check heard it, then how
+ * sure. `label` is a fact's label as WHO AND WHAT draws it; `real_addr` is
+ * false when the address row would only say there is none to give, which is
+ * worth a row only after everything that is a fact. An unknown label comes
+ * last and is still shown: a new fact must not vanish by not being listed. */
+int ph_story_fact_rank(const char *label, bool real_addr);
+
 /* THE CARD: the keeper high, then kind, name, when, and up to four lines
  * of what to do (wrapped at 26 characters, 24 px apart), then a hint. */
 #define PH_CARD_KEEPER_Y (-112)
