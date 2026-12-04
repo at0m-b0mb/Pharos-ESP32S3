@@ -160,8 +160,8 @@ static void row_apply(void)
     if (want >= 0 && s_view == VIEW_STORY) {
         int16_t idx[STORY_MAX];
         const unsigned n = story_shown(idx, STORY_MAX);
-        const unsigned at = s_story_page * PHAROS_HUD_ROWS + (unsigned)want;
-        if (at < n) {
+        const int at = story_find_at((unsigned)want, n);
+        if (at >= 0) {
             open_entry(idx[at], VIEW_STORY);
         }
         return;

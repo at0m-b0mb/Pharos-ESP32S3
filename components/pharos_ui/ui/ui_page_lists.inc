@@ -324,6 +324,80 @@ static void paint_detail(const pharos_lens_t *active)
                       active && (active->row_expand || active->row_edit));
 }
 
+/* WHAT IS KNOWN ABOUT A FIND, UNDER IT.
+ *
+ * The rows a short list has to spare, filled from the same facts WHO AND
+ * WHAT shows two taps in, most wanted first. Nothing is worked out here
+ * that is not on that page: on an attack the address is the network that
+ * was hit and says so, and a thing with no address to give says that last
+ * of all. Returns the next free row.
+ *
+ * A fact wears its find's colour, not its own: with two finds on the page
+ * that is what says which one a fact is about. */
+static unsigned story_facts(int e, uint64_t now,
+                            struct pharos_hud_story_row *rows, unsigned k,
+                            unsigned want, unsigned at, uint32_t rgb,
+                            const char *said)
+{
+    unsigned m = 0;
+    bool real_addr = false;
+    if (e >= 0) {
+        const psg_item_t *it = &s_sight.it[e];
+        real_addr = it->has_addr;
+        m = item_facts(it, e, now);
+    } else {
+        const pharos_lens_t *l = pharos_lens_find(s_tower.w[-e - 1].id);
+        if (!l) {
+            return k;
+        }
+        struct pharos_lens_display d;
+        memset(&d, 0, sizeof(d));
+        const bool have = l->display && l->display(&d);
+        m = check_facts(l, &d, have, now);
+    }
+    bool used[UI_FACTS_MAX] = { false };
+    for (unsigned took = 0; took < want && k < PHAROS_HUD_ROWS; took++) {
+        int best = -1;
+        int best_rank = 0;
+        for (unsigned i = 0; i < m; i++) {
+            const int r = ph_story_fact_rank(s_facts[i].label, real_addr);
+            if (r < 0 || used[i]) {
+                continue;
+            }
+            if (best < 0 || r < best_rank) {
+                best = (int)i;
+                best_rank = r;
+            }
+        }
+        if (best < 0) {
+            break;
+        }
+        used[best] = true;
+        s_story_fact[k] = s_facts[best];
+        /* What the row above already says is not said again under it:
+         * "medium certainty · HACKING TOOL" beneath a row headed HACKING
+         * TOOL is "medium certainty". */
+        if (said && said[0]) {
+            char *v = s_story_fact[k].value;
+            const size_t lv = strlen(v);
+            const size_t ls = strlen(said);
+            const size_t ld = strlen(UI_DOT);
+            if (lv > ls + ld && strcmp(v + lv - ls, said) == 0 &&
+                memcmp(v + lv - ls - ld, UI_DOT, ld) == 0) {
+                v[lv - ls - ld] = '\0';
+            }
+        }
+        rows[k].kicker = s_story_fact[k].label;
+        rows[k].name = s_story_fact[k].value;
+        rows[k].age = "";
+        rows[k].rgb = rgb;
+        rows[k].plain = true;
+        s_story_row_find[k] = (uint8_t)at;
+        k++;
+    }
+    return k;
+}
+
 static void paint_story(void)
 {
     if (!pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
@@ -344,17 +418,17 @@ static void paint_story(void)
     if (s_story_page >= pages) {
         s_story_page = pages - 1u;
     }
+    /* One find or two: the rows the list does not need say more about each. */
+    const unsigned per = ph_story_rows_per_find(n, PHAROS_HUD_ROWS);
     static const uint32_t k_rgb[4] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
     struct pharos_hud_story_row rows[PHAROS_HUD_ROWS];
     memset(rows, 0, sizeof(rows));
     static char ages[PHAROS_HUD_ROWS][16];
     unsigned k = 0;
-    for (; k < PHAROS_HUD_ROWS; k++) {
-        const unsigned at = s_story_page * PHAROS_HUD_ROWS + k;
-        if (at >= n) {
-            break;
-        }
+    for (unsigned at = s_story_page * PHAROS_HUD_ROWS;
+         at < n && k < PHAROS_HUD_ROWS; at++) {
         const int e = idx[at];
+        s_story_row_find[k] = (uint8_t)at;
         age_str(now, entry_last(e), ages[k], sizeof(ages[k]));
         rows[k].age = ages[k];
         rows[k].rgb = k_rgb[entry_level(e) & 3u];
@@ -390,7 +464,15 @@ static void paint_story(void)
             }
             rows[k].name = said[k];
         }
+        const uint32_t find_rgb = rows[k].rgb;
+        const char *const find_kicker = rows[k].kicker;
+        k++;
+        if (per > 1u) {
+            k = story_facts(e, now, rows, k, per - 1u, at, find_rgb,
+                            find_kicker);
+        }
     }
+    s_story_row_n = k;
     /* The summary: how many, and how fresh the newest is. */
     static char sum[48];
     if (n) {

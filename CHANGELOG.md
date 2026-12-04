@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+**A short list of finds says more about each.** One find on What I found was
+one row and an empty glass, with everything known about it two taps away.
+The rows a short list does not need now carry those facts. With one find the
+page shows three under it; with two, each has one, in its find's colour; from
+three up it is a list again, a row a find. The facts are the ones Who and
+what has always shown, most wanted first: who is doing it, what it is aimed
+at, the address, when it was first and last heard, which check heard it, how
+sure. A fact the row above already states is not repeated, and touching a
+fact opens the find it is about.
+
+Nothing is claimed that was not before. On an attack the address shown is
+the network that was hit, and says so: the frames are forged in its name, so
+the attacker's own address is not something a receiver can know. A thing
+whose address was not kept says nothing about one.
+
 ## v4.7.0 - set properly
 
 > [!NOTE]

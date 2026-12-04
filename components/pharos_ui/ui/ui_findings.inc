@@ -17,6 +17,23 @@ static unsigned story_shown(int16_t *idx, unsigned cap)
     return n;
 }
 
+/* The find a touched row is about, as an index into the shown order, or -1.
+ * A list is a row a find. A short one has facts under each find, and those
+ * rows are the painter's to place, so it is asked. */
+static int story_find_at(unsigned row, unsigned n)
+{
+    const unsigned per = ph_story_rows_per_find(n, PHAROS_HUD_ROWS);
+    if (per > 1u) {
+        if (s_story_drawn_ok && s_story_row_n) {
+            return (row < s_story_row_n && s_story_row_find[row] < n)
+                       ? (int)s_story_row_find[row] : -1;
+        }
+        return (row / per < n) ? (int)(row / per) : -1;
+    }
+    const unsigned at = s_story_page * PHAROS_HUD_ROWS + row;
+    return (at < n) ? (int)at : -1;
+}
+
 static uint8_t entry_level(int e)
 {
     return (e >= 0) ? ITEM_LEVEL(s_sight.it[e])
