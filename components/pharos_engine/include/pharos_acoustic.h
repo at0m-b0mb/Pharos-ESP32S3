@@ -74,6 +74,26 @@ typedef enum {
 
 #define PAC_SLOTS 32 /* ~one per observation window; the persistence history */
 
+/* THE BOTTOM OF THE METER IS NOT A READING.
+ *
+ * A level is an integer log of an integer energy: one step is 3 dB, and the
+ * step below one count is nothing at all, which reads 120. A band quieter
+ * than this figure holds fewer than 64 counts of energy - a tone of less
+ * than sixteen parts in 32768 - and down there the two tests that make a
+ * tone, 9 dB over its own floor and 6 dB over its neighbours, are satisfied
+ * by rounding: a band flickering between eight counts and none is "30 dB
+ * above the others".
+ *
+ * Found on the bench. A quiet room read 1 kHz at 84, 18 kHz at 78 to 81 and
+ * 19, 20 and 21 kHz at 120: a spur of some ten counts that came and went.
+ * The verdict went QUIET, TONE PRESENT, TRACE, TONE PRESENT inside five
+ * seconds and the front page said POSSIBLE ATTACK. Replayed on the host,
+ * ten counts switching on and off scores BEACON LIKELY two times in three.
+ *
+ * So a band this faint is never present and earns no margin. A finding has
+ * to stand on something the meter can resolve. */
+#define PAC_RESOLVE_DB 72u
+
 typedef enum {
     PAC_BAND_QUIET = 0,  /*  0-19  nothing above the room             */
     PAC_BAND_TRACE,      /* 20-39  something, but it comes and goes   */

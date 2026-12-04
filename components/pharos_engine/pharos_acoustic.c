@@ -184,7 +184,11 @@ void pac_observe(pac_engine_t *e, const int16_t *samples, unsigned n,
          * rather than the room getting louder. 9 dB is three doublings of
          * power; a room does not do that to one narrow band by accident. */
         const bool above = (e->floor[b] >= 9u) && (lvl + 9u <= e->floor[b]);
-        const bool present = above && narrow;
+        /* ...and loud enough for either of those to be a measurement (see
+         * PAC_RESOLVE_DB). The audible band is exempt: it is only ever asked
+         * whether the microphone is alive. */
+        const bool resolved = (b == PAC_BAND_AUDIBLE) || (lvl <= PAC_RESOLVE_DB);
+        const bool present = above && narrow && resolved;
         if (e->floor_valid && raw < 120u && lvl < e->floor[b] && !present) {
             /* Louder than the floor but not a tone: the room, so the floor
              * follows it down - one dB every sixteen windows. */
@@ -200,7 +204,8 @@ void pac_observe(pac_engine_t *e, const int16_t *samples, unsigned n,
         /* Peak-hold with a slow decay, for the reason in the header: the
          * verdict is about what this band has done, not about whichever
          * window happened to be last. */
-        const uint32_t margin = (e->floor[b] > lvl) ? (uint32_t)(e->floor[b] - lvl) : 0u;
+        const uint32_t margin = (resolved && e->floor[b] > lvl)
+                              ? (uint32_t)(e->floor[b] - lvl) : 0u;
         if (margin > e->peak[b]) {
             e->peak[b] = (uint8_t)((margin > 120u) ? 120u : margin);
         } else if (e->peak[b] > 0u) {

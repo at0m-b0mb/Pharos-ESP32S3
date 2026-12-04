@@ -345,8 +345,61 @@ static void test_acoustic_verdict_is_held_still(void)
     CHECK(rose == 1, "a score clear of the edge is adopted");
 }
 
+/* TEN COUNTS OF TONE, COMING AND GOING, AS THE BENCH HEARD IT.
+ *
+ * A quiet room on the board: 1 kHz at 84, 18 kHz at 78 to 81, nothing at
+ * all in the bands above it. Ten parts in 32768 that switch on and off read
+ * BEACON LIKELY two times in three before PAC_RESOLVE_DB, because one count
+ * against none is thirty decibels on this meter. */
+static void faint_spur(pac_engine_t *e, double on_amp, pac_verdict_band_t *worst)
+{
+    uint32_t rng = 7u;
+    double p1 = 0.0, p18 = 0.0;
+    pac_verdict_t v;
+    for (int i = 0; i < 6000; i++) {
+        int16_t buf[WIN];
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        const bool on = ((i / 40) % 3) != 0; /* 0.8 s on, 0.4 s off */
+        const double a18 = on ? on_amp + (double)(rng % 4u) : (double)(rng % 2u);
+        for (unsigned k = 0; k < WIN; k++) {
+            buf[k] = (int16_t)lrint(4.5 * sin(p1) + a18 * sin(p18));
+            p1 += 2.0 * M_PI * 1000.0 / (double)RATE;
+            p18 += 2.0 * M_PI * 18000.0 / (double)RATE;
+        }
+        pac_observe(e, buf, WIN, RATE);
+        if ((i % 10) == 0) {
+            pac_evaluate(e, &v);
+            if (v.band > *worst) *worst = v.band;
+        }
+    }
+}
+
+static void test_acoustic_the_bottom_of_the_meter_is_not_a_tone(void)
+{
+    banner("acoustic: ten counts of tone is rounding, not a beacon");
+    pac_engine_t e;
+    pac_verdict_band_t worst = PAC_BAND_QUIET;
+    pac_reset(&e);
+    faint_spur(&e, 7.0, &worst);
+    CHECK(worst == PAC_BAND_QUIET, "a ten-count spur peaked at %s",
+          pac_band_name(worst));
+    pac_verdict_t v;
+    pac_evaluate(&e, &v);
+    CHECK(v.hits == 0, "and was never once present (%u)", v.hits);
+
+    /* The same pattern at an amplitude the meter can resolve is still what
+     * it was: a tone that keeps coming back. The gate is a floor under the
+     * measurement, not a way of being deaf to faint beacons. */
+    worst = PAC_BAND_QUIET;
+    pac_reset(&e);
+    faint_spur(&e, 60.0, &worst);
+    CHECK(worst >= PAC_BAND_PERSISTENT, "sixty counts of the same peaked at %s",
+          pac_band_name(worst));
+}
+
 void test_acoustic(void)
 {
+    test_acoustic_the_bottom_of_the_meter_is_not_a_tone();
     test_acoustic_a_steady_room_is_not_a_tone();
     test_acoustic_quiet_room();
     test_acoustic_beacon();
