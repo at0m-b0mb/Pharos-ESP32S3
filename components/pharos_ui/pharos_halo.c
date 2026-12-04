@@ -1567,10 +1567,10 @@ static const ph_check_t k_checks[] = {
       PH_PROP_CHANGED },
     { "wifi.census", "Weak networks",
       "I grade how hard each network near you would be to break into.",
-      PH_PROP_NONE },
+      PH_PROP_CENSUS },
     { "wifi.ward", "Guard one network",
       "I stay on the one network you choose and watch what is aimed at it.",
-      PH_PROP_NONE },
+      PH_PROP_WARD },
     { "wifi.probe", "What phones give away",
       "I show which saved network names the phones here are calling out.",
       PH_PROP_LEAK },
@@ -1585,13 +1585,13 @@ static const ph_check_t k_checks[] = {
       PH_PROP_WHISPER },
     { "net.roster", "Devices around you",
       "I list every device in range and what each one leaves exposed.",
-      PH_PROP_NONE },
+      PH_PROP_ROSTER },
     { "wifi.spectrum", "How busy the air is",
       "I show how much of each Wi-Fi channel is in use right now.",
-      PH_PROP_NONE },
+      PH_PROP_SPECTRUM },
     { "wifi.locate", "Find a transmitter",
       "Walk with me toward a flagged radio: hotter, colder, here.",
-      PH_PROP_NONE },
+      PH_PROP_LOCATE },
 };
 
 unsigned ph_check_count(void)
@@ -1611,6 +1611,25 @@ const ph_check_t *ph_check_of(const char *lens_id)
         if (strcmp(k_checks[i].id, lens_id) == 0) return &k_checks[i];
     }
     return NULL;
+}
+
+ph_prop_t ph_tool_prop_of(const char *lens_id)
+{
+    static const struct {
+        const char *id;
+        uint8_t prop;
+    } k_tools[] = {
+        { "sys.audit", PH_PROP_SYSTEM },
+        { "sys.survey", PH_PROP_SURVEY },
+        { "sys.ring", PH_PROP_RING },
+        { "sys.aegis", PH_PROP_AEGIS },
+        { "train.footprint", PH_PROP_FOOTPRINT },
+    };
+    if (!lens_id) return PH_PROP_NONE;
+    for (unsigned i = 0; i < sizeof k_tools / sizeof k_tools[0]; i++) {
+        if (strcmp(k_tools[i].id, lens_id) == 0) return (ph_prop_t)k_tools[i].prop;
+    }
+    return PH_PROP_NONE;
 }
 
 const char *ph_verdict_word(unsigned level)

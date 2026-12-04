@@ -487,7 +487,7 @@ static void paint_check(const pharos_lens_t *active)
         .kicker = kicker,
         .rgb = k_rgb[lv],
         .glyph = ph_glyph_of(active->id),
-        .prop = ck ? ck->prop : (uint8_t)PH_PROP_NONE,
+        .prop = ck ? ck->prop : (uint8_t)ph_tool_prop_of(active->id),
         .title = title,
         .when = when,
         .explain = explain,

@@ -215,6 +215,33 @@ def wire(name, pts, width, mat, coll):
     return o
 
 
+def plate(name, loc, outline, depth, mat, coll, rot=(0, 0, 0), bevel=0.03):
+    """A flat shape cut from sheet: `outline` is (x, z) points, anticlockwise
+    as the camera sees them, given `depth` front to back. For the few things
+    a box or a disc cannot be - a shield, a pointer."""
+    n = len(outline)
+    verts = ([(x, -depth / 2, z) for x, z in outline] +
+             [(x, depth / 2, z) for x, z in outline])
+    faces = [tuple(range(n)), tuple(range(2 * n - 1, n - 1, -1))]
+    for i in range(n):
+        j = (i + 1) % n
+        faces.append((i, i + n, j + n, j))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.update()
+    o = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(o)
+    # Active and alone in the selection, as a primitive_*_add leaves its
+    # object: _finish's auto-smooth works on the selection.
+    for s in list(bpy.context.selected_objects):
+        s.select_set(False)
+    o.select_set(True)
+    bpy.context.view_layer.objects.active = o
+    o.location = loc
+    o.rotation_euler = [math.radians(a) for a in rot]
+    return _finish(o, name, mat, coll, bevel)
+
+
 def router(m, c, at, body, led, antennas=True):
     """The little access point several of the attack props are built round:
     a flat box, two antennas, one light."""
@@ -544,6 +571,237 @@ def p_whisper(m, c):
     group(c, rot=(-4, 0, -20), loc=(-0.1, 0, 0.0))
 
 
+# ---- the checks that find no one thing ------------------------------------
+#
+# Five checks had no picture, because what they report is not an object: a
+# grade, a guard, a list, a load, a direction. Their pages showed the small
+# line glyph beside the keeper while every other page showed a model. Each
+# gets the plainest object that says what the check DOES. None is an attack,
+# so none is red: ivory, brass, and the green and gold of a thing at work.
+
+def p_census(m, c):
+    """Weak networks: an access point, and beside it a padlock standing
+    open."""
+    router(m, c, (-0.38, 0.42, -0.42), m.ivory, m.led_green)
+    lx, ly, lz = 0.42, -0.32, -0.22
+    box("lock", (lx, ly, lz), (0.84, 0.38, 0.68), m.brass, c, bevel=0.09)
+    cyl("hole", (lx, ly - 0.2, lz + 0.06), 0.09, 0.04, m.soot, c, rot=(90, 0, 0))
+    box("slot", (lx, ly - 0.2, lz - 0.1), (0.06, 0.04, 0.2), m.soot, c, bevel=0.0)
+    # The shackle, lifted: one leg still in the body, the other hanging free
+    # well clear of it. The gap is the whole message.
+    r, top = 0.25, lz + 0.84
+    pts = [(lx - r, ly, lz + 0.2), (lx - r, ly, top)]
+    for i in range(1, 16):
+        a = math.radians(180 - i * 180 / 16)
+        pts.append((lx + r * math.cos(a), ly, top + r * math.sin(a)))
+    pts += [(lx + r, ly, top), (lx + r, ly, top - 0.1)]
+    wire("shackle", pts, 0.07, m.steel, c)
+    group(c, rot=(8, 0, 18), loc=(0, 0, 0.0))
+
+
+def shield_outline(w, top, shoulder, tip):
+    """A heater shield, anticlockwise from its top-left corner."""
+    left = [(-w, top), (-w, shoulder)]
+    n = 10
+    for i in range(1, n):
+        t = i / n
+        left.append((-w * (1.0 - t ** 1.7), shoulder + (tip - shoulder) * t))
+    right = [(-x, z) for x, z in reversed(left)]
+    return left + [(0.0, tip)] + right
+
+
+def p_ward(m, c):
+    """Guard one network: an access point, and a shield held in front of it."""
+    router(m, c, (-0.3, 0.4, -0.35), m.ivory, m.led_green)
+    plate("shield", (0.3, -0.3, -0.1), shield_outline(0.62, 0.62, 0.1, -0.85), 0.12,
+          m.brass, c, bevel=0.04)
+    plate("field", (0.3, -0.37, -0.08), shield_outline(0.48, 0.5, 0.1, -0.64), 0.04,
+          m.ivory, c, bevel=0.015)
+    sphere("boss", (0.3, -0.4, 0.05), 0.12, m.brass, c, scale=(1, 0.6, 1))
+    group(c, rot=(6, 0, 16), loc=(0, 0, 0.05))
+
+
+def p_roster(m, c):
+    """Devices around you: a laptop, a phone and a little speaker, the
+    ordinary things a room is full of."""
+    # The laptop, open, at the back.
+    box("lap_base", (0.05, 0.15, -0.62), (1.45, 0.95, 0.09), m.ivory, c, bevel=0.03)
+    box("lap_keys", (0.05, 0.1, -0.57), (1.2, 0.5, 0.02), m.soot, c, bevel=0.0)
+    box("lap_lid", (0.05, 0.75, -0.1), (1.45, 0.07, 1.06), m.ivory, c,
+        rot=(-14, 0, 0), bevel=0.03)
+    box("lap_screen", (0.05, 0.71, -0.09), (1.3, 0.02, 0.9), m.screen, c,
+        rot=(-14, 0, 0), bevel=0.0)
+    # The phone, standing at the front left, turned a little toward us.
+    yaw = math.radians(-24)
+    fx, fy = math.sin(yaw), -math.cos(yaw)
+    px, py, pz = -0.62, -0.5, -0.12
+    box("phone", (px, py, pz), (0.54, 0.1, 1.08), m.graphite, c, rot=(0, 0, -24), bevel=0.045)
+    box("phone_screen", (px + fx * 0.05, py + fy * 0.05, pz), (0.45, 0.02, 0.96),
+        m.screen, c, rot=(0, 0, -24), bevel=0.01)
+    # The speaker, front right: a dark grille under a pale cap.
+    cyl("spk", (0.72, -0.5, -0.36), 0.32, 0.6, m.soot, c, bevel=0.05)
+    cyl("spk_cap", (0.72, -0.5, -0.04), 0.32, 0.1, m.ivory, c, bevel=0.03)
+    ring("spk_ring", (0.72, -0.5, -0.1), 0.325, 0.025, m.brass, c)
+    sphere("spk_led", (0.72, -0.5, 0.02), 0.06, m.led_green, c, scale=(1, 1, 0.4))
+    group(c, rot=(10, 0, 14), loc=(0, 0, 0.1))
+
+
+def p_spectrum(m, c):
+    """How busy the air is: a row of bars on a block, one channel each, the
+    busy ones tall."""
+    box("base", (0, 0, -0.85), (2.1, 0.7, 0.2), m.graphite, c, bevel=0.05)
+    heights = (0.45, 0.8, 1.4, 1.05, 0.65, 0.35)
+    for i, hgt in enumerate(heights):
+        x = -0.8 + i * 0.32
+        mat = m.brass if hgt == max(heights) else m.ivory
+        box("bar", (x, 0, -0.75 + hgt / 2), (0.24, 0.3, hgt), mat, c, bevel=0.03)
+        box("cap", (x, 0, -0.75 + hgt + 0.02), (0.2, 0.26, 0.04), m.wave_gold, c,
+            bevel=0.0)
+    sphere("led", (-0.85, -0.36, -0.85), 0.045, m.led_green, c)
+    group(c, rot=(6, 0, 20), loc=(0, 0, 0.1))
+
+
+def p_locate(m, c):
+    """Find a transmitter: a handheld finder, its needle swung toward the
+    radio it is hearing."""
+    box("body", (-0.2, 0, -0.2), (1.15, 0.4, 1.75), m.graphite, c, bevel=0.14)
+    cyl("stub", (-0.55, 0.0, 0.85), 0.07, 0.5, m.soot, c)
+    ring("dial_ring", (-0.2, -0.22, 0.12), 0.42, 0.05, m.brass, c, rot=(90, 0, 0))
+    cyl("dial", (-0.2, -0.21, 0.12), 0.4, 0.04, m.ivory, c, rot=(90, 0, 0))
+    # The needle: a flat pointer, aimed up and to the right at the signal.
+    for ang, mat, ln in ((45, m.orange, 0.36), (225, m.ink, 0.24)):
+        a = math.radians(ang)
+        o = cone("needle", (-0.2 + math.sin(a) * ln / 2, -0.25,
+                            0.12 + math.cos(a) * ln / 2), 0.09, ln, mat, c,
+                 rot=(0, ang, 0), verts=4)
+        o.scale = (1, 0.25, 1)
+    cyl("hub", (-0.2, -0.26, 0.12), 0.055, 0.04, m.brass, c, rot=(90, 0, 0))
+    for s in (-1, 1):
+        box("key", (-0.2 + s * 0.22, -0.21, -0.62), (0.3, 0.04, 0.16), m.ivory, c,
+            bevel=0.02)
+    sphere("led", (-0.2, -0.21, -0.88), 0.045, m.led_green, c)
+    # The radio it is walking toward, and its signal arriving.
+    sphere("source", (0.95, -0.2, 1.0), 0.08, m.wave_gold, c)
+    for r, w in ((0.3, 0.028), (0.54, 0.026), (0.78, 0.024)):
+        arc("signal", (0.95, -0.2, 1.0), r, 195, 255, w, m.wave_gold, c)
+    group(c, rot=(-6, 0, -18), loc=(-0.05, 0, -0.1))
+
+
+# ---- the tools: pages that are not checks at all --------------------------
+#
+# Settings, the survey of the place, the ring editor, the ledger of findings
+# and the red team's mirror are lenses too, and their pages are the same
+# card. Each gets the object somebody would draw for it on a whiteboard.
+
+def gear(name, at, r, teeth, depth, mat, bore, c, turn=0.0):
+    """A cog facing the camera: a disc, its teeth, and a dark bore."""
+    x, y, z = at
+    cyl(name, at, r, depth, mat, c, rot=(90, 0, 0), bevel=0.03)
+    for i in range(teeth):
+        a = math.radians(turn + i * 360.0 / teeth)
+        box(name + "_tooth", (x + (r + 0.05) * math.cos(a), y,
+                              z + (r + 0.05) * math.sin(a)),
+            (r * 0.42, depth, r * 0.36), mat, c,
+            rot=(0, -math.degrees(a), 0), bevel=0.025)
+    cyl(name + "_bore", (x, y - depth / 2, z), r * 0.34, 0.03, bore, c,
+        rot=(90, 0, 0))
+
+
+def p_system(m, c):
+    """System: two cogs in mesh, the workings."""
+    gear("cog", (-0.28, 0, 0.18), 0.62, 8, 0.24, m.brass, m.soot, c)
+    gear("pinion", (0.63, -0.02, -0.62), 0.36, 6, 0.24, m.ivory, m.soot, c, turn=12)
+    group(c, rot=(0, 0, 20), loc=(0, 0, 0.0))
+
+
+def p_survey(m, c):
+    """Survey: a folded map of the place, and a pin stuck in it."""
+    fold, pitch = 26, 0.61
+    rolls = (fold, -fold, fold)
+
+    def on(x, y, lift=0.035):
+        """A point on the folded sheet, a hair above the paper."""
+        i = min(2, max(0, int(round(x / pitch)) + 1))
+        dx = x - (i - 1) * pitch
+        slope = math.tan(math.radians(fold)) * (-1 if rolls[i] > 0 else 1)
+        return (x, y, dx * slope + lift)
+
+    for i, roll in enumerate(rolls):
+        box("panel", ((i - 1) * pitch, 0, 0.0), (0.68, 1.5, 0.035), m.paper, c,
+            rot=(0, roll, 0), bevel=0.0)
+    # Two roads and a block, in ink: enough to be a map and not a napkin.
+    # The roads bend only on the folds, so they lie on the paper.
+    wire("road", [on(-0.9, -0.5), on(-0.32, -0.25), on(0.32, -0.45), on(0.9, -0.1)],
+         0.028, m.ink, c)
+    wire("road2", [on(-0.5, 0.65), on(-0.32, -0.25)], 0.028, m.ink, c)
+    box("block", on(0.64, 0.42, 0.03), (0.34, 0.26, 0.02), m.brass, c,
+        rot=(0, rolls[2], 0), bevel=0.0)
+    px, py, pz = on(0.12, 0.12, 0.0)
+    cone("pin_point", (px, py, pz + 0.31), 0.2, 0.62, m.orange, c, rot=(180, 0, 0))
+    sphere("pin_head", (px, py, pz + 0.68), 0.27, m.orange, c)
+    group(c, rot=(48, 0, -16), loc=(0, 0, -0.1))
+
+
+def p_ring(m, c):
+    """Ring: the ring of watches as a dial - eight places, some carried and
+    some not, and the knob that chooses."""
+    carried = (1, 1, 0, 1, 1, 1, 0, 1)
+    for i, on in enumerate(carried):
+        a0 = 90 - 22.5 - i * 45 + 6
+        arc("seg", (0, 0, 0), 0.92, a0, a0 + 33, 0.1,
+            m.brass if on else m.graphite, c)
+        if on:
+            a = math.radians(a0 + 16.5)
+            sphere("lit", (0.92 * math.cos(a), -0.1, 0.92 * math.sin(a)), 0.05,
+                   m.led_green, c)
+    cyl("knob", (0, -0.02, 0), 0.46, 0.22, m.ivory, c, rot=(90, 0, 0), bevel=0.05)
+    cyl("knob_skirt", (0, 0.06, 0), 0.54, 0.1, m.graphite, c, rot=(90, 0, 0), bevel=0.02)
+    box("mark", (0.2, -0.14, 0.2), (0.34, 0.03, 0.08), m.ink, c, rot=(0, -45, 0),
+        bevel=0.01)
+    group(c, rot=(-8, 0, -16), loc=(0, 0, 0.0))
+
+
+def p_aegis(m, c):
+    """Aegis: every finding so far on one clipboard, and the line under them."""
+    box("board", (0, 0, 0), (1.3, 0.08, 1.8), m.graphite, c, bevel=0.05)
+    box("sheet", (0, -0.05, -0.06), (1.12, 0.02, 1.52), m.paper, c, bevel=0.0)
+    box("clip", (0, -0.08, 0.82), (0.56, 0.1, 0.2), m.brass, c, bevel=0.03)
+    box("clip_top", (0, -0.08, 0.95), (0.26, 0.1, 0.14), m.brass, c, bevel=0.03)
+    for i, tone in enumerate((m.led_green, m.wave_gold, m.led_green)):
+        z = 0.38 - i * 0.34
+        sphere("tone", (-0.36, -0.07, z), 0.075, tone, c, scale=(1, 0.4, 1))
+        box("row", (0.12, -0.065, z), (0.62, 0.01, 0.09), m.ink, c, bevel=0.0)
+    box("rule", (0, -0.065, -0.5), (0.92, 0.01, 0.035), m.ink, c, bevel=0.0)
+    box("sum", (0.18, -0.065, -0.64), (0.5, 0.01, 0.12), m.ink, c, bevel=0.0)
+    group(c, rot=(-12, 0, -20), loc=(0, 0, 0.0))
+
+
+def p_footprint(m, c):
+    """Footprint: a boot print, and how far the sound of it carries."""
+    sole, heel = [], []
+    for i in range(28):
+        t = 2 * math.pi * i / 28
+        sole.append(((0.34 + 0.07 * math.sin(t)) * math.cos(t), 0.6 * math.sin(t)))
+        # Squared off, as a heel is: a round one made the print a "!".
+        heel.append((0.33 * math.copysign(abs(math.cos(t)) ** 0.55, math.cos(t)),
+                     0.26 * math.copysign(abs(math.sin(t)) ** 0.55, math.sin(t))))
+    # One line from heel to toe, leaning left; everything sits along it.
+    lean = 12
+    ux, uz = -math.sin(math.radians(lean)), math.cos(math.radians(lean))
+    hx, hz = -0.22, -0.72
+    sx, sz = hx + 0.96 * ux, hz + 0.96 * uz
+    plate("sole", (sx, 0, sz), sole, 0.14, m.ivory, c, rot=(0, -lean, 0), bevel=0.04)
+    plate("heel", (hx, 0, hz), heel, 0.14, m.ivory, c, rot=(0, -lean, 0), bevel=0.04)
+    for d in (0.27, 0.0, -0.27):
+        box("tread", (sx + d * ux, -0.075, sz + d * uz), (0.5, 0.02, 0.08),
+            m.soot, c, rot=(0, -lean, 0), bevel=0.0)
+    box("tread_h", (hx, -0.075, hz), (0.38, 0.02, 0.08), m.soot, c,
+        rot=(0, -lean, 0), bevel=0.0)
+    for r, w in ((0.5, 0.03), (0.8, 0.028), (1.1, 0.026)):
+        arc("loud", (0.0, -0.05, -0.05), r, -32, 32, w, m.wave_gold, c)
+    group(c, rot=(0, 0, -14), loc=(-0.15, 0, 0.0))
+
+
 PROPS = {
     "camera": p_camera,
     "bodycam": p_bodycam,
@@ -564,6 +822,16 @@ PROPS = {
     "harvest": p_harvest,
     "changed": p_changed,
     "whisper": p_whisper,
+    "census": p_census,
+    "ward": p_ward,
+    "roster": p_roster,
+    "spectrum": p_spectrum,
+    "locate": p_locate,
+    "system": p_system,
+    "survey": p_survey,
+    "ring": p_ring,
+    "aegis": p_aegis,
+    "footprint": p_footprint,
 }
 
 

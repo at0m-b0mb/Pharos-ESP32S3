@@ -1450,7 +1450,7 @@ static void test_every_check_has_plain_words_that_fit(void)
     }
     /* Every kind of attack that has its own picture has its own
      * instruction, and it fits the card without turning a page. */
-    for (unsigned k = PH_PROP_DEAUTH; k < PH_PROP_N; k++) {
+    for (unsigned k = PH_PROP_DEAUTH; k <= PH_PROP_WHISPER; k++) {
         const char *adv = ph_attack_advice((ph_prop_t)k);
         CHECK(adv && *adv, "attack picture %u has its own instruction", k);
         if (!adv) continue;
@@ -1472,6 +1472,66 @@ static void test_every_check_has_plain_words_that_fit(void)
     CHECK(ph_check_of("wifi.mirage")->prop == PH_PROP_FLOOD, "mirage: the heap");
     CHECK(ph_check_of("wifi.karma")->prop == PH_PROP_KARMA, "karma: the hook");
     CHECK(ph_check_of("wifi.harvest")->prop == PH_PROP_HARVEST, "harvest: lock and key");
+    /* EVERY CHECK HAS A PICTURE. Five of them find no one thing - a grade,
+     * a guard, a list, a load, a direction - and their pages showed the
+     * small line glyph while the rest showed a model. Each has its own
+     * now, no two checks share one, and none of the five is an attack:
+     * it carries no "what to do", and no finding is ever drawn as one. */
+    CHECK(ph_check_of("wifi.census")->prop == PH_PROP_CENSUS, "census: the open padlock");
+    CHECK(ph_check_of("wifi.ward")->prop == PH_PROP_WARD, "ward: the shield");
+    CHECK(ph_check_of("net.roster")->prop == PH_PROP_ROSTER, "roster: the devices");
+    CHECK(ph_check_of("wifi.spectrum")->prop == PH_PROP_SPECTRUM, "spectrum: the bars");
+    CHECK(ph_check_of("wifi.locate")->prop == PH_PROP_LOCATE, "locate: the finder");
+    for (unsigned i = 0; i < ph_check_count(); i++) {
+        const ph_check_t *c = ph_check_at(i);
+        CHECK(c->prop != PH_PROP_NONE, "%s: has a picture, not the glyph", c->id);
+        for (unsigned j = i + 1u; j < ph_check_count(); j++) {
+            CHECK(c->prop != ph_check_at(j)->prop, "%s and %s: different pictures",
+                  c->id, ph_check_at(j)->id);
+        }
+    }
+    /* THE TOOLS HAVE ONE TOO. A lens with no row in the table - settings,
+     * the survey, the ring editor, the ledger, the trainer - paints the
+     * same card, and gets its picture by id. Each is its own, none is a
+     * check's, and a check or a stranger gets none here: the check's row
+     * carries its own, and the stranger keeps the glyph. */
+    static const struct { const char *id; ph_prop_t prop; } tools[] = {
+        { "sys.audit", PH_PROP_SYSTEM },   { "sys.survey", PH_PROP_SURVEY },
+        { "sys.ring", PH_PROP_RING },      { "sys.aegis", PH_PROP_AEGIS },
+        { "train.footprint", PH_PROP_FOOTPRINT },
+    };
+    const unsigned n_tools = (unsigned)(sizeof tools / sizeof tools[0]);
+    for (unsigned i = 0; i < n_tools; i++) {
+        CHECK(ph_check_of(tools[i].id) == NULL, "%s is a tool, not a check", tools[i].id);
+        CHECK(ph_tool_prop_of(tools[i].id) == tools[i].prop, "%s: its own picture",
+              tools[i].id);
+    }
+    for (unsigned i = 0; i < ph_check_count(); i++) {
+        CHECK(ph_tool_prop_of(ph_check_at(i)->id) == PH_PROP_NONE,
+              "%s is a check: its picture is in its row", ph_check_at(i)->id);
+    }
+    CHECK(ph_tool_prop_of("nope") == PH_PROP_NONE && ph_tool_prop_of(NULL) == PH_PROP_NONE &&
+          ph_tool_prop_of("") == PH_PROP_NONE && ph_tool_prop_of("sys.") == PH_PROP_NONE,
+          "an unknown lens keeps the glyph");
+    /* Everything after the attacks is one page's picture and nothing else:
+     * no instruction, never a finding, and exactly one page that shows it
+     * (so no two pages share one, and none is modelled for nothing). */
+    for (unsigned k = PH_PROP_CENSUS; k < PH_PROP_N; k++) {
+        CHECK(ph_attack_advice((ph_prop_t)k) == NULL,
+              "picture %u is a page, not an attack: no instruction", k);
+        for (unsigned cat = 0; cat < PCAT_N; cat++) {
+            CHECK(ph_prop_of(cat, NULL) != (ph_prop_t)k,
+                  "category %u is never drawn as page picture %u", cat, k);
+        }
+        unsigned users = 0;
+        for (unsigned i = 0; i < ph_check_count(); i++) {
+            users += (ph_check_at(i)->prop == k) ? 1u : 0u;
+        }
+        for (unsigned i = 0; i < n_tools; i++) {
+            users += (ph_tool_prop_of(tools[i].id) == (ph_prop_t)k) ? 1u : 0u;
+        }
+        CHECK(users == 1u, "page picture %u belongs to exactly one page (%u)", k, users);
+    }
     /* One ladder, four distinct rungs, and no rung for "not yet". */
     for (unsigned a = 0; a < 4u; a++) {
         CHECK(strlen(ph_verdict_word(a)) <= 12u, "rung %u fits the pill", a);
