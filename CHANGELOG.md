@@ -33,9 +33,19 @@ ring, and an amber glow ended in a green rim. The map is dithered by half a
 blend step in a fixed even pattern ([`tools/aura/gen_aura.py`](tools/aura/gen_aura.py)).
 It costs nothing to draw.
 
-**Lists line up.** Each card in a list was as wide as the circle allowed at
-its own height, so four rows were four widths. They are one width now, the
-narrowest row's, and their edges align.
+**Lists follow the glass.** Each row in a list was as wide as the circle
+allowed at its own height, and the stack sits a little low, so four rows
+were four widths and it read as a mistake. A row now shares its width with
+the row opposite: two widths, wider through the middle where the panel is,
+the same above the centre as below it. The width is measured to the card's
+rounded corner, which is worth twenty pixels a row, and a row's name is set
+a size larger.
+
+**Quick settings is four tiles.** It was four list rows, each saying "tap".
+It is a square of tiles in the middle of the glass now: what the setting
+is, what it is set to in large type, and what a tap will do ("tap for 75%",
+"tap: quiet for 1 h"). A tile is filled as far as its setting goes, so
+brightness reads as a level, and a thing that is on is lit.
 
 **Advice that turns a page turns it evenly.** Five lines of advice were shown
 as four and then one, and the second page was two words alone on the glass.

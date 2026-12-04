@@ -731,27 +731,45 @@ static lv_obj_t *mk_surface(lv_obj_t *parent, int w, int h, int dx, int dy,
     return o;
 }
 
-/* EVERY CARD IN A LIST IS THE SAME WIDTH: THE NARROWEST ONE'S.
+/* THE ROWS FOLLOW THE GLASS.
  *
- * Each card used to be as wide as the circle allowed at its own height, so
- * a list of four was four different widths - 366, 422, 412 and 344 - and
- * read as a pile rather than a list. Nothing was gained by the extra width
- * either: a row's text is budgeted for the narrowest card, because any row
- * can be the last one. So the narrowest is the width, for all of them, and
- * the left edges line up. It is worked out from the same chord as before,
- * so no corner can leave the glass. */
-static int card_w(void)
+ * A row can be as wide as the circle is at its own height, and the circle is
+ * widest in the middle. Every row was once given its own chord, and the
+ * stack sits eight pixels low, so four rows were four widths and it read as
+ * a mistake. Then they were all given the narrowest row's width, which lined
+ * them up and left the widest part of the panel empty.
+ *
+ * Now each row takes its chord and shares it with the row opposite, so the
+ * list is a barrel: two widths, the same above the middle as below it. That
+ * is the shape of the glass, and it reads as meant.
+ *
+ * The chord is taken at the centre of the card's rounded corner, not at its
+ * square one: the corner is cut away exactly where the circle would have
+ * clipped it, which is worth some twenty pixels of width. */
+#define ROW_R       18   /* corner radius of a row card */
+#define ROW_AIR     6    /* between a card and the safe edge */
+#define ROW_W_MAX   420  /* the middle rows stop short of the edge */
+
+static int row_w_at(unsigned i)
 {
     const int stack = PHAROS_HUD_ROWS * PS_CARD_H + (PHAROS_HUD_ROWS - 1) * PS_CARD_GAP;
-    int w = 2 * PR_SAFE_R;
-    for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
-        const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP)
-                     + PS_CARD_H / 2 + 8;
-        const int16_t half = pr_chord_halfwidth(PR_SAFE_R,
-            (int16_t)(dy >= 0 ? dy + PS_CARD_H / 2 : dy - PS_CARD_H / 2));
-        if ((half - 6) * 2 < w) w = (half - 6) * 2;
-    }
-    return w;
+    const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP)
+                 + PS_CARD_H / 2 + 8;
+    int far = (dy >= 0 ? dy : -dy) + PS_CARD_H / 2 - ROW_R;
+    if (far < 0) far = 0;
+    const int half = pr_chord_halfwidth((int16_t)(PR_SAFE_R - ROW_R), (int16_t)far)
+                   + ROW_R - ROW_AIR;
+    return half * 2;
+}
+
+static int row_w(unsigned i)
+{
+    if (i >= PHAROS_HUD_ROWS) i = PHAROS_HUD_ROWS - 1u;
+    const int a = row_w_at(i);
+    const int b = row_w_at(PHAROS_HUD_ROWS - 1u - i);
+    int w = a < b ? a : b;
+    if (w > ROW_W_MAX) w = ROW_W_MAX;
+    return w & ~1;
 }
 
 /* The mark that says a row opens something: a single guillemet, which is
@@ -1376,8 +1394,102 @@ static void page_pop(lv_obj_t *o, int32_t full)
     keeper_settle(o);
 }
 
+/* THE STORY PAGE HAS TWO SHAPES: A LIST AND A GRID.
+ *
+ * The quick settings are four tiles in a square (see pharos_hud_tiles). They
+ * are the story page's own four cards and the row zones under them, laid out
+ * again, rather than a second set of widgets: this device has about 15 KB of
+ * internal memory to spare and a page of objects is not a small thing to ask
+ * of it. Nothing here runs unless the shape changes, so a page that repaints
+ * twenty times a second pays for one comparison. */
+#define TILE_W    182
+#define TILE_H    114
+#define TILE_GAP  10
+#define TILE_Y0   10    /* the grid's centre, under the title and its line */
+#define STORY_KICK_OY (-13) /* a list row: its kind, above...  */
+#define STORY_NAME_OY 9     /* ...its name                      */
+#define TILE_PAD  16
+#define TILE_R    26
+_Static_assert(PHAROS_HUD_ROWS == PHAROS_HUD_TILES, "the tiles are the rows");
+
+#define TILE_LIT  56    /* of 255: the fill, over the tile's own colour */
+static int8_t s_st_tiles;   /* 1 while the story page is laid out as tiles */
+static void row_press(lv_obj_t *card, bool on);
+
+static int story_row_dy(unsigned i)
+{
+    const int stack = PHAROS_HUD_ROWS * PS_CARD_H + (PHAROS_HUD_ROWS - 1) * PS_CARD_GAP;
+    return -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP) + PS_CARD_H / 2 + 8;
+}
+
+static void story_layout(bool tiles)
+{
+    if (s_st_tiles == (tiles ? 1 : 0) || !s_st_card[0]) return;
+    s_st_tiles = tiles ? 1 : 0;
+    const int inner = TILE_W - 2 * TILE_PAD;
+    for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
+        lv_obj_t *const card = s_st_card[i];
+        row_press(card, false);
+        if (tiles) {
+            const int dx = ((i & 1u) ? 1 : -1) * (TILE_W + TILE_GAP) / 2;
+            const int dy = TILE_Y0 + ((i >> 1) ? 1 : -1) * (TILE_H + TILE_GAP) / 2;
+            lv_obj_set_size(card, TILE_W, TILE_H);
+            lv_obj_align(card, LV_ALIGN_CENTER, dx, dy);
+            lv_obj_set_style_radius(card, TILE_R, 0);
+            /* The bar becomes the fill: it is sized by pharos_hud_tiles. */
+            lv_obj_set_style_radius(s_st_bar[i], TILE_R, 0);
+            /* Laid over the tile, not painted instead of it: the tile still
+             * lights under a finger, and the fill lights with it. */
+            lv_obj_set_style_bg_opa(s_st_bar[i], TILE_LIT, 0);
+            lv_obj_set_size(s_st_bar[i], TILE_W, TILE_H);
+            lv_obj_align(s_st_bar[i], LV_ALIGN_LEFT_MID, 0, 0);
+
+            lv_obj_set_width(s_st_kick[i], inner);
+            lv_obj_align(s_st_kick[i], LV_ALIGN_TOP_LEFT, TILE_PAD, 15);
+            lv_obj_set_style_text_font(s_st_name[i], font_of(PS_TYPE_TITLE), 0);
+            lv_obj_set_size(s_st_name[i], inner,
+                            lv_font_get_line_height(font_of(PS_TYPE_TITLE)));
+            lv_obj_align(s_st_name[i], LV_ALIGN_TOP_LEFT, TILE_PAD, 37);
+            lv_obj_set_width(s_st_age[i], inner);
+            lv_obj_set_style_text_align(s_st_age[i], LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_align(s_st_age[i], LV_ALIGN_BOTTOM_LEFT, TILE_PAD, -15);
+            show(s_st_chev[i], false);
+
+            lv_obj_set_size(s_zone_row[i], TILE_W + TILE_GAP, TILE_H + TILE_GAP);
+            lv_obj_align(s_zone_row[i], LV_ALIGN_CENTER, dx, dy);
+        } else {
+            const int dy = story_row_dy(i);
+            lv_obj_set_size(card, row_w(i), PS_CARD_H);
+            lv_obj_align(card, LV_ALIGN_CENTER, 0, dy);
+            lv_obj_set_style_radius(card, 18, 0);
+            lv_obj_set_style_radius(s_st_bar[i], 3, 0);
+            lv_obj_set_style_bg_opa(s_st_bar[i], LV_OPA_COVER, 0);
+            /* A tile that was not lit hid it; a row always wears it. */
+            show(s_st_bar[i], true);
+            lv_obj_set_size(s_st_bar[i], 5, PS_CARD_H - 16);
+            lv_obj_align(s_st_bar[i], LV_ALIGN_LEFT_MID, 8, 0);
+
+            lv_obj_set_width(s_st_kick[i], s_st_txt_w[i]);
+            lv_obj_align(s_st_kick[i], LV_ALIGN_LEFT_MID, 22, STORY_KICK_OY);
+            lv_obj_set_style_text_font(s_st_name[i], font_of(PS_TYPE_BODY), 0);
+            lv_obj_set_size(s_st_name[i], s_st_txt_w[i],
+                            lv_font_get_line_height(font_of(PS_TYPE_BODY)));
+            lv_obj_align(s_st_name[i], LV_ALIGN_LEFT_MID, 22, STORY_NAME_OY);
+            lv_obj_set_width(s_st_age[i], 74);
+            lv_obj_set_style_text_align(s_st_age[i], LV_TEXT_ALIGN_RIGHT, 0);
+            lv_obj_align(s_st_age[i], LV_ALIGN_RIGHT_MID, -(16 + 10), 0);
+
+            lv_obj_set_size(s_zone_row[i], ROW_W_MAX + 12, PS_CARD_H + PS_CARD_GAP);
+            lv_obj_align(s_zone_row[i], LV_ALIGN_CENTER, 0, dy);
+        }
+    }
+}
+
 static void page_show(hud_page_t want)
 {
+    /* The row zones belong to the detail page as well: no page but the
+     * tiles' own may find them laid out as a square. */
+    if (want != PAGE_STORY) story_layout(false);
     if (want == s_current) return;
     for (unsigned i = 0; i < PAGE_N; i++) {
         show(s_page[i], i == (unsigned)want);
@@ -2129,7 +2241,7 @@ bool pharos_hud_create(void)
             /* The detail page's own row geometry - see s_zone_row. */
             const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP)
                          + PS_CARD_H / 2 + 8;
-            const int w = card_w();
+            const int w = row_w(i);
             s_st_card[i] = mk_surface(p, w, PS_CARD_H, 0, dy, C_TRACK2,
                                       LV_OPA_COVER, 18);
             s_st_bar[i] = mk_surface(s_st_card[i], 5, PS_CARD_H - 16, 0, 0,
@@ -2147,8 +2259,10 @@ bool pharos_hud_create(void)
             s_st_kick[i] = lv_label_create(s_st_card[i]);
             s_st_name[i] = lv_label_create(s_st_card[i]);
             lv_obj_t *const two[2] = { s_st_kick[i], s_st_name[i] };
-            const ps_type_t ty[2] = { PS_TYPE_MICRO, PS_TYPE_LABEL };
-            const int oy[2] = { -11, 10 };
+            /* The name is what the row is for, and is set a step larger
+             * than everything around it. */
+            const ps_type_t ty[2] = { PS_TYPE_MICRO, PS_TYPE_BODY };
+            const int oy[2] = { STORY_KICK_OY, STORY_NAME_OY };
             for (unsigned k = 0; k < 2; k++) {
                 lv_obj_remove_flag(two[k], LV_OBJ_FLAG_SCROLLABLE);
                 lv_obj_remove_flag(two[k], LV_OBJ_FLAG_CLICKABLE);
@@ -2217,7 +2331,7 @@ bool pharos_hud_create(void)
         for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
             const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP)
                          + PS_CARD_H / 2 + 8;
-            const int w = card_w();
+            const int w = row_w(i);
             s_d_card[i]  = mk_surface(p, w, PS_CARD_H, 0, dy, C_TRACK2, LV_OPA_COVER, 18);
 
             /* THE TEXT IS A CHILD OF ITS CARD, AND THAT IS THE WHOLE FIX.
@@ -2430,7 +2544,7 @@ bool pharos_hud_create(void)
     for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
         const int stack = PHAROS_HUD_ROWS * PS_CARD_H + (PHAROS_HUD_ROWS - 1) * PS_CARD_GAP;
         const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP) + PS_CARD_H / 2 + 8;
-        s_zone_row[i] = mk_zone(scr, 380, PS_CARD_H + PS_CARD_GAP, 0, dy, row_event, i);
+        s_zone_row[i] = mk_zone(scr, ROW_W_MAX + 12, PS_CARD_H + PS_CARD_GAP, 0, dy, row_event, i);
         show(s_zone_row[i], false);
     }
     /* THE BUTTON THAT COULD NOT BE PRESSED.
@@ -3039,6 +3153,7 @@ void pharos_hud_story(const char *title, const char *summary,
 {
     if (!s_built) return;
     page_show(PAGE_STORY);
+    story_layout(false);
     toast_tick();
     if (n > PHAROS_HUD_ROWS) n = PHAROS_HUD_ROWS;
     const bool empty = (n == 0 && page == 0);
@@ -3093,6 +3208,53 @@ void pharos_hud_story(const char *title, const char *summary,
         s_st_mood = m;
         pharos_keeper_show(s_st_keeper, PH_KEEPER_VIEW_STORY, m);
     }
+}
+
+/* ---- QUICK SETTINGS ---------------------------------------------------- */
+
+void pharos_hud_tiles(const char *title, const char *summary,
+                      const struct pharos_hud_tile tiles[PHAROS_HUD_TILES],
+                      const char *hint)
+{
+    if (!s_built || !tiles) return;
+    page_show(PAGE_STORY);
+    story_layout(true);
+    toast_tick();
+    set_line_fit(s_st_title, PH_STORY_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
+                 title ? title : "");
+    set_line_fit_ours(s_st_sum, PH_STORY_SUM_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                      summary ? summary : "");
+    show(s_st_sum, true);
+    for (unsigned i = 0; i < PHAROS_HUD_TILES; i++) {
+        const struct pharos_hud_tile *t = &tiles[i];
+        const uint32_t c = t->rgb;
+        const unsigned lit = t->lit > 100u ? 100u : t->lit;
+        show(s_st_card[i], true);
+        set_bg(s_st_card[i], ps_tint(c, 13));
+        /* THE FILL. A level reads as a level: the lit part of the tile is
+         * as wide as the setting is high. It is never narrower than its own
+         * rounded ends, or a low level would be drawn as a sliver. */
+        show(s_st_bar[i], lit > 0u);
+        if (lit > 0u) {
+            int w = (int)(TILE_W * lit / 100u);
+            if (w < 2 * TILE_R) w = 2 * TILE_R;
+            if (lv_obj_get_width(s_st_bar[i]) != w) {
+                lv_obj_set_width(s_st_bar[i], w);
+            }
+            set_bg(s_st_bar[i], c);
+        }
+        set_text(s_st_kick[i], t->label ? t->label : "");
+        set_fg(s_st_kick[i], c);
+        set_text_ours(s_st_name[i], t->value ? t->value : "");
+        set_text_ours(s_st_age[i], t->note ? t->note : "");
+    }
+    set_text(s_st_foot, "");
+    set_text_ours(s_st_hint, hint ? hint : "");
+    show(s_st_keeper, false);
+    show(s_st_e1, false);
+    show(s_st_e2, false);
+    show(s_st_e3, false);
+    show(s_st_foot, false);
 }
 
 /* ---- CARD ------------------------------------------------------------- */
@@ -3652,5 +3814,9 @@ void pharos_hud_story(const char *t, const char *s,
                       const struct pharos_hud_story_row *r, unsigned n,
                       unsigned p, unsigned ps, uint8_t m, const char *h)
 { (void)t; (void)s; (void)r; (void)n; (void)p; (void)ps; (void)m; (void)h; }
+void pharos_hud_tiles(const char *t, const char *s,
+                      const struct pharos_hud_tile tl[PHAROS_HUD_TILES],
+                      const char *h)
+{ (void)t; (void)s; (void)tl; (void)h; }
 
 #endif /* ESP_PLATFORM */

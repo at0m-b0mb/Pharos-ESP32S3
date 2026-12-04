@@ -469,8 +469,10 @@ static void paint_away(void)
     pharos_bsp_display_unlock();
 }
 
-/* THE PULL-DOWN. Four big cards on the row zones - tap one to change it -
- * and the battery in the line under the title. */
+/* THE PULL-DOWN. Four tiles in a square - tap one to change it - and the
+ * battery in the line under the title. Each tile says what it is, what it is
+ * set to, and what a tap will do: a control whose effect has to be found out
+ * by pressing it is a control people leave alone. */
 static void paint_quick(void)
 {
     if (!pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
@@ -481,42 +483,61 @@ static void paint_quick(void)
     pharos_hud_create();
     theme_sync();
     batt_apply();
-    static char v_bright[16], v_sound[24], v_saver[24], v_keeper[16], sum[40];
-    snprintf(v_bright, sizeof v_bright, "%u%%", (unsigned)pharos_theme_brightness());
+    static char v_bright[8], n_bright[20], n_sound[24], v_keeper[16], sum[40];
+    const unsigned bright = pharos_theme_brightness();
+    const unsigned next = bright < 25u ? 25u : bright < 50u ? 50u
+                        : bright < 75u ? 75u : bright < 100u ? 100u : 25u;
+    snprintf(v_bright, sizeof v_bright, "%u%%", bright);
+    snprintf(n_bright, sizeof n_bright, "tap for %u%%", next);
+
+    const uint32_t acc = pharos_theme()->accent;
+    const char *v_sound = "On";
+    uint32_t c_sound = acc;
+    uint8_t lit_sound = 100u;
     if (!pharos_audio_present()) {
-        snprintf(v_sound, sizeof v_sound, "no speaker");
+        v_sound = "None";
+        snprintf(n_sound, sizeof n_sound, "no speaker fitted");
+        lit_sound = 0u;
     } else if (!pharos_audio_enabled()) {
         /* The lasting mute (System lens, console `alarm off`) - a different
-         * switch from the quiet hour, and the page must not read "on" over
+         * switch from the quiet hour, and the tile must not read "on" over
          * it (found in review). */
-        snprintf(v_sound, sizeof v_sound, "muted" UI_DOT "see System");
+        v_sound = "Muted";
+        snprintf(n_sound, sizeof n_sound, "unmute in System");
+        lit_sound = 0u;
     } else if (quiet_now()) {
         const uint64_t t = (uint64_t)esp_timer_get_time();
         const uint64_t left = (s_quiet_until_us > t ? s_quiet_until_us - t : 0u) / 60000000ull;
-        snprintf(v_sound, sizeof v_sound, "quiet, %um left", (unsigned)left + 1u);
+        v_sound = "Quiet";
+        snprintf(n_sound, sizeof n_sound, "%u min left", (unsigned)left + 1u);
+        c_sound = PS_WARN;
+        lit_sound = 0u;
     } else {
-        snprintf(v_sound, sizeof v_sound, "on");
+        snprintf(n_sound, sizeof n_sound, "tap: quiet for 1 h");
     }
-    snprintf(v_saver, sizeof v_saver, "%s",
-             pharos_theme_saver() ? "dims after a minute" : "off" UI_DOT "always on");
+
+    const bool saver = pharos_theme_saver();
+    /* The keeper's name with its capital: it is set as a title here. */
     snprintf(v_keeper, sizeof v_keeper, "%s", pharos_theme_keeper_name());
+    if (v_keeper[0] >= 'a' && v_keeper[0] <= 'z') {
+        v_keeper[0] = (char)(v_keeper[0] - 32);
+    }
     if (s_batt_ok && s_batt.present) {
         snprintf(sum, sizeof sum, "battery %u%%%s", (unsigned)s_batt.soc_pct,
                  s_batt.charging ? UI_DOT "charging" : s_batt.external ? UI_DOT "on USB" : "");
     } else {
         snprintf(sum, sizeof sum, "on USB power");
     }
-    const uint32_t acc = pharos_theme()->accent;
-    struct pharos_hud_story_row rows[4] = {
-        { "BRIGHTNESS", v_bright, "tap", acc, false },
-        { "ALERT SOUND", v_sound, "tap", quiet_now() ? PS_WARN : acc, false },
-        { "SCREEN SAVER", v_saver, "tap", acc, false },
-        { "KEEPER", v_keeper, "tap", acc, false },
+    const struct pharos_hud_tile tiles[PHAROS_HUD_TILES] = {
+        { "BRIGHTNESS", v_bright, n_bright, acc, (uint8_t)bright },
+        { "ALERT SOUND", v_sound, n_sound, c_sound, lit_sound },
+        { "SCREEN SAVER", saver ? "On" : "Off",
+          saver ? "dims after a minute" : "screen stays lit", acc,
+          saver ? 100u : 0u },
+        { "KEEPER", v_keeper, "tap to change", acc, 0u },
     };
-    /* One page, four things. There was a second page for one row, the
-     * keeper's voice, and it has gone with the voice. */
-    pharos_hud_story("Quick settings", sum, rows, 4u, 0, 1, PH_MOOD_CALM,
-                     "tap a row to change it" UI_DOT "swipe up to close");
+    pharos_hud_tiles("Quick settings", sum, tiles,
+                     "tap a tile" UI_DOT "swipe up to close");
     pharos_hud_pager(-1);
     pharos_bsp_display_unlock();
 }
