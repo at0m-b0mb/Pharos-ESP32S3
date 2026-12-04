@@ -1,5 +1,38 @@
 # Changelog
 
+## v4.6.1 - the page swap, as it was
+
+> [!NOTE]
+> **Coming from v4.6.0 or v4.5.0, no erase is needed.**
+
+**Changing page is a cut and a quick fade again.** v4.6.0 dimmed the old
+page out over 90 ms before the new one was drawn, and shaped the fade up
+for the eye. On the glass that was a blink: a touch changed nothing for
+90 ms, and the fade up had a ninth of its light back a third of the way
+through. Measured on the board, a fully lit page came 358 to 411 ms after
+the swap. The owner looked at both and preferred the old one, which was
+right.
+
+It is back. The light goes out on the frame that carries the change, the
+page is drawn in the dark in 82 to 139 ms, and it is fully lit 247 to
+307 ms after it went out, with most of the light back at the start of
+the fade. Nothing is held back, so a touch costs no wait, and the code
+that held LVGL's refresh for the fade-out is gone with it.
+
+Unchanged from v4.6.0: the breath when the room's verdict changes in
+place, the splash dimming away before the first page, and the keeper's
+poses. Nothing in a detector changed.
+
+**The browser installer says what is true.** The page at
+at0m-b0mb.github.io/Pharos-ESP32S3 has always served the audited image of
+the newest release, and its words were from v1: that the screen was not
+driven yet, that the build ran on a simulated board, that nothing had
+been tried on hardware. All three stopped being true long ago. The page
+is rewritten: it names the version it is about to install (read from the
+manifest the site build stamps next to the image), links that release's
+notes, and says plainly that writing the single image resets saved
+settings.
+
 ## v4.6.0 - read against the attack
 
 > [!NOTE]
