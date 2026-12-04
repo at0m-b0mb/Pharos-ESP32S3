@@ -389,18 +389,18 @@ void pq_evaluate(const pq_state_table_t *t, const pq_context_t *ctx, pq_verdict_
 
     switch (out->worst) {
     case PQ_STATE_DENIAL:
-        out->headline = "The band is loud and nothing is decoding - this is what a jam looks like";
+        out->headline = "The band is loud and nothing is decoding: this is what a jam looks like";
         break;
     case PQ_STATE_DEGRADED:
         out->headline = energy_only
-                            ? "Energy here that will not decode - could be a device, not an attack"
+                            ? "Energy here that will not decode: could be a device, not an attack"
                             : "Frames are suffering; the cause is not established";
         break;
     case PQ_STATE_CONGESTED:
         out->headline = "Busy, and working: a loud building rather than a problem";
         break;
     case PQ_STATE_QUIET:
-        out->headline = "Very little here - quiet air, or a radio hearing nothing";
+        out->headline = "Very little here: quiet air, or a radio hearing nothing";
         break;
     case PQ_STATE_HEALTHY:
     default:
@@ -430,13 +430,13 @@ const char *pq_state_advice(pq_state_t s)
                "if you want an answer about it specifically.";
     case PQ_STATE_QUIET:
         return "Almost nothing is arriving and the air is not loud. That is an "
-               "empty channel - or a receiver that is not hearing. Check the "
+               "empty channel, or a receiver that is not hearing. Check the "
                "other channels read differently before trusting it.";
     case PQ_STATE_HEALTHY:
         return "Energy and decoded traffic are in proportion. Normal air, on "
                "the channels actually visited in the last few seconds.";
     case PQ_STATE_CONGESTED:
-        return "Loud AND productive - a busy building, not an attack. Users "
+        return "Loud AND productive: a busy building, not an attack. Users "
                "will feel this as slowness. The fix is capacity and channel "
                "planning, not a security response.";
     case PQ_STATE_DEGRADED:
@@ -448,7 +448,7 @@ const char *pq_state_advice(pq_state_t s)
         return "The band is full of power that will not resolve into frames, "
                "and the senders are suffering with it. That is the shape of "
                "jamming. Treat it as a physical problem: it has a location and "
-               "somebody has to walk to it. Capture a report now - this is a "
+               "somebody has to walk to it. Capture a report now: this is a "
                "condition that stops the moment the source is switched off.";
     default:
         return "";

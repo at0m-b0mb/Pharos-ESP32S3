@@ -6,7 +6,7 @@ captioned, then laid out on a grid over the brand background. This is purely a
 presentation artefact for the README — it takes no screen content of its own,
 only the PNGs the C renderer + rasteriser produced.
 
-    python3 gallery.py ../../assets/screens ../../assets/branding/gallery.png
+    python3 gallery.py ../../build/render ../../build/render/gallery.png
 """
 import os
 import sys

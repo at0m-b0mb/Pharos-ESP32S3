@@ -365,6 +365,19 @@ static lv_obj_t *s_d_title, *s_d_hl, *s_d_hr, *s_d_page, *s_d_empty;
 static lv_obj_t *s_d_card[PHAROS_HUD_ROWS];
 static lv_obj_t *s_d_left[PHAROS_HUD_ROWS], *s_d_right[PHAROS_HUD_ROWS];
 static lv_obj_t *s_d_chev[PHAROS_HUD_ROWS], *s_d_stripe[PHAROS_HUD_ROWS];
+/* THE MIDDLE COLUMN IS THE CHEVRON'S LABEL.
+ *
+ * A reading row can carry a middle column (see pharos_lens_row.mid). It is
+ * drawn by the label that draws the chevron on a row that can be pressed: a
+ * row is one or the other, and this page has no memory to spend on a label
+ * that most rows would leave empty. */
+#define D_VAL_X   32  /* the value's right edge, from the content's      */
+#define D_MID_GAP 12  /* between the middle column and the value        */
+#define D_MID_W   70  /* the widest middle reading: "c11 -100"          */
+#define D_CHAR_W  10  /* a character of the value, generously           */
+static int16_t s_d_lab_w[PHAROS_HUD_ROWS], s_d_inset[PHAROS_HUD_ROWS];
+static int16_t s_d_mid_x[PHAROS_HUD_ROWS];
+static int8_t s_d_mid[PHAROS_HUD_ROWS];
 
 /* GUIDE */
 static lv_obj_t *s_g_ghost;                 /* outline of the zone taught  */
@@ -412,6 +425,16 @@ static void set_text(lv_obj_t *o, const char *s)
     lv_label_set_text(o, s);
 }
 
+/* A line the DEVICE wrote, set with real punctuation. Never a name: see
+ * ps_typeset(). The comparison in set_text() is against the typeset string,
+ * so a repaint that says the same thing still writes nothing. */
+static void set_text_ours(lv_obj_t *o, const char *s)
+{
+    char buf[160];
+    ps_typeset(s ? s : "", buf, sizeof buf);
+    set_text(o, buf);
+}
+
 /* WRITE A STRING THAT MIGHT NOT FIT.
  *
  * The display contract carries up to 96 characters of advice, and the chord
@@ -446,7 +469,7 @@ static void set_text_fit_r(lv_obj_t *o, ps_type_t t, int16_t dy, int16_t r,
      * fragment of a word - "Preserve the l..." reads as damage. */
     unsigned cut = n;
     while (cut > 0u && cut + 6u > n && s[cut] != ' ') cut--;
-    if (cut == 0u) cut = n;
+    if (cut == 0u) cut = ps_utf8_floor(s, n);
     memcpy(buf, s, cut);
     /* One dot, not three: an ellipsis costs three characters of the very
      * width we are already short of. */
@@ -484,6 +507,7 @@ static void set_text_fit_off(lv_obj_t *o, ps_type_t t, int16_t dx, int16_t dy,
     /* TWO dots, not one: a single full stop at the end of a truncated header
      * reads as the end of a sentence rather than as "there was more". */
     if (n > 2u) n -= 2u;
+    n = ps_utf8_floor(s, n);
     memcpy(buf, s, n);
     buf[n] = '.';
     buf[n + 1u] = '.';
@@ -502,6 +526,9 @@ static void set_fg(lv_obj_t *o, uint32_t rgb)
 static void set_bg(lv_obj_t *o, uint32_t rgb)
 {
     if (!o) return;
+    /* A card under a finger is wearing its pressed colour (row_press): the
+     * comparison below would read that back and undo it on the next paint. */
+    if (lv_obj_has_state(o, LV_STATE_PRESSED)) return;
     const lv_color_t want = lv_color_hex(rgb);
     if (lv_color_eq(lv_obj_get_style_bg_color(o, LV_PART_MAIN), want)) return;
     lv_obj_set_style_bg_color(o, want, 0);
@@ -620,16 +647,38 @@ static void set_arc_value(lv_obj_t *o, int v)
     lv_anim_start(&a);
 }
 
+/* THE TYPE IS INTER, AND IT IS BUILT HERE RATHER THAN BORROWED.
+ *
+ * Six sizes made by tools/fonts/build_fonts.py from the two cuts in
+ * assets/fonts/inter: the text cut at Medium for everything that is read,
+ * the display cut at SemiBold from the title up, where the tighter spacing
+ * of a display cut is what makes a large word look set rather than typed.
+ * The digits are tabular, so a clock or a percentage does not shuffle
+ * sideways as it counts, and each face carries the punctuation a typeset
+ * line uses (the middle dot, the dashes, the chevrons) and the three LVGL
+ * symbols this file prints.
+ *
+ * The sizes are the ones the layout has always used and Inter's baseline
+ * sits within a pixel of the face it replaced, so no offset in this file
+ * moved. It is also narrower at every size, which the fit functions never
+ * needed to know: PS_EM_W stays the over-estimate it was written to be. */
+LV_FONT_DECLARE(pharos_font_14)
+LV_FONT_DECLARE(pharos_font_16)
+LV_FONT_DECLARE(pharos_font_20)
+LV_FONT_DECLARE(pharos_font_28)
+LV_FONT_DECLARE(pharos_font_36)
+LV_FONT_DECLARE(pharos_font_48)
+
 static const lv_font_t *font_of(ps_type_t t)
 {
     switch (t) {
-    case PS_TYPE_MICRO:  return &lv_font_montserrat_14;
-    case PS_TYPE_LABEL:  return &lv_font_montserrat_16;
-    case PS_TYPE_BODY:   return &lv_font_montserrat_20;
-    case PS_TYPE_TITLE:  return &lv_font_montserrat_28;
-    case PS_TYPE_HERO:   return &lv_font_montserrat_36;
-    case PS_TYPE_METRIC: return &lv_font_montserrat_48;
-    default:             return &lv_font_montserrat_16;
+    case PS_TYPE_MICRO:  return &pharos_font_14;
+    case PS_TYPE_LABEL:  return &pharos_font_16;
+    case PS_TYPE_BODY:   return &pharos_font_20;
+    case PS_TYPE_TITLE:  return &pharos_font_28;
+    case PS_TYPE_HERO:   return &pharos_font_36;
+    case PS_TYPE_METRIC: return &pharos_font_48;
+    default:             return &pharos_font_16;
     }
 }
 
@@ -695,6 +744,62 @@ static lv_obj_t *mk_surface(lv_obj_t *parent, int w, int h, int dx, int dy,
     return o;
 }
 
+/* THE ROWS FOLLOW THE GLASS.
+ *
+ * A row can be as wide as the circle is at its own height, and the circle is
+ * widest in the middle. Every row was once given its own chord, and the
+ * stack sits eight pixels low, so four rows were four widths and it read as
+ * a mistake. Then they were all given the narrowest row's width, which lined
+ * them up and left the widest part of the panel empty.
+ *
+ * Now each row takes its chord and shares it with the row opposite, so the
+ * list is a barrel: two widths, the same above the middle as below it. That
+ * is the shape of the glass, and it reads as meant.
+ *
+ * The chord is taken at the centre of the card's rounded corner, not at its
+ * square one: the corner is cut away exactly where the circle would have
+ * clipped it, which is worth some twenty pixels of width. */
+#define ROW_R       18   /* corner radius of a row card */
+#define ROW_AIR     6    /* between a card and the safe edge */
+#define ROW_W_MAX   420  /* the middle rows stop short of the edge */
+
+/* Where row i of n sits: the stack is centred a little below the middle of
+ * the glass, under the title, however many rows it has. */
+#define ROW_PITCH (PS_CARD_H + PS_CARD_GAP)
+static int row_dy_n(unsigned i, unsigned n)
+{
+    return 8 + (2 * (int)i - ((int)n - 1)) * ROW_PITCH / 2;
+}
+
+static int row_w_dy(int dy)
+{
+    int far = (dy >= 0 ? dy : -dy) + PS_CARD_H / 2 - ROW_R;
+    if (far < 0) far = 0;
+    const int half = pr_chord_halfwidth((int16_t)(PR_SAFE_R - ROW_R), (int16_t)far)
+                   + ROW_R - ROW_AIR;
+    return half * 2;
+}
+
+static int row_w_n(unsigned i, unsigned n)
+{
+    if (n == 0u || n > PHAROS_HUD_ROWS) n = PHAROS_HUD_ROWS;
+    if (i >= n) i = n - 1u;
+    const int a = row_w_dy(row_dy_n(i, n));
+    const int b = row_w_dy(row_dy_n(n - 1u - i, n));
+    int w = a < b ? a : b;
+    if (w > ROW_W_MAX) w = ROW_W_MAX;
+    return w & ~1;
+}
+
+static int row_w(unsigned i)
+{
+    return row_w_n(i, PHAROS_HUD_ROWS);
+}
+
+/* The mark that says a row opens something: a single guillemet, which is
+ * what a chevron is when a typeface draws it. */
+#define HUD_CHEVRON "\xE2\x80\xBA"
+
 /* A gauge arc. Emphatically NOT an input: lv_arc is a slider by default and
  * this one reports a confidence score, so being draggable would let a
  * fingertip overwrite a measurement. */
@@ -758,6 +863,71 @@ static void set_line_fit(lv_obj_t *o, int16_t dy, ps_type_t max,
         lv_obj_set_style_text_font(o, want, 0);
     }
     set_text(o, buf);
+}
+
+/* A PAGE TITLE IS FITTED BY ITS OWN WIDTH, NOT BY A COUNT OF ITS LETTERS.
+ *
+ * The fit functions allow every character the width of the widest, which is
+ * the safe assumption for a line nobody has read in advance. A page's title
+ * is three words this file can measure: "Quick settings" is fourteen
+ * letters and was set at 16 px under a rule that had room for thirteen at
+ * 28, on a page where "What I found" beside it was 28 - and it fits at 28
+ * with room to spare, because half its letters are i, t and c.
+ *
+ * So the title is measured in the real font against the chord at its far
+ * edge, at TITLE and then BODY; only if neither holds it does the counting
+ * rule take over and cut. A title that has not changed is not measured
+ * again: this runs on every repaint. */
+#define TITLE_AIR 8
+static void set_title_fit(lv_obj_t *o, int16_t dy, const char *src)
+{
+    if (!o) {
+        return;
+    }
+    if (!src) {
+        src = "";
+    }
+    const char *cur = lv_label_get_text(o);
+    if (cur && strcmp(cur, src) == 0) {
+        return;
+    }
+    const int32_t sp = lv_obj_get_style_text_letter_space(o, LV_PART_MAIN);
+    for (int t = (int)PS_TYPE_TITLE; t >= (int)PS_TYPE_BODY; t--) {
+        const lv_font_t *f = font_of((ps_type_t)t);
+        const int16_t px = PS_TYPE_PX[t];
+        const int16_t far = (int16_t)((dy < 0) ? dy - px / 2 : dy + px / 2);
+        const int32_t room = 2 * ((int32_t)pr_chord_halfwidth(PR_SAFE_R, far) - TITLE_AIR);
+        lv_point_t sz;
+        lv_text_get_size(&sz, src, f, sp, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (sz.x <= room) {
+            if (lv_obj_get_style_text_font(o, LV_PART_MAIN) != f) {
+                lv_obj_set_style_text_font(o, f, 0);
+            }
+            set_text(o, src);
+            return;
+        }
+    }
+    set_line_fit(o, dy, PS_TYPE_LABEL, PS_TYPE_LABEL, src);
+}
+
+/* The same, for a line the device wrote: fitted in ASCII, where the fit
+ * functions count, and set with real punctuation afterwards (which is never
+ * wider - see ps_typeset). */
+static void set_line_fit_ours(lv_obj_t *o, int16_t dy, ps_type_t max,
+                              ps_type_t min, const char *src)
+{
+    if (!o) {
+        return;
+    }
+    char buf[96];
+    bool whole = false;
+    const ps_type_t t = ph_fit_line(src ? src : "", dy, PH_BAND, max, min,
+                                    buf, sizeof(buf), &whole);
+    const lv_font_t *want = font_of(t);
+    if (lv_obj_get_style_text_font(o, LV_PART_MAIN) != want) {
+        lv_obj_set_style_text_font(o, want, 0);
+    }
+    set_text_ours(o, buf);
 }
 
 /* A LINE TOO LONG FOR ITS PLACE SCROLLS; IT IS NOT CUT.
@@ -1293,8 +1463,139 @@ static void page_pop(lv_obj_t *o, int32_t full)
     keeper_settle(o);
 }
 
+/* THE STORY PAGE HAS TWO SHAPES: A LIST AND A GRID.
+ *
+ * The quick settings are four tiles in a square (see pharos_hud_tiles). They
+ * are the story page's own four cards and the row zones under them, laid out
+ * again, rather than a second set of widgets: this device has about 15 KB of
+ * internal memory to spare and a page of objects is not a small thing to ask
+ * of it. Nothing here runs unless the shape changes, so a page that repaints
+ * twenty times a second pays for one comparison. */
+#define TILE_W    182
+#define TILE_H    114
+#define TILE_GAP  10
+#define TILE_Y0   10    /* the grid's centre, under the title and its line */
+#define STORY_KICK_OY (-13) /* a list row: its kind, above...  */
+#define STORY_NAME_OY 9     /* ...its name                      */
+#define STORY_PAD     22    /* from the card's edge to its text */
+#define STORY_AGE_W   74    /* "2m ago", "start"                */
+#define STORY_CHEV_W  16
+#define TILE_PAD  16
+#define TILE_R    26
+_Static_assert(PHAROS_HUD_ROWS == PHAROS_HUD_TILES, "the tiles are the rows");
+
+#define TILE_LIT  56    /* of 255: the fill, over the tile's own colour */
+/* The story page's shape: STORY_TILES, or how many rows its list is laid
+ * out for. Four is the list as it was built. */
+#define STORY_TILES (-1)
+static int8_t s_st_shape = PHAROS_HUD_ROWS;
+static void row_press(lv_obj_t *card, bool on);
+
+/* A SHORT LIST SITS IN THE MIDDLE OF THE GLASS.
+ *
+ * A list of one finding was drawn in the first of four slots, at the top,
+ * with the lower half of the panel empty under it: the page looked as if
+ * the rest had failed to load. A list that is all on one page is laid out
+ * for the rows it has - one row across the middle, two either side of it,
+ * three about it - and each row takes the width the circle has there. A
+ * list that runs to a second page keeps its four slots, so a row does not
+ * move when the page turns.
+ *
+ * The row zones move with the cards, and a zone with no row is hidden: left
+ * where it was built it would lie over the rows that moved and answer for
+ * them. */
+static void story_layout(int shape)
+{
+    if (shape != STORY_TILES && (shape < 1 || shape > PHAROS_HUD_ROWS)) {
+        shape = PHAROS_HUD_ROWS;
+    }
+    if (s_st_shape == shape || !s_st_card[0]) return;
+    s_st_shape = (int8_t)shape;
+    const bool tiles = (shape == STORY_TILES);
+    const unsigned n = tiles ? PHAROS_HUD_ROWS : (unsigned)shape;
+    const int inner = TILE_W - 2 * TILE_PAD;
+    for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
+        lv_obj_t *const card = s_st_card[i];
+        row_press(card, false);
+        show(s_zone_row[i], s_zones_detail == 1 && i < n);
+        if (tiles) {
+            const int dx = ((i & 1u) ? 1 : -1) * (TILE_W + TILE_GAP) / 2;
+            const int dy = TILE_Y0 + ((i >> 1) ? 1 : -1) * (TILE_H + TILE_GAP) / 2;
+            lv_obj_set_size(card, TILE_W, TILE_H);
+            lv_obj_align(card, LV_ALIGN_CENTER, dx, dy);
+            lv_obj_set_style_radius(card, TILE_R, 0);
+            /* The bar becomes the fill: it is sized by pharos_hud_tiles. */
+            lv_obj_set_style_radius(s_st_bar[i], TILE_R, 0);
+            /* Laid over the tile, not painted instead of it: the tile still
+             * lights under a finger, and the fill lights with it. */
+            lv_obj_set_style_bg_opa(s_st_bar[i], TILE_LIT, 0);
+            lv_obj_set_size(s_st_bar[i], TILE_W, TILE_H);
+            lv_obj_align(s_st_bar[i], LV_ALIGN_LEFT_MID, 0, 0);
+
+            lv_obj_set_width(s_st_kick[i], inner);
+            lv_obj_align(s_st_kick[i], LV_ALIGN_TOP_LEFT, TILE_PAD, 15);
+            lv_obj_set_style_text_font(s_st_name[i], font_of(PS_TYPE_TITLE), 0);
+            lv_obj_set_size(s_st_name[i], inner,
+                            lv_font_get_line_height(font_of(PS_TYPE_TITLE)));
+            lv_obj_align(s_st_name[i], LV_ALIGN_TOP_LEFT, TILE_PAD, 37);
+            lv_obj_set_width(s_st_age[i], inner);
+            lv_obj_set_style_text_align(s_st_age[i], LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_align(s_st_age[i], LV_ALIGN_BOTTOM_LEFT, TILE_PAD, -15);
+            show(s_st_chev[i], false);
+
+            lv_obj_set_size(s_zone_row[i], TILE_W + TILE_GAP, TILE_H + TILE_GAP);
+            lv_obj_align(s_zone_row[i], LV_ALIGN_CENTER, dx, dy);
+        } else {
+            /* A slot past the end of a short list keeps its place in the
+             * full stack: it is hidden, and has to be somewhere. */
+            const bool used = (i < n);
+            const int dy = used ? row_dy_n(i, n) : row_dy_n(i, PHAROS_HUD_ROWS);
+            const int w = used ? row_w_n(i, n) : row_w(i);
+            /* THE CARDS FOLLOW THE GLASS; WHAT IS IN THEM DOES NOT.
+             *
+             * A wider card with its text at its own edge starts that text
+             * thirty pixels left of the row above, and a list whose lines
+             * start in two places reads as two lists. Every row's bar, text
+             * and chevron sit where the narrowest row's would: the card
+             * grows outwards past them. */
+            const int wmin = used ? row_w_n(0, n) : w;
+            const int in = (w - wmin) / 2;
+            s_st_txt_w[i] = (int16_t)(wmin - STORY_PAD - STORY_AGE_W - STORY_CHEV_W - 16);
+            /* A fact has no age and no chevron: its text starts in the
+             * shared column and may run on to its own card's edge. */
+            s_st_full_w[i] = (int16_t)(wmin + in - STORY_PAD - 14);
+            lv_obj_set_size(card, w, PS_CARD_H);
+            lv_obj_align(card, LV_ALIGN_CENTER, 0, dy);
+            lv_obj_set_style_radius(card, ROW_R, 0);
+            lv_obj_set_style_radius(s_st_bar[i], 3, 0);
+            lv_obj_set_style_bg_opa(s_st_bar[i], LV_OPA_COVER, 0);
+            /* A tile that was not lit hid it; a row always wears it. */
+            show(s_st_bar[i], true);
+            lv_obj_set_size(s_st_bar[i], 5, PS_CARD_H - 16);
+            lv_obj_align(s_st_bar[i], LV_ALIGN_LEFT_MID, 8 + in, 0);
+
+            lv_obj_set_width(s_st_kick[i], s_st_txt_w[i]);
+            lv_obj_align(s_st_kick[i], LV_ALIGN_LEFT_MID, STORY_PAD + in, STORY_KICK_OY);
+            lv_obj_set_style_text_font(s_st_name[i], font_of(PS_TYPE_BODY), 0);
+            lv_obj_set_size(s_st_name[i], s_st_txt_w[i],
+                            lv_font_get_line_height(font_of(PS_TYPE_BODY)));
+            lv_obj_align(s_st_name[i], LV_ALIGN_LEFT_MID, STORY_PAD + in, STORY_NAME_OY);
+            lv_obj_set_width(s_st_age[i], STORY_AGE_W);
+            lv_obj_set_style_text_align(s_st_age[i], LV_TEXT_ALIGN_RIGHT, 0);
+            lv_obj_align(s_st_age[i], LV_ALIGN_RIGHT_MID, -(STORY_CHEV_W + 10) - in, 0);
+            lv_obj_align(s_st_chev[i], LV_ALIGN_RIGHT_MID, -10 - in, 0);
+
+            lv_obj_set_size(s_zone_row[i], ROW_W_MAX + 12, PS_CARD_H + PS_CARD_GAP);
+            lv_obj_align(s_zone_row[i], LV_ALIGN_CENTER, 0, dy);
+        }
+    }
+}
+
 static void page_show(hud_page_t want)
 {
+    /* The row zones belong to the detail page as well: no page but the
+     * tiles' own may find them laid out as a square. */
+    if (want != PAGE_STORY) story_layout(PHAROS_HUD_ROWS);
     if (want == s_current) return;
     for (unsigned i = 0; i < PAGE_N; i++) {
         show(s_page[i], i == (unsigned)want);
@@ -1386,12 +1687,67 @@ static bool s_long_fired;
  * the START pill has a drawn body to light; everywhere else the zone is
  * invisible and there is nothing to show, which is correct - a quadrant of
  * the screen is not a button and must not flash like one. */
+/* A ROW ANSWERS THE FINGER BEFORE IT ANSWERS THE TAP.
+ *
+ * The rows are the one place on this glass where the thing under the finger
+ * IS a drawn object, and they said nothing until the page behind them had
+ * been built and shown - a tenth of a second on a quick page, most of a
+ * second when the tap starts a detector. A row that lights the instant it is
+ * touched is what tells the hand it found the row.
+ *
+ * The lit colour is the card's own, lifted towards white, so a tinted
+ * finding stays the colour of its verdict. It is worn as the card's PRESSED
+ * state rather than written over its colour: the page repaints twenty times
+ * a second and would put the old colour straight back (see set_bg). */
+#define HUD_PRESS_LIFT 44 /* of 255 towards white */
+
+static lv_obj_t *row_card(const lv_obj_t *zone)
+{
+    for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
+        if (zone != s_zone_row[i]) continue;
+        if (s_current == PAGE_STORY)  return s_st_card[i];
+        if (s_current == PAGE_DETAIL) return s_d_card[i];
+        return NULL;
+    }
+    return NULL;
+}
+
+static void row_press(lv_obj_t *card, bool on)
+{
+    if (!card) return;
+    if (!on) {
+        if (lv_obj_has_state(card, LV_STATE_PRESSED)) {
+            lv_obj_remove_state(card, LV_STATE_PRESSED);
+        }
+        return;
+    }
+    if (lv_obj_has_flag(card, LV_OBJ_FLAG_HIDDEN) ||
+        lv_obj_has_state(card, LV_STATE_PRESSED)) {
+        return;
+    }
+    const lv_color_t base = lv_obj_get_style_bg_color(card, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(card,
+                              lv_color_mix(lv_color_white(), base, HUD_PRESS_LIFT),
+                              LV_STATE_PRESSED);
+    lv_obj_add_state(card, LV_STATE_PRESSED);
+}
+
+/* Every row, not only the one the press began on: the page may have changed
+ * under the finger, and no card may be left lit. */
+static void rows_unpress(void)
+{
+    for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
+        row_press(s_st_card[i], false);
+        row_press(s_d_card[i], false);
+    }
+}
+
 static void press_event(lv_event_t *e)
 {
-    (void)e;
     if (s_b_go && !lv_obj_has_flag(s_b_go, LV_OBJ_FLAG_HIDDEN)) {
         lv_obj_set_style_bg_opa(s_b_go, 180, 0);
     }
+    row_press(row_card(lv_event_get_target_obj(e)), true);
 }
 
 static void release_event(lv_event_t *e)
@@ -1400,6 +1756,7 @@ static void release_event(lv_event_t *e)
     if (s_b_go) {
         lv_obj_set_style_bg_opa(s_b_go, LV_OPA_COVER, 0);
     }
+    rows_unpress();
 }
 
 static void long_event(lv_event_t *e)
@@ -1472,6 +1829,9 @@ static void gesture_event(lv_event_t *e)
     default: return;
     }
     log_touch("swipe", (unsigned)n);
+    /* A swipe that began on a row lit it. It is not a press on that row any
+     * more, and the page under the finger is about to be another one. */
+    rows_unpress();
     s_nav_cb(n);
     /* Without this the release after a swipe ALSO lands as a tap on
      * whichever zone the finger lifted from: one gesture, two actions. */
@@ -1987,11 +2347,9 @@ bool pharos_hud_create(void)
             /* The detail page's own row geometry - see s_zone_row. */
             const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP)
                          + PS_CARD_H / 2 + 8;
-            const int16_t half = pr_chord_halfwidth(PR_SAFE_R,
-                (int16_t)(dy >= 0 ? dy + PS_CARD_H / 2 : dy - PS_CARD_H / 2));
-            const int w = (half - 6) * 2;
+            const int w = row_w(i);
             s_st_card[i] = mk_surface(p, w, PS_CARD_H, 0, dy, C_TRACK2,
-                                      LV_OPA_COVER, 16);
+                                      LV_OPA_COVER, 18);
             s_st_bar[i] = mk_surface(s_st_card[i], 5, PS_CARD_H - 16, 0, 0,
                                      C_ACCENT, LV_OPA_COVER, 3);
             lv_obj_align(s_st_bar[i], LV_ALIGN_LEFT_MID, 8, 0);
@@ -2007,8 +2365,10 @@ bool pharos_hud_create(void)
             s_st_kick[i] = lv_label_create(s_st_card[i]);
             s_st_name[i] = lv_label_create(s_st_card[i]);
             lv_obj_t *const two[2] = { s_st_kick[i], s_st_name[i] };
-            const ps_type_t ty[2] = { PS_TYPE_MICRO, PS_TYPE_LABEL };
-            const int oy[2] = { -11, 10 };
+            /* The name is what the row is for, and is set a step larger
+             * than everything around it. */
+            const ps_type_t ty[2] = { PS_TYPE_MICRO, PS_TYPE_BODY };
+            const int oy[2] = { STORY_KICK_OY, STORY_NAME_OY };
             for (unsigned k = 0; k < 2; k++) {
                 lv_obj_remove_flag(two[k], LV_OBJ_FLAG_SCROLLABLE);
                 lv_obj_remove_flag(two[k], LV_OBJ_FLAG_CLICKABLE);
@@ -2038,9 +2398,9 @@ bool pharos_hud_create(void)
             lv_obj_align(s_st_age[i], LV_ALIGN_RIGHT_MID, -(chev_w + 10), 0);
             s_st_chev[i] = lv_label_create(s_st_card[i]);
             lv_obj_remove_flag(s_st_chev[i], LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_style_text_font(s_st_chev[i], font_of(PS_TYPE_LABEL), 0);
+            lv_obj_set_style_text_font(s_st_chev[i], font_of(PS_TYPE_BODY), 0);
             lv_obj_set_style_text_color(s_st_chev[i], lv_color_hex(C_DIMMER), 0);
-            lv_label_set_text(s_st_chev[i], ">");
+            lv_label_set_text(s_st_chev[i], HUD_CHEVRON);
             lv_obj_align(s_st_chev[i], LV_ALIGN_RIGHT_MID, -10, 0);
             show(s_st_card[i], false);
         }
@@ -2056,7 +2416,7 @@ bool pharos_hud_create(void)
         float_start(s_st_keeper);
         s_st_e1 = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_STORY_E1_Y, "Nothing yet");
         s_st_e2 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_STORY_E2_Y,
-                           "I'm listening, and I'll");
+                           "I\xE2\x80\x99m listening, and I\xE2\x80\x99ll");
         s_st_e3 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_STORY_E2_Y + 24,
                            "tell you the moment I do.");
     }
@@ -2077,13 +2437,8 @@ bool pharos_hud_create(void)
         for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
             const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP)
                          + PS_CARD_H / 2 + 8;
-            /* The card is as wide as the circle allows at ITS OWN offset -
-             * not the screen width. Sizing every card the same is how the
-             * top and bottom ones end up with their corners off the glass. */
-            const int16_t half = pr_chord_halfwidth(PR_SAFE_R,
-                (int16_t)(dy >= 0 ? dy + PS_CARD_H / 2 : dy - PS_CARD_H / 2));
-            const int w = (half - 6) * 2;
-            s_d_card[i]  = mk_surface(p, w, PS_CARD_H, 0, dy, C_TRACK2, LV_OPA_COVER, 14);
+            const int w = row_w(i);
+            s_d_card[i]  = mk_surface(p, w, PS_CARD_H, 0, dy, C_TRACK2, LV_OPA_COVER, 18);
 
             /* THE TEXT IS A CHILD OF ITS CARD, AND THAT IS THE WHOLE FIX.
              *
@@ -2111,7 +2466,16 @@ bool pharos_hud_create(void)
              * contract can carry. */
             const int pad = 12;
             const int val_w = 104;
-            const int lab_w = w - val_w - pad * 2 - 8;
+            /* One set of columns for all four rows (see story_layout): a
+             * table whose columns move with the width of each row is not
+             * a table. */
+            const int wmin = row_w(0);
+            const int in = (w - wmin) / 2;
+            const int lab_w = wmin - val_w - pad * 2 - 8;
+            s_d_lab_w[i] = (int16_t)lab_w;
+            s_d_inset[i] = (int16_t)in;
+            s_d_mid[i] = 0;
+            s_d_mid_x[i] = 0;
 
             s_d_left[i] = lv_label_create(s_d_card[i]);
             lv_obj_remove_flag(s_d_left[i], LV_OBJ_FLAG_SCROLLABLE);
@@ -2138,18 +2502,18 @@ bool pharos_hud_create(void)
             lv_label_set_long_mode(s_d_left[i], LV_LABEL_LONG_SCROLL_CIRCULAR);
             lv_obj_set_style_text_align(s_d_left[i], LV_TEXT_ALIGN_LEFT, 0);
             lv_label_set_text(s_d_left[i], "");
-            lv_obj_align(s_d_left[i], LV_ALIGN_LEFT_MID, pad, 0);
+            lv_obj_align(s_d_left[i], LV_ALIGN_LEFT_MID, pad + in, 0);
 
             /* A control announces itself twice: an accent stripe down the
              * leading edge, and a chevron where a value that can change
              * lives. Both are children of the card, so neither can drift. */
             s_d_stripe[i] = mk_surface(s_d_card[i], 4, PS_CARD_H - 18, 0, 0,
                                        C_ACCENT, LV_OPA_COVER, 2);
-            lv_obj_align(s_d_stripe[i], LV_ALIGN_LEFT_MID, 5, 0);
+            lv_obj_align(s_d_stripe[i], LV_ALIGN_LEFT_MID, 5 + in, 0);
             show(s_d_stripe[i], false);
 
-            s_d_chev[i] = mk_label(s_d_card[i], PS_TYPE_LABEL, C_ACCENT, 0, 0, ">");
-            lv_obj_align(s_d_chev[i], LV_ALIGN_RIGHT_MID, -12, 0);
+            s_d_chev[i] = mk_label(s_d_card[i], PS_TYPE_BODY, C_ACCENT, 0, 0, HUD_CHEVRON);
+            lv_obj_align(s_d_chev[i], LV_ALIGN_RIGHT_MID, -12 - in, 0);
             show(s_d_chev[i], false);
 
             s_d_right[i] = lv_label_create(s_d_card[i]);
@@ -2169,7 +2533,7 @@ bool pharos_hud_create(void)
             lv_label_set_text(s_d_right[i], "");
             /* Clear of the chevron, not merely beside it: at -12 the
              * value and the chevron rendered as one token, "Beacon>". */
-            lv_obj_align(s_d_right[i], LV_ALIGN_RIGHT_MID, -pad - 20, 0);
+            lv_obj_align(s_d_right[i], LV_ALIGN_RIGHT_MID, -pad - 20 - in, 0);
         }
         s_d_page  = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PS_Y_PAGE, "");
         s_d_empty = mk_label(p, PS_TYPE_BODY, C_DIMMER, 0, 0, "Nothing found yet");
@@ -2223,12 +2587,22 @@ bool pharos_hud_create(void)
          * screen in the guide: it is the key to every other screen. */
         {
             const uint32_t v[4] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
+            /* THE KEY SITS IN THE MIDDLE OF ITS SPACE, BOTH WAYS.
+             *
+             * It began at -58 with a pitch of 46, so its last row ended five
+             * pixels above the sentence beneath it and sixty below the
+             * title; and its swatches stood at -112 with the words running
+             * right from -72, so the block was forty pixels left of centre
+             * with nothing to its right. The longest meaning is about 125 px
+             * at LABEL: swatch, gap and words are 187 px together, and that
+             * is what is centred. The rows share the room between the title
+             * and the first line evenly. */
             for (unsigned i = 0; i < 4; i++) {
-                const int dy = -58 + (int)i * 46;
-                s_g_swatch[i] = mk_surface(p, 44, 34, -112, dy, v[i],
+                const int dy = -84 + (int)i * 44;
+                s_g_swatch[i] = mk_surface(p, 44, 34, -72, dy, v[i],
                                            LV_OPA_COVER, 10);
-                s_g_sw_txt[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 26, dy, "");
-                lv_obj_set_width(s_g_sw_txt[i], 196);
+                s_g_sw_txt[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 43, dy, "");
+                lv_obj_set_width(s_g_sw_txt[i], 150);
                 lv_label_set_long_mode(s_g_sw_txt[i], LV_LABEL_LONG_DOT);
                 lv_obj_set_style_text_align(s_g_sw_txt[i], LV_TEXT_ALIGN_LEFT, 0);
                 show(s_g_swatch[i], false);
@@ -2295,9 +2669,14 @@ bool pharos_hud_create(void)
     for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
         const int stack = PHAROS_HUD_ROWS * PS_CARD_H + (PHAROS_HUD_ROWS - 1) * PS_CARD_GAP;
         const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP) + PS_CARD_H / 2 + 8;
-        s_zone_row[i] = mk_zone(scr, 380, PS_CARD_H + PS_CARD_GAP, 0, dy, row_event, i);
+        s_zone_row[i] = mk_zone(scr, ROW_W_MAX + 12, PS_CARD_H + PS_CARD_GAP, 0, dy, row_event, i);
         show(s_zone_row[i], false);
     }
+    /* The story page was built as four plain rows; lay it out once, now
+     * that the zones it moves exist, so its columns are set by the same
+     * code that will set them every time its shape changes. */
+    s_st_shape = 0;
+    story_layout(PHAROS_HUD_ROWS);
     /* THE BUTTON THAT COULD NOT BE PRESSED.
      *
      * START is drawn at dy +130 and is 56 tall, so it occupies +102..+158.
@@ -2884,7 +3263,7 @@ void pharos_hud_browse(const char *name, const char *summary, const char *team,
     set_text(s_b_l2, l2);
 
     char pos[40];
-    snprintf(pos, sizeof pos, "%s - %u of %u", team ? team : "",
+    snprintf(pos, sizeof pos, "%s \xC2\xB7 %u of %u", team ? team : "",
              index + 1u, total);
     set_text(s_b_pos, pos);
 
@@ -2904,14 +3283,16 @@ void pharos_hud_story(const char *title, const char *summary,
 {
     if (!s_built) return;
     page_show(PAGE_STORY);
-    toast_tick();
     if (n > PHAROS_HUD_ROWS) n = PHAROS_HUD_ROWS;
+    story_layout((pages <= 1u && n >= 1u) ? (int)n : PHAROS_HUD_ROWS);
+    toast_tick();
     const bool empty = (n == 0 && page == 0);
     /* The same page serves WHAT I FOUND, the quick settings and the
      * detector list - one card design, one set of touch targets. */
-    set_line_fit(s_st_title, PH_STORY_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
-                 title ? title : "What I found");
+    set_title_fit(s_st_title, PH_STORY_TITLE_Y, title ? title : "What I found");
 
+    /* Not through the typesetter: on WHO AND WHAT this line is the name of
+     * the thing, which is drawn as it was heard. */
     set_line_fit(s_st_sum, PH_STORY_SUM_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
                  summary ? summary : "");
     show(s_st_sum, !empty);
@@ -2941,7 +3322,7 @@ void pharos_hud_story(const char *title, const char *summary,
         foot[0] = '\0';
     }
     set_text(s_st_foot, foot);
-    set_text(s_st_hint, hint ? hint
+    set_text_ours(s_st_hint, hint ? hint
                         : empty ? "hold to go back" : "tap one for the full story");
     lv_obj_align(s_st_hint, LV_ALIGN_CENTER, 0,
                  empty ? PH_STORY_HINT_Y : PH_STORY_HINT_Y);
@@ -2956,6 +3337,52 @@ void pharos_hud_story(const char *title, const char *summary,
         s_st_mood = m;
         pharos_keeper_show(s_st_keeper, PH_KEEPER_VIEW_STORY, m);
     }
+}
+
+/* ---- QUICK SETTINGS ---------------------------------------------------- */
+
+void pharos_hud_tiles(const char *title, const char *summary,
+                      const struct pharos_hud_tile tiles[PHAROS_HUD_TILES],
+                      const char *hint)
+{
+    if (!s_built || !tiles) return;
+    page_show(PAGE_STORY);
+    story_layout(STORY_TILES);
+    toast_tick();
+    set_title_fit(s_st_title, PH_STORY_TITLE_Y, title ? title : "");
+    set_line_fit_ours(s_st_sum, PH_STORY_SUM_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                      summary ? summary : "");
+    show(s_st_sum, true);
+    for (unsigned i = 0; i < PHAROS_HUD_TILES; i++) {
+        const struct pharos_hud_tile *t = &tiles[i];
+        const uint32_t c = t->rgb;
+        const unsigned lit = t->lit > 100u ? 100u : t->lit;
+        show(s_st_card[i], true);
+        set_bg(s_st_card[i], ps_tint(c, 13));
+        /* THE FILL. A level reads as a level: the lit part of the tile is
+         * as wide as the setting is high. It is never narrower than its own
+         * rounded ends, or a low level would be drawn as a sliver. */
+        show(s_st_bar[i], lit > 0u);
+        if (lit > 0u) {
+            int w = (int)(TILE_W * lit / 100u);
+            if (w < 2 * TILE_R) w = 2 * TILE_R;
+            if (lv_obj_get_width(s_st_bar[i]) != w) {
+                lv_obj_set_width(s_st_bar[i], w);
+            }
+            set_bg(s_st_bar[i], c);
+        }
+        set_text(s_st_kick[i], t->label ? t->label : "");
+        set_fg(s_st_kick[i], c);
+        set_text_ours(s_st_name[i], t->value ? t->value : "");
+        set_text_ours(s_st_age[i], t->note ? t->note : "");
+    }
+    set_text(s_st_foot, "");
+    set_text_ours(s_st_hint, hint ? hint : "");
+    show(s_st_keeper, false);
+    show(s_st_e1, false);
+    show(s_st_e2, false);
+    show(s_st_e3, false);
+    show(s_st_foot, false);
 }
 
 /* ---- CARD ------------------------------------------------------------- */
@@ -2989,8 +3416,17 @@ void pharos_hud_card(const struct pharos_hud_card *c)
     }
     set_line_scroll(s_c_title, PH_CARD_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
                     c->title ? c->title : "");
-    set_line_fit(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
-                 c->when ? c->when : "");
+    /* This line is the device's own words, except when it is "on <network>,
+     * channel 6": a name is drawn as it was heard, and a network called
+     * "Bob's - 5G" is not ours to give a better apostrophe. The page that
+     * composed the line knows which it is. */
+    if (c->when_heard) {
+        set_line_fit(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                     c->when ? c->when : "");
+    } else {
+        set_line_fit_ours(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                          c->when ? c->when : "");
+    }
 
     /* MORE TO SAY THAN FOUR LINES HOLD: THE TEXT TURNS ITS OWN PAGE.
      *
@@ -3005,25 +3441,34 @@ void pharos_hud_card(const struct pharos_hud_card *c)
                                &lines[0][0], CARD_PAGES * CARD_LINES,
                                (unsigned)sizeof lines[0]);
     const unsigned pages = n ? (n + CARD_LINES - 1u) / CARD_LINES : 1u;
+    /* The pages share the lines evenly. Five lines used to turn as four and
+     * one, and the second page was "manage it." alone on the glass, which
+     * reads as a broken screen; three and two reads as a sentence. */
+    const unsigned per = n ? (n + pages - 1u) / pages : CARD_LINES;
     const unsigned page = (pages > 1u)
         ? (unsigned)((lv_tick_get() / CARD_PAGE_MS) % pages) : 0u;
     for (unsigned i = 0; i < CARD_LINES; i++) {
-        const unsigned at = page * CARD_LINES + i;
-        if (at >= n) {
+        const unsigned at = page * per + i;
+        if (i >= per || at >= n) {
             set_text(s_c_line[i], "");
             continue;
         }
-        if (i == CARD_LINES - 1u && page + 1u < pages) {
+        if (i == per - 1u && page + 1u < pages) {
+            /* A page that ends on a full stop and has another behind it
+             * was drawn "radio...." - the sentence's own stop and then the
+             * mark for more. The mark replaces the stop. */
             char more[CARD_CAP + 8];
-            snprintf(more, sizeof more, "%s...", lines[at]);
+            size_t ln = strlen(lines[at]);
+            while (ln && (lines[at][ln - 1] == '.' || lines[at][ln - 1] == ' ')) ln--;
+            snprintf(more, sizeof more, "%.*s\xE2\x80\xA6", (int)ln, lines[at]);
             set_text(s_c_line[i], more);
         } else {
             set_text(s_c_line[i], lines[at]);
         }
     }
     const bool act = c->action && c->action[0];
-    set_line_fit(s_c_hint, PH_CARD_HINT_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
-                 (!act && c->hint) ? c->hint : "");
+    set_line_fit_ours(s_c_hint, PH_CARD_HINT_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                      (!act && c->hint) ? c->hint : "");
     show(s_c_act, act);
     show(s_c_act_txt, act);
     show(s_zone_act, act);
@@ -3102,6 +3547,17 @@ void pharos_hud_detail(const char *lens, const char *head_left,
     if (n > PHAROS_HUD_ROWS) n = PHAROS_HUD_ROWS;
     show(s_d_empty, n == 0);
 
+    /* How much room the value column needs on this page, where a row has a
+     * middle column to keep clear of it. Counted, not measured: the page
+     * repaints twenty times a second. */
+    int val_room = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (!rows[i].mid[0]) continue;
+        const int room = (int)strlen(rows[i].right) * D_CHAR_W;
+        if (room > val_room) val_room = room;
+    }
+    if (val_room < 24) val_room = 24;
+
     for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
         const bool have = (i < n);
         show(s_d_card[i], have);
@@ -3126,7 +3582,36 @@ void pharos_hud_detail(const char *lens, const char *head_left,
                               rows[i].tone == PHAROS_TONE_BAD);
         show(s_d_stripe[i], act || finding);
         set_bg(s_d_stripe[i], act ? C_ACCENT : tc);
-        show(s_d_chev[i], act);
+        const bool mid = !act && rows[i].mid[0];
+        /* The middle column stands clear of the widest value on the page,
+         * the same distance on every row, so it is a column. */
+        const int mid_x = mid ? -(D_VAL_X + val_room + D_MID_GAP) - s_d_inset[i]
+                              : -12 - s_d_inset[i];
+        if (s_d_mid[i] != (mid ? 1 : 0)) {
+            s_d_mid[i] = mid ? 1 : 0;
+            lv_obj_set_style_text_font(s_d_chev[i],
+                                       font_of(mid ? PS_TYPE_LABEL : PS_TYPE_BODY), 0);
+        }
+        if (s_d_mid_x[i] != (int16_t)mid_x) {
+            s_d_mid_x[i] = (int16_t)mid_x;
+            lv_obj_align(s_d_chev[i], LV_ALIGN_RIGHT_MID, mid_x, 0);
+        }
+        {
+            /* The name gives up what the middle column takes. */
+            int lw = s_d_lab_w[i];
+            if (mid) {
+                const int taken = D_VAL_X + val_room + D_MID_GAP + D_MID_W + 8;
+                const int had = 104 + 12 + 8 + 12; /* value box, pads, gap */
+                if (taken > had) lw -= taken - had;
+                if (lw < 60) lw = 60;
+            }
+            if (lv_obj_get_width(s_d_left[i]) != lw) {
+                lv_obj_set_width(s_d_left[i], lw);
+            }
+        }
+        set_text(s_d_chev[i], mid ? rows[i].mid : HUD_CHEVRON);
+        set_fg(s_d_chev[i], mid ? C_DIM : C_ACCENT);
+        show(s_d_chev[i], act || mid);
         set_fg(s_d_right[i],
                (act && rows[i].tone == PHAROS_TONE_NEUTRAL) ? C_ACCENT : tc);
         /* The focused row lifts rather than outlines: a border on a rounded
@@ -3137,7 +3622,7 @@ void pharos_hud_detail(const char *lens, const char *head_left,
     }
 
     char pg[24];
-    if (pages > 1u) snprintf(pg, sizeof pg, "%u / %u", page + 1u, pages);
+    if (pages > 1u) snprintf(pg, sizeof pg, "page %u of %u", page + 1u, pages);
     else            pg[0] = '\0';
     set_text(s_d_page, pg);
     (void)openable;
@@ -3217,8 +3702,8 @@ void pharos_hud_battery(uint8_t pct, bool charging, bool present, bool approx,
         /* A tilde is the whole apology: the pack voltage disagrees with the
          * gauge, so this is the gauge's opinion and not a measurement.
          *
-         * The bolt is LVGL's own symbol, which the built-in Montserrat faces
-         * carry. It was checked ON THE GLASS before being trusted, because a
+         * The bolt is LVGL's own symbol, which tools/fonts/build_fonts.py
+         * merges into every face. It was checked ON THE GLASS before being trusted, because a
          * glyph the font does not have renders as an empty box and "is it
          * charging" is exactly the question that must not be answered by a
          * box - which is why this used to spell out "CHG". */
@@ -3348,8 +3833,16 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
             pharos_keeper_show(s_g_keeper, PH_KEEPER_VIEW_GUIDE, m);
         }
     }
-    set_text_fit(s_g_l1, PS_TYPE_BODY, PS_Y_GUIDE_L1, g->line1);
-    set_text_fit(s_g_l2, PS_TYPE_BODY, PS_Y_GUIDE_L2, g->line2);
+    /* The guide is the device talking, so its apostrophes are real ones.
+     * Typeset first and fitted second: nothing here is near its limit, and
+     * the fit must see the string that is drawn. */
+    {
+        char l1[96], l2[96];
+        ps_typeset(g->line1 ? g->line1 : "", l1, sizeof l1);
+        ps_typeset(g->line2 ? g->line2 : "", l2, sizeof l2);
+        set_text_fit(s_g_l1, PS_TYPE_BODY, PS_Y_GUIDE_L1, l1);
+        set_text_fit(s_g_l2, PS_TYPE_BODY, PS_Y_GUIDE_L2, l2);
+    }
     set_text_fit(s_g_hint, PS_TYPE_LABEL, PS_Y_GUIDE_HINT, g->hint);
 
     /* Progress. Ten is the most the strip can hold at a legible spacing; a
@@ -3511,5 +4004,9 @@ void pharos_hud_story(const char *t, const char *s,
                       const struct pharos_hud_story_row *r, unsigned n,
                       unsigned p, unsigned ps, uint8_t m, const char *h)
 { (void)t; (void)s; (void)r; (void)n; (void)p; (void)ps; (void)m; (void)h; }
+void pharos_hud_tiles(const char *t, const char *s,
+                      const struct pharos_hud_tile tl[PHAROS_HUD_TILES],
+                      const char *h)
+{ (void)t; (void)s; (void)tl; (void)h; }
 
 #endif /* ESP_PLATFORM */

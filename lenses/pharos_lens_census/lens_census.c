@@ -614,10 +614,10 @@ static bool k_census_row(unsigned index, struct pharos_lens_row *out)
         } else {
             snprintf(name, sizeof(name), "%.14s", ap->ssid);
         }
-        /* Padded AND truncated to 14: the pad keeps the columns aligned down
-         * the page, and without the precision a long SSID would push the
-         * channel and level off the end of the row. */
-        snprintf(out->left, sizeof(out->left), "%-14.14s c%-2u %d", name,
+        /* The name alone, then the channel and the level in the middle
+         * column, where they line up down the page. */
+        snprintf(out->left, sizeof(out->left), "%s", name);
+        snprintf(out->mid, sizeof(out->mid), "c%u %d",
                  (unsigned)ap->channel, (int)ap->rssi);
         snprintf(out->right, sizeof(out->right), "%s", pc_grade_name(v->grade));
 
@@ -884,8 +884,8 @@ static const pharos_lens_t k_census = {
     .ingest = census_ingest,
     .display = k_census_display,
     .row = k_census_row,
-    .row_head_left = "NETWORK, CH",
-    .row_head_right = "GRADE",
+    .row_head_left = "NETWORK",
+    .row_head_right = "CH, dBm, GRADE",
     .row_expand = k_census_expand,
 };
 

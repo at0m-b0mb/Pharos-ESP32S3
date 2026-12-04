@@ -596,11 +596,11 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
         out->headline = ((out->notes & PF_NOTE_STANDING) &&
                          !(out->families & (PF_FAM_VOLUME | PF_FAM_EPHEMERAL)))
                             ? "A fixed list of made-up network names is on the air"
-                            : "Network names are churning - stay on this screen to confirm";
+                            : "Network names are churning: stay on this screen to confirm";
         break;
     case PF_BAND_BUSY:
         out->headline = (out->notes & PF_NOTE_URBAN)
-                            ? "Many networks, but they persist - a busy place, not a flood"
+                            ? "Many networks, but they persist: a busy place, not a flood"
                             : "More names than usual, nothing yet that says attack";
         break;
     case PF_BAND_QUIET:
@@ -632,7 +632,7 @@ const char *pf_band_advice(pf_band_t band)
                "Density is not an attack.";
     case PF_BAND_SUSPICIOUS:
         return "Names are appearing and vanishing. Stay on this screen a "
-               "minute to be sure they never beacon again - that is what a "
+               "minute to be sure they never beacon again: that is what a "
                "flood does.";
     case PF_BAND_FLOOD_LIKELY:
         return "One radio is inventing network names faster than any place "

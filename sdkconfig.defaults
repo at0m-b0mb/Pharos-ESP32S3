@@ -178,17 +178,9 @@ CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
 # longer reach its target. The panel repaints at 5 Hz here, so trading blend
 # speed for headroom costs nothing observable.
 CONFIG_LV_ATTRIBUTE_FAST_MEM_USE_IRAM=n
-CONFIG_LV_FONT_MONTSERRAT_12=y
-CONFIG_LV_FONT_MONTSERRAT_16=y
-CONFIG_LV_FONT_MONTSERRAT_18=y
-CONFIG_LV_FONT_MONTSERRAT_20=y
-CONFIG_LV_FONT_MONTSERRAT_22=y
-CONFIG_LV_FONT_MONTSERRAT_24=y
-CONFIG_LV_FONT_MONTSERRAT_26=y
-CONFIG_LV_FONT_MONTSERRAT_48=y
-CONFIG_LV_FONT_MONTSERRAT_28=y
-CONFIG_LV_FONT_MONTSERRAT_32=y
-CONFIG_LV_FONT_MONTSERRAT_36=y
+# The interface's type is Inter, generated into components/pharos_ui/font by
+# tools/fonts/build_fonts.py. LVGL's built-in Montserrat sizes are left off:
+# only the 14 px default stays, for LVGL's own use.
 CONFIG_LV_USE_FONT_COMPRESSED=y
 # lv_scale draws the 24 bezel ticks; without it the HUD loses its instrument face.
 CONFIG_LV_USE_SCALE=y

@@ -620,7 +620,7 @@ static bool k_ward_display(struct pharos_lens_display *o)
         /* OUT OF RANGE IS NOT QUIET. Reporting "nothing is happening" about a
          * network the receiver cannot hear is the most dangerous sentence
          * this lens could produce. */
-        snprintf(o->why, sizeof(o->why), "%s", "not heard yet - are you in range?");
+        snprintf(o->why, sizeof(o->why), "%s", "not heard yet: are you in range?");
         snprintf(o->advice, sizeof(o->advice), "%s",
                  "Nothing heard from it. Move closer to be sure.");
         o->has_score = false;

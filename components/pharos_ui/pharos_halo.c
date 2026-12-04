@@ -404,7 +404,10 @@ ph_prop_t ph_prop_of(unsigned cat, const char *name)
         if (has_word(name, "jammed", "Jam"))        return PH_PROP_JAM;
         if (has_word(name, "handshake", "Harvest")) return PH_PROP_HARVEST;
         if (has_word(name, "changed", "Changed"))   return PH_PROP_CHANGED;
-        if (has_word(name, "inaudible", "Whisper")) return PH_PROP_WHISPER;
+        /* "tracking tone" is the name now; "inaudible" was, and an entry
+         * noted before the change is still an entry. */
+        if (has_word(name, "tracking tone", "Whisper") ||
+            has_word(name, "inaudible", "Inaudible")) return PH_PROP_WHISPER;
         if (has_word(name, "radio", "Radio"))       return PH_PROP_TOOLBOX;
         return PH_PROP_ATTACK;
     case 4:  /* PCAT_TOOL */
@@ -696,10 +699,10 @@ ps_type_t ph_fit_line(const char *s, int16_t dy, int16_t r, ps_type_t max,
      * say so - a caller that wants to move the line somewhere wider needs to
      * know it was cut, and the old interface could not tell it.
      *
-     * The ellipsis is three ASCII dots, not U+2026. The device's font is
-     * subset and a missing glyph draws as a box, which looks like corruption
-     * rather than truncation; an SSID with one in it was reported as a bug
-     * once already. */
+     * The ellipsis is three ASCII dots here, because this is the layer the
+     * host suite and the console read; the glass sets its own lines with a
+     * real one (ps_typeset). The cut itself never lands inside a character:
+     * a name is as likely to be UTF-8 as not. */
     unsigned room = r ? ps_capacity(min, dy, r) : ph_band_capacity(min, dy);
     if (room >= cap) {
         room = cap - 1;
@@ -708,13 +711,14 @@ ps_type_t ph_fit_line(const char *s, int16_t dy, int16_t r, ps_type_t max,
         /* No room even for the ellipsis: give back as much as there is. The
          * alternative is an empty string, which reads as "nothing to say"
          * when the truth is "no room to say it". */
-        const unsigned n = (room < len) ? room : len;
+        const unsigned n = ps_utf8_floor(s, (room < len) ? room : len);
         memcpy(out, s, n);
         out[n] = '\0';
         return min;
     }
-    memcpy(out, s, room - 3);
-    memcpy(out + room - 3, "...", 4);
+    const unsigned keep = ps_utf8_floor(s, room - 3);
+    memcpy(out, s, keep);
+    memcpy(out + keep, "...", 4);
     return min;
 }
 
@@ -1418,6 +1422,18 @@ const char *ph_todo_for(int cat)
     }
 }
 
+const char *ph_todo_for_find(int cat, const char *name)
+{
+    if (cat >= 0) {
+        switch (ph_prop_of((unsigned)cat, name)) {
+        case PH_PROP_WHISPER: return "close apps that listen";
+        case PH_PROP_CHANGED: return "check what has changed";
+        default: break;
+        }
+    }
+    return ph_todo_for(cat);
+}
+
 const char *ph_explain_for(int cat)
 {
     /* Each fits four lines of 26 characters - the card's text block. */
@@ -1566,10 +1582,10 @@ static const ph_check_t k_checks[] = {
       PH_PROP_CHANGED },
     { "wifi.census", "Weak networks",
       "I grade how hard each network near you would be to break into.",
-      PH_PROP_NONE },
+      PH_PROP_CENSUS },
     { "wifi.ward", "Guard one network",
       "I stay on the one network you choose and watch what is aimed at it.",
-      PH_PROP_NONE },
+      PH_PROP_WARD },
     { "wifi.probe", "What phones give away",
       "I show which saved network names the phones here are calling out.",
       PH_PROP_LEAK },
@@ -1584,13 +1600,13 @@ static const ph_check_t k_checks[] = {
       PH_PROP_WHISPER },
     { "net.roster", "Devices around you",
       "I list every device in range and what each one leaves exposed.",
-      PH_PROP_NONE },
+      PH_PROP_ROSTER },
     { "wifi.spectrum", "How busy the air is",
       "I show how much of each Wi-Fi channel is in use right now.",
-      PH_PROP_NONE },
+      PH_PROP_SPECTRUM },
     { "wifi.locate", "Find a transmitter",
       "Walk with me toward a flagged radio: hotter, colder, here.",
-      PH_PROP_NONE },
+      PH_PROP_LOCATE },
 };
 
 unsigned ph_check_count(void)
@@ -1610,6 +1626,25 @@ const ph_check_t *ph_check_of(const char *lens_id)
         if (strcmp(k_checks[i].id, lens_id) == 0) return &k_checks[i];
     }
     return NULL;
+}
+
+ph_prop_t ph_tool_prop_of(const char *lens_id)
+{
+    static const struct {
+        const char *id;
+        uint8_t prop;
+    } k_tools[] = {
+        { "sys.audit", PH_PROP_SYSTEM },
+        { "sys.survey", PH_PROP_SURVEY },
+        { "sys.ring", PH_PROP_RING },
+        { "sys.aegis", PH_PROP_AEGIS },
+        { "train.footprint", PH_PROP_FOOTPRINT },
+    };
+    if (!lens_id) return PH_PROP_NONE;
+    for (unsigned i = 0; i < sizeof k_tools / sizeof k_tools[0]; i++) {
+        if (strcmp(k_tools[i].id, lens_id) == 0) return (ph_prop_t)k_tools[i].prop;
+    }
+    return PH_PROP_NONE;
 }
 
 const char *ph_verdict_word(unsigned level)

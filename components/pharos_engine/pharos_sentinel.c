@@ -160,7 +160,7 @@ void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,
     if (!b || !b->adopted) {
         out->notes |= PS_NOTE_NO_BASELINE;
         out->band = PS_BAND_UNCHANGED;
-        out->headline = "No baseline adopted - nothing to compare against";
+        out->headline = "No baseline adopted: nothing to compare against";
         return;
     }
     if (!aps) {
@@ -397,7 +397,7 @@ void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,
     case PS_BAND_UNCHANGED:
     default:
         out->headline = (out->notes & PS_NOTE_BASELINE_CUT)
-                            ? "More radios here than the baseline holds - a new one would not show"
+                            ? "More radios here than the baseline holds: a new one would not show"
                             : "The estate looks as you left it";
         break;
     }
@@ -436,7 +436,7 @@ const char *ps_band_advice(ps_band_t band)
                "the way it was. This receiver hears one channel at a time, so "
                "that is a good sign rather than a guarantee.";
     case PS_BAND_DRIFT:
-        return "Small changes only - a radio moved channel, or something new "
+        return "Small changes only: a radio moved channel, or something new "
                "appeared. Normal for a live estate; worth skimming.";
     case PS_BAND_NOTABLE:
         return "Something changed that a defender should look at: a rename, a "

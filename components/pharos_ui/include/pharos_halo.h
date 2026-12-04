@@ -197,6 +197,21 @@ typedef enum {
     PH_PROP_HARVEST,  /* a padlock and its key being lifted              */
     PH_PROP_CHANGED,  /* an access point with a warning triangle         */
     PH_PROP_WHISPER,  /* a speaker and a tone nobody hears               */
+    /* One per check that finds no one thing - a grade, a guard, a list, a
+     * load, a direction - so its page has a picture too (see k_checks).
+     * None is an attack: ph_prop_of never returns these and
+     * ph_attack_advice has nothing to say about them. */
+    PH_PROP_CENSUS,   /* weak networks: an access point, a padlock open  */
+    PH_PROP_WARD,     /* guard one network: an access point and a shield */
+    PH_PROP_ROSTER,   /* devices around you: laptop, phone, speaker      */
+    PH_PROP_SPECTRUM, /* how busy the air is: a row of bars              */
+    PH_PROP_LOCATE,   /* find a transmitter: a handheld finder, a needle */
+    /* One per tool page - the lenses that are not checks (ph_tool_prop_of). */
+    PH_PROP_SYSTEM,   /* System: two cogs in mesh                        */
+    PH_PROP_SURVEY,   /* Survey: a folded map and a pin                  */
+    PH_PROP_RING,     /* Ring: a dial of eight places, some carried      */
+    PH_PROP_AEGIS,    /* Aegis: the findings on a clipboard, summed      */
+    PH_PROP_FOOTPRINT,/* Footprint: a boot print and how far it carries  */
     PH_PROP_N
 } ph_prop_t;
 ph_prop_t ph_prop_of(unsigned cat, const char *name);
@@ -246,6 +261,14 @@ typedef struct {
 const ph_check_t *ph_check_of(const char *lens_id);
 unsigned ph_check_count(void);
 const ph_check_t *ph_check_at(unsigned i);
+
+/* THE TOOLS HAVE A PICTURE TOO. A lens ph_check_of() has no row for - the
+ * settings, the survey, the ring editor, the ledger, the trainer - paints
+ * the same card as a check, and showed the domain's line glyph where every
+ * check shows a model. This is the picture for such a page, by lens id.
+ * PH_PROP_NONE for a check (its row carries its own), for a lens with no
+ * model yet and for NULL: the caller falls back to the glyph, as before. */
+ph_prop_t ph_tool_prop_of(const char *lens_id);
 
 /* THE ONE LADDER OF WORDS. Level 0..3 as the ring counts it; anything else
  * is "LISTENING", which is what a check that has not had a turn yet says
@@ -1008,6 +1031,16 @@ const char *ph_mood_name(ph_mood_t m);
  * the honest generic answer. Every string fits PH_HOME_SAY_W at
  * PS_TYPE_LABEL - test_halo.c measures them. */
 const char *ph_todo_for(int cat);
+
+/* THE SAME, FOR ONE FIND - because a category is wider than its advice.
+ *
+ * Everything the attack watches raise is filed under ATTACK, and the line
+ * for ATTACK is "stay off Wi-Fi here". Under a tone in the air that is the
+ * wrong thing to do about it and reads as the device not knowing what it
+ * found. Where the find's own picture (ph_prop_of) says the category's line
+ * does not apply, this gives the line that does; otherwise it is
+ * ph_todo_for(). Held to the same width by the same test. */
+const char *ph_todo_for_find(int cat, const char *name);
 /* The same, said at length for the alert card and the detail page: two or
  * three short sentences a person can act on. */
 const char *ph_explain_for(int cat);

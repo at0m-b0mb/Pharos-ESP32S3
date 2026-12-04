@@ -325,6 +325,8 @@ struct pharos_hud_card {
     uint32_t rgb;        /* the state colour: kicker, aura          */
     const char *title;
     const char *when;
+    uint8_t when_heard;  /* `when` carries a name from the air: draw
+                          * it as it was heard, with no typesetting   */
     const char *explain;
     const char *hint;    /* what a press does from here             */
     uint8_t mood;        /* ph_mood_t                               */
@@ -352,6 +354,28 @@ struct pharos_hud_story_row {
 void pharos_hud_story(const char *title, const char *summary,
                       const struct pharos_hud_story_row *rows, unsigned n,
                       unsigned page, unsigned pages, uint8_t mood,
+                      const char *hint);
+
+/* ---- QUICK SETTINGS -------------------------------------------------- */
+/* Four tiles, two by two, in the middle of the glass where the circle is
+ * widest. A list of four rows is as wide as its narrowest row, which on a
+ * round panel leaves the widest part of it empty; a square of tiles fits a
+ * circle the way a list never will.
+ *
+ * `lit` is how much of the tile is filled, 0..100: a level (brightness), or
+ * all of it for a thing that is on and none for a thing that is off. The
+ * tiles sit on the row zones, so a tap reports rows 0..3 reading across and
+ * then down. */
+#define PHAROS_HUD_TILES 4
+struct pharos_hud_tile {
+    const char *label;   /* "BRIGHTNESS"                              */
+    const char *value;   /* "50%", "On": short, it is set large       */
+    const char *note;    /* "tap for 75%": what a tap does, or why    */
+    uint32_t rgb;
+    uint8_t lit;         /* 0..100                                    */
+};
+void pharos_hud_tiles(const char *title, const char *summary,
+                      const struct pharos_hud_tile tiles[PHAROS_HUD_TILES],
                       const char *hint);
 
 /* The drawer card's picture: the detector's family (ph_domain_t). Set before

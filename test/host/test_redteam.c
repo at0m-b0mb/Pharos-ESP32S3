@@ -374,7 +374,7 @@ static void test_flood_the_urban_guard_is_load_bearing(void)
     CHECK_EQ(v.band, PF_BAND_BUSY);
     CHECK(v.notes & PF_NOTE_URBAN, "and it is named as density, not churn");
     CHECK(strcmp(v.headline,
-                 "Many networks, but they persist - a busy place, not a flood") == 0,
+                 "Many networks, but they persist: a busy place, not a flood") == 0,
           "an operator must be told it is a busy place, got \"%s\"", v.headline);
 }
 

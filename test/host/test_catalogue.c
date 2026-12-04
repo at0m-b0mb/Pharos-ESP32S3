@@ -374,7 +374,7 @@ static void test_the_headline_picks_what_matters(void)
     psg_headline(&b, PH_CONF_LOW, 0, line, sizeof(line));
     CHECK(strstr(line, "now") != NULL, "fresh should read as now: %s", line);
     psg_headline(&b, PH_CONF_LOW, 90ull * 1000000ull, line, sizeof(line));
-    CHECK(strstr(line, "1min ago") != NULL, "90s should be 1min: %s", line);
+    CHECK(strstr(line, "1m ago") != NULL, "90s should be 1m: %s", line);
     psg_headline(&b, PH_CONF_LOW, 7200ull * 1000000ull, line, sizeof(line));
     CHECK(strstr(line, "2h ago") != NULL, "7200s should be 2h: %s", line);
 

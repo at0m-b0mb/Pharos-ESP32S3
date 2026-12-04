@@ -256,7 +256,7 @@ static void attack_latch_tick(void)
         { "wifi.harvest",  "handshakes being taken" },
         { "wifi.sentinel", "this site has changed" },
         { "rf.rival",      "somebody else's radio" },
-        { "mic.whisper",   "an inaudible tracker" },
+        { "mic.whisper",   "a silent tracking tone" },
     };
     static uint64_t s_noted_ep_us[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
     static uint32_t s_noted_gen[sizeof(s_tower.w) / sizeof(s_tower.w[0])];

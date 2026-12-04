@@ -250,8 +250,118 @@ static void test_style_every_vocabulary_fits_its_field(void)
     }
 }
 
+/* THE TYPESETTER MAY CHANGE MARKS, NEVER WORDS, AND NEVER WIDEN A LINE.
+ *
+ * It runs on lines that were fitted before it saw them, so the one thing it
+ * must not do is make a line longer in glyphs. And it runs on UTF-8, so the
+ * other thing it must not do is hand back half a character. */
+static unsigned glyphs(const char *s)
+{
+    unsigned n = 0;
+    for (; *s; s++) {
+        if ((((unsigned char)*s) & 0xC0u) != 0x80u) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static bool utf8_whole(const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)s; *p; ) {
+        unsigned need = (*p < 0x80u) ? 0u : (*p >> 5) == 0x6u ? 1u
+                      : (*p >> 4) == 0xEu ? 2u : (*p >> 3) == 0x1Eu ? 3u : 99u;
+        if (need == 99u) {
+            return false;
+        }
+        p++;
+        while (need--) {
+            if ((*p & 0xC0u) != 0x80u) {
+                return false;
+            }
+            p++;
+        }
+    }
+    return true;
+}
+
+static void test_style_typeset(void)
+{
+    banner("style: the device's own lines are typeset, names are not its to touch");
+    char out[64];
+
+    ps_typeset("all quiet - 5 watching", out, sizeof out);
+    CHECK(strcmp(out, "all quiet \xC2\xB7 5 watching") == 0, "got '%s'", out);
+    ps_typeset("tap to read the rest...", out, sizeof out);
+    CHECK(strcmp(out, "tap to read the rest\xE2\x80\xA6") == 0, "got '%s'", out);
+    ps_typeset("I'm listening, and I'll", out, sizeof out);
+    CHECK(strcmp(out, "I\xE2\x80\x99m listening, and I\xE2\x80\x99ll") == 0,
+          "got '%s'", out);
+
+    /* What it must leave alone: a hyphen inside a word, a minus sign, a
+     * quote that is not inside a word, two dots, and anything not ASCII. */
+    static const char *const k_same[] = {
+        "receive-only", "-67 dBm", "'quoted'", "cut..", "a -b", "a- b",
+        "Caf\xC3\xA9 du Nord", "\xE5\xB0\x8F\xE6\x98\x8E WiFi", "",
+    };
+    for (unsigned i = 0; i < sizeof k_same / sizeof k_same[0]; i++) {
+        ps_typeset(k_same[i], out, sizeof out);
+        CHECK(strcmp(out, k_same[i]) == 0, "'%s' became '%s'", k_same[i], out);
+    }
+
+    /* Never wider than it was, over every way the marks can sit together. */
+    static const char *const k_mix[] = {
+        "a - b - c", "wait... - it's here", "...", " - ", "it's - it's...",
+        "seen 5s ago - MEDIUM certainty", "tap a row - more below",
+    };
+    for (unsigned i = 0; i < sizeof k_mix / sizeof k_mix[0]; i++) {
+        ps_typeset(k_mix[i], out, sizeof out);
+        CHECK(glyphs(out) <= glyphs(k_mix[i]), "'%s' grew to '%s'", k_mix[i], out);
+        CHECK(utf8_whole(out), "'%s' is not whole UTF-8", out);
+    }
+
+    /* A buffer too small for the line: every size must end on a whole
+     * character and inside the buffer. */
+    const char *const lng = "caf\xC3\xA9 - it's l\xC3\xA0... - \xE5\xB0\x8F";
+    for (unsigned sz = 1; sz <= 40; sz++) {
+        char small[41];
+        memset(small, 0x55, sizeof small);
+        ps_typeset(lng, small, sz);
+        CHECK(strlen(small) < sz, "size %u overran", sz);
+        CHECK(small[sz < sizeof small ? sz : sizeof small - 1] == 0x55 || sz == sizeof small,
+              "size %u wrote past its end", sz);
+        CHECK(utf8_whole(small), "size %u ends inside a character", sz);
+    }
+    ps_typeset(NULL, out, sizeof out);
+    CHECK(out[0] == '\0', "NULL should give an empty line");
+
+    banner("style: no cut lands inside a character");
+    const char *const name = "ab\xC3\xA9\xE5\xB0\x8F" "cd"; /* a b e-acute CJK c d */
+    static const unsigned k_want[] = { 0, 1, 2, 2, 4, 4, 4, 7, 8, 9 };
+    for (unsigned n = 0; n <= 9; n++) {
+        CHECK(ps_utf8_floor(name, n) == k_want[n], "floor(%u) = %u, want %u", n,
+              ps_utf8_floor(name, n), k_want[n]);
+    }
+    CHECK(ps_utf8_floor(NULL, 5) == 0, "NULL");
+
+    /* The wrap and the fit, handed a name that is all two-byte letters, at
+     * every width: whatever they cut, each line is whole. */
+    const char *const acc =
+        "\xC3\xA9\xC3\xA8\xC3\xAA\xC3\xAB\xC3\xA0\xC3\xA2\xC3\xA4\xC3\xB4"
+        "\xC3\xB6\xC3\xB9\xC3\xBB\xC3\xBC\xC3\xA7\xC3\xAF\xC3\xAE\xC3\xB1";
+    for (unsigned cap = 1; cap <= 34; cap++) {
+        enum { NL = 3, SZ = 40 };
+        char lines[NL][SZ];
+        const unsigned used = ps_wrap(acc, cap, &lines[0][0], NL, SZ);
+        for (unsigned i = 0; i < used; i++) {
+            CHECK(utf8_whole(lines[i]), "wrap at %u: line %u is not whole", cap, i);
+        }
+    }
+}
+
 void test_style(void)
 {
+    test_style_typeset();
     test_style_every_vocabulary_fits_its_field();
     test_style_advice_fits_the_advice_page();
     test_tone_limit_is_not_a_verdict();

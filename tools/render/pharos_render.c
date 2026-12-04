@@ -16,7 +16,7 @@
  * the panel's safe radius, so "does the UI fit on a circle" is a test result
  * rather than an opinion. See test/host/test_render.c.
  *
- *   make -C tools/render        # writes PNGs into assets/screens
+ *   make -C tools/render        # writes PNGs into build/render
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -806,7 +806,7 @@ static void screen_locate(const pl_verdict_t *v)
     screen_lumen_live("locate", "LOCATE", pl_trend_name(v->trend),
                       v->closeness, 0, det,
                       "signal is still climbing",
-                      "Warmer - keep going.",
+                      "Warmer: keep going.",
                       fam, 0x00u, h, false, PS_GOOD);
 }
 

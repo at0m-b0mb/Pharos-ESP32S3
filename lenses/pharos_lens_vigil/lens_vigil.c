@@ -368,7 +368,7 @@ static void vigil_evaluate(uint64_t now, uint32_t dt_ms)
         if (s_verdict.score > s_verdict.ceiling) {
             s_verdict.score = s_verdict.ceiling;
         }
-        s_verdict.headline = "seen repeatedly - but you have not moved";
+        s_verdict.headline = "seen repeatedly, but you have not moved";
         s_motion_gated = true;
     }
 
@@ -631,7 +631,7 @@ static bool check_display(struct pharos_lens_display *o)
     case 3:
         snprintf(o->band, sizeof(o->band), "TOO STILL");
         snprintf(o->advice, sizeof(o->advice),
-                 "Only %u steps - walk at least %u so I can tell what moves "
+                 "Only %u steps. Walk at least %u so I can tell what moves "
                  "with you.", (unsigned)s_chk_steps, CHECK_MIN_STEPS);
         o->has_alert = true;
         o->alert = 1;

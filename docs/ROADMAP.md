@@ -22,7 +22,7 @@ This page is written from the source, not from the plan. [CHANGELOG.md](../CHANG
 | The front page | The keeper, **What I found**, three levels of warning, one rule for what may interrupt, and an attack that is named, held and declared over. |
 | Naming things | A camera and surveillance catalogue checked row by row against the IEEE registry (`tools/check_catalogue.py`), attack hardware that announces itself, deauthentication tool signatures, tracker tags, and beacon clock skew. |
 | Drills | Eleven scripted attacks the device plays to its own detectors (`drill N` on the console). Footprint's button reaches the first six. Nothing is transmitted. |
-| The round screen | LVGL 9 on the 466 px AMOLED: touch (tap zones, four swipes, hold for home), a splash, pages that change in the dark and fade up, a screen saver, themes, rotation. |
+| The round screen | LVGL 9 on the 466 px AMOLED, set in Inter: touch (tap zones, four swipes, hold for home), a splash, pages that change in the dark and fade up, a screen saver, themes, rotation. |
 | The board | Battery level and charging from the AXP2101, stillness and steps from the QMI8658, chimes on the speaker, 18-21 kHz band levels from the microphone. |
 | Serial console | A receive-only REPL over USB: status, lens control, `drill`, `air`, `devices`, `screen dump` and the rest. |
 | Tests | The host suite (`make -C test/host` prints the count), two seeded fuzz harnesses under ASan and UBSan, and a CI firmware build on two ESP-IDF versions. |
@@ -57,7 +57,6 @@ In this order.
 1. **Wi-Fi checks that need one frame.** A receiver passing through a channel hears a few frames and moves on. Signatures that can be read from a single frame suit that; rates and patterns do not.
 2. **More things it can name**, including aircraft broadcasting Remote ID.
 3. **Kept lists and an event log.** This is where the report writer, the record chain and the `evidence` partition get connected. It has to honour [POLICY.md](POLICY.md) §6: a deliberate act by the owner, addresses redacted when written, never a tracking database.
-4. **Photographs of the interface** for the README, taken off the panel.
 
 ## Later, undecided
 

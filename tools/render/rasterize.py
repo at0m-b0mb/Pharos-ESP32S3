@@ -8,7 +8,7 @@ antialiasing (draw at 4x, downsample), a soft bloom on the bright elements, and
 gradient-filled gauge arcs. No layout decision is taken here; all of that is in
 the C, which is why it can be bounds-checked.
 
-    ./pharos_render | python3 rasterize.py ../../assets/screens
+    ./pharos_render | python3 rasterize.py ../../build/render
 """
 import os
 import sys
@@ -22,15 +22,17 @@ SS = 4  # supersample factor — draw large, shrink for clean edges
 # THE RENDERER MUST DRAW IN THE TYPEFACE THE DEVICE DRAWS IN.
 #
 # This list started at Menlo, which is monospace and considerably wider than
-# Montserrat - so every render was a picture of text that did not fit, taken
-# of a layout where it would have. Two whole passes were spent shortening
-# strings to satisfy a font the firmware has never loaded, and the renders
-# that were supposed to be the cheap way to check a layout were lying in the
-# safe direction, which is still lying.
+# the device's face - so every render was a picture of text that did not fit,
+# taken of a layout where it would have. The renders that were supposed to be
+# the cheap way to check a layout were lying in the safe direction, which is
+# still lying.
 #
-# Montserrat first, in the weight the panel uses. Menlo stays at the end as a
-# last resort so a machine without the font still renders something.
+# Inter first, from this repository, in the weight the panel uses. The rest
+# are last resorts so a machine without it still renders something.
 FONT_CANDIDATES = [
+    # The face the panel draws in (see tools/fonts/build_fonts.py).
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                 "assets", "fonts", "inter", "Inter-Medium.ttf"),
     os.path.expanduser("~/Library/Fonts/Montserrat-Medium.otf"),
     os.path.expanduser("~/Library/Fonts/Montserrat-Regular.otf"),
     "/Library/Fonts/Montserrat-Medium.otf",

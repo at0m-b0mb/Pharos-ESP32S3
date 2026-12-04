@@ -7,6 +7,14 @@
  * translation unit split by topic, so every helper here is static and
  * shares the state in ui_state.inc. See ui/README.md for the map. */
 
+/* THE SEPARATOR BETWEEN TWO PHRASES ON ONE LINE: a middle dot, spaced.
+ *
+ * It was " - ", which is what a typewriter has. For lines this layer
+ * composes itself; a line that is only a literal (a hint) is set by the HUD
+ * (ps_typeset), and a name is never touched by either. Two bytes of UTF-8,
+ * one glyph - no wider than the hyphen it replaces. */
+#define UI_DOT " \xC2\xB7 "
+
 void pharos_ui_request_stop(void) { s_req_stop = true; }
 
 /* Defined with the pump, which is where the guard is taken. */

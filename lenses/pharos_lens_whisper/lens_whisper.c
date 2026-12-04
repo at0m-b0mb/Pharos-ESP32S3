@@ -224,7 +224,7 @@ static bool k_whisper_display(struct pharos_lens_display *o)
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pac_band_name(v.band));
     if (v.notes & PAC_NOTE_DEAF) {
-        snprintf(o->detail, sizeof(o->detail), "MIC SILENT - cannot hear");
+        snprintf(o->detail, sizeof(o->detail), "MIC SILENT: cannot hear");
     } else {
         snprintf(o->detail, sizeof(o->detail), "%s  %u%% of windows",
                  pac_probe_name(v.strongest), v.duty_pct);
@@ -269,8 +269,8 @@ static bool k_whisper_row(unsigned index, struct pharos_lens_row *out)
     pac_verdict_t v = s_verdict;
     if (index < PAC_BAND_COUNT) {
         const pac_band_t b = (pac_band_t)index;
-        snprintf(out->left, sizeof(out->left), "%-8s %s", pac_probe_name(b),
-                 (b == PAC_BAND_AUDIBLE) ? "(room)" : "");
+        snprintf(out->left, sizeof(out->left), "%s%s", pac_probe_name(b),
+                 (b == PAC_BAND_AUDIBLE) ? " (room)" : "");
         /* Levels are "dB below full scale", so a SMALLER number is louder.
          * Printed negative so it reads the way a level meter does. */
         snprintf(out->right, sizeof(out->right), "%d dB", -(int)v.level[b]);

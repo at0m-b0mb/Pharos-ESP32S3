@@ -47,7 +47,7 @@ Attack interrupts play the alarm chime; tracker interrupts play the softer "susp
 | Karma | `a radio answering all` | Yes |
 | Harvest | `handshakes being taken` | Yes |
 | Squall | `the band is jammed` | As a possible attack only: see Squall's limits (off by default) |
-| Whisper | `an inaudible tracker` | Yes (off by default) |
+| Whisper | `a silent tracking tone` | Yes (off by default) |
 | Sentinel | `this site has changed` | No: tops out at elevated, so a possible attack only |
 | Rival | `somebody else's radio` | No: tops out at elevated, so a possible attack only |
 
@@ -162,8 +162,8 @@ Bands: `QUIET` 0-19, `BUSY AIRSPACE` 20-44, `SUSPICIOUS` 45-69, `FLOOD LIKELY` 7
 | Band | Headline |
 |---|---|
 | Flood likely | "Fabricated network names appearing faster than any real place" |
-| Suspicious | "Network names are churning - stay on this screen to confirm"; "A fixed list of made-up network names is on the air" |
-| Busy | "Many networks, but they persist - a busy place, not a flood" / "More names than usual, nothing yet that says attack" |
+| Suspicious | "Network names are churning: stay on this screen to confirm"; "A fixed list of made-up network names is on the air" |
+| Busy | "Many networks, but they persist: a busy place, not a flood" / "More names than usual, nothing yet that says attack" |
 | Quiet | "Network names appear at an ordinary pace" |
 
 Volume alone is a city street and never passes `BUSY AIRSPACE`. Fewer than two families caps at 44, as do the first 30 seconds of listening. Tracks up to 128 names. A tool that repeats a fixed list invents nothing new after its first second; it is held at `SUSPICIOUS` for as long as it is on the air and does not reach `FLOOD LIKELY`. A list of fewer than eight names, one lost among many ordinary networks, or one whose beacons are full and whose addresses look like a real maker's, is not seen.
@@ -174,7 +174,7 @@ Looks for a radio that answers probe requests for names it never beacons, or tha
 
 Bands: `NORMAL` 0-19, `MIXED` 20-44, `SUSPICIOUS` 45-69, `KARMA LIKELY` 70-100.
 
-- Headlines: "One radio answers to names it never announces"; "One address is announcing and answering to many names"; "A radio is answering for networks it does not advertise"; "One address is announcing several different networks"; "Several networks here, all properly announced"; "Nothing yet that looks like impersonation"; "No probe requests heard yet - nothing to answer".
+- Headlines: "One radio answers to names it never announces"; "One address is announcing and answering to many names"; "A radio is answering for networks it does not advertise"; "One address is announcing several different networks"; "Several networks here, all properly announced"; "Nothing yet that looks like impersonation"; "No probe requests heard yet: nothing to answer".
 - An alarm needs ABSENT, STOLEN or one address announcing three or more names, and two families.
 - A responder whose beacons were never decoded is capped at 44: a mesh satellite looks exactly like this. An access point that announces every name it answers for, each from its own address, scores zero. When the table of sixteen responders is full, the one with the least against it gives up its row.
 - Named as "The radio at *address*", target "Phones asking for saved networks: N names answered".
@@ -196,7 +196,7 @@ Bands: `QUIET` 0-19, `HANDSHAKES` 20-44, `SUSPECTED` 45-69, `HARVEST LIKELY` 70-
 
 - Likely: "Clients are being knocked off and their handshakes taken"; "Somebody is soliciting PMKIDs and never finishing"; "Something keeps joining this network and never using it".
 - Suspected: "A handshake was captured in a way that looks deliberate"; "A PMKID was requested and never completed"; "One radio is trying several networks and using none".
-- Ordinary: "One drop and rejoin - what a router reboot looks like"; "A device keeps failing to join - usually an old password"; "One PMKID request - routine when a phone roams"; "Handshakes seen - normal traffic, nothing forcing them".
+- Ordinary: "One drop and rejoin: what a router reboot looks like"; "A device keeps failing to join: usually an old password"; "One PMKID request: routine when a phone roams"; "Handshakes seen: normal traffic, nothing forcing them".
 - Quiet: "No handshake collection in what this sweep heard".
 
 Limits. One family caps at 62. Evidence made of things that did *not* happen (a join never used, a request never answered) only counts when the receiver stayed on that channel to hear the silence; overheard, it is a lead that asks for the radio. A repeated failed join is treated as a wrong password. One disconnect to everybody followed by everybody rejoining reads as a router restart, however many return, so a capture driven that way is called a round or two later than one aimed at clients by name. The discount for a network that protects its management frames applies to that network only. A single key request left unanswered on a join that was never used is one event, not two, and is not called: a phone walking out of range mid-join looks the same. A purely passive collector that never forces anything and never transmits is invisible.
@@ -229,34 +229,34 @@ An inventory of up to 64 devices, built from beacons, probe requests, data-frame
 |---|---|
 | `UPLOADING` | "uploading continuously": at least 8 seconds of upload with no pause over 3 s, 60% of the seconds heard, 200 kB. The shape of a camera, also of a video call or a backup |
 | `OPEN` | "unencrypted open network" |
-| `WEP` | "WEP - broken since 2004" |
-| `WPA1/TKIP` | "WPA1/TKIP - deprecated" |
-| `WPS PIN` | "WPS PIN - brute-forceable" |
-| `WPS on` | "WPS on - PIN forceable" |
+| `WEP` | "WEP: broken since 2004" |
+| `WPA1/TKIP` | "WPA1/TKIP: deprecated" |
+| `WPS PIN` | "WPS PIN: brute-forceable" |
+| `WPS on` | "WPS on: PIN forceable" |
 | `auto-join` | "will auto-join open Wi-Fi" |
-| `no 11w` | "no 802.11w - deauth works" |
+| `no 11w` | "no 802.11w: deauth works" |
 | `name leak` | "broadcasts a real name" |
-| `fixed MAC` | "fixed MAC - trackable". Raised for a public address and for a Bluetooth static random one, which is random only in name: it does not rotate |
+| `fixed MAC` | "fixed MAC: trackable". Raised for a public address and for a Bluetooth static random one, which is random only in name: it does not rotate |
 
 Roster reads `noted` on the ring only when something actionable is present (an open network, WEP, or an exposed WPS PIN) and never more. It never claims a specific vulnerability against a specific device; the per-class weakness list it shows is a checklist of things to verify. Payload is never read.
 
 ### Census - "Weak networks"
 
-Grades each network heard at least three times: A+ (95 or more), A, B, C, D, E, F. Fewer than three beacons is "Heard too briefly to grade - stay in range".
+Grades each network heard at least three times: A+ (95 or more), A, B, C, D, E, F. Fewer than three beacons is "Heard too briefly to grade: stay in range".
 
 The grade follows what the network is announcing now, not the best it has ever announced. Three weaker beacons close together lower it; three in a row raise it, thirty in a row after a drop; an answer to a scan never lowers it, and one damaged frame changes nothing. When the stronger settings keep returning after a drop the detail page says "two senders, one address". A full table gives up radios it has barely heard first, and keeps a graded network that shares its name with another longest, so a flood of invented networks cannot push the real ones out (it can displace up to a quarter of the table's single-name rows before it starts recycling its own).
 
 | Finding | Highest grade possible |
 |---|---|
-| "Open network - no key, no protection, anyone within range" | F |
-| "WEP - broken since 2001 and crackable in minutes" | F |
-| "Original WPA only - superseded twice over" | F |
+| "Open network: no key, no protection, anyone within range" | F |
+| "WEP: broken since 2001 and crackable in minutes" | F |
+| "Original WPA only: superseded twice over" | F |
 | TKIP offered (in the WPA2 element, or in the original WPA element of a mixed-mode network) | E |
 | WPS PIN exposed | D |
 | No 802.11w (protected management frames) | C |
-| "WPA3 transition mode - a client can still be pushed to WPA2" | B |
-| "WPA2-Personal - the handshake can be captured and attacked offline" | by the caps above |
-| "WPA3 with protected management frames - the attacks this device can see would not land" | A+ |
+| "WPA3 transition mode: a client can still be pushed to WPA2" | B |
+| "WPA2-Personal: the handshake can be captured and attacked offline" | by the caps above |
+| "WPA3 with protected management frames: the attacks this device can see would not land" | A+ |
 
 Census is a survey of other people's configuration, so the ring is told "worth knowing, never more". Even the best case reads: "Nothing this device can see would improve the posture further. That is not the same as no exposure." Census is also what feeds the camera catalogue (section 4).
 
@@ -276,7 +276,7 @@ Bands: `QUIET` 0-19, `SEEN` 20-44, `PERSISTENT` 45-69, `FOLLOWING` 70-100.
 | Still present after 10 / 30 minutes | +4 / +8 |
 | Tag reports itself separated from its owner | +6 |
 
-- Headlines: "A tag followed you across several places"; "A tracker stayed with you - keep watching"; "Trackers nearby - ordinary in a public place"; "Nothing following yet - but you have not moved"; "No tracker has followed you between places so far".
+- Headlines: "A tag followed you across several places"; "A tracker stayed with you: keep watching"; "Trackers nearby: ordinary in a public place"; "Nothing following yet, but you have not moved"; "No tracker has followed you between places so far".
 - The interrupt is the entry "*kind* following you", filed only at `FOLLOWING`. The card says "check bags and coat".
 - Guided check: `CHECK ME` starts a three-minute walk (`WALK WITH ME`). Results: `NOT FOLLOWED` ("Nothing moved with you over N steps. A longer walk is a stronger test."), `FOLLOWED?` ("N trackers moved with you. Check bags, pockets, coat and car."), `TOO STILL` (under 100 steps). Steps are counted from the swing of each footfall at a steady walking pace, with the bar set by how hard the walk is, so the device can be carried in a pocket or held in the hand; the first four steps of a walk appear together once the rhythm is established.
 - Your own tags: the console command `vigil mine` marks the tag currently ranked worst as yours, up to 16, not saved across power-off. A mark is kept against an address, so it lapses when the tag changes address.
@@ -287,13 +287,13 @@ Limits. Tags rotate their addresses, so Vigil undercounts and says so on every v
 
 Tap `GUARD NEAREST` to adopt the strongest network. Ward then camps on its channel and runs Watch's engine on that network's frames only, so the bands and hints are Watch's. It also asks Twin about any other radio announcing the guarded name: "wearing your name" reads `no one`, `N, one net`, `MIXED`, `ODD ONE OUT` or `TWIN LIKELY`.
 
-With nothing chosen it says "no network chosen" and grades nothing. If the guarded network cannot be heard it says "not heard yet - are you in range?" rather than reporting quiet. Ward takes the whole radio while it has its turn and does not interrupt.
+With nothing chosen it says "no network chosen" and grades nothing. If the guarded network cannot be heard it says "not heard yet: are you in range?" rather than reporting quiet. Ward takes the whole radio while it has its turn and does not interrupt.
 
 ### Probe - "What phones give away"
 
 Grades each device A+ to F on what its probe requests reveal, after at least four probes. A network name is read for the kind of place it gives away; place words of five letters or fewer must stand as whole words ("Edward's iPhone" is not a ward), longer ones are matched anywhere. It follows a device through address changes when the fingerprint and sequence numbers line up within 30 seconds; ambiguous matches are left unlinked.
 
-Headlines: "Asks for nothing by name - this is what good looks like"; "Names nothing, but always uses the same address"; "Names a few networks, none of them revealing"; "Names a place that identifies its owner, not just a network"; "Changed address, and was followed through it anyway"; "Announces a history of places to anyone listening".
+Headlines: "Asks for nothing by name: this is what good looks like"; "Names nothing, but always uses the same address"; "Names a few networks, none of them revealing"; "Names a place that identifies its owner, not just a network"; "Changed address, and was followed through it anyway"; "Announces a history of places to anyone listening".
 
 Probe files the `LEAKY PHONE` entries: "leaks N network names", HIGH if the device randomises its address and still leaks, MEDIUM if it uses a stable one. The entry never shows the address. With Probe off (the default) no leak entries are filed.
 
@@ -301,8 +301,8 @@ Probe files the `LEAKY PHONE` entries: "leaks N network names", HIGH if the devi
 
 Separates broken, busy and jammed. States: `QUIET`, `HEALTHY`, `CONGESTED`, `DEGRADED`, `DENIAL`. Families: **ENERGY**, **RETRY**, **SPREAD**, **BROKEN** (failed checksums).
 
-- Denial: "The band is loud and nothing is decoding - this is what a jam looks like".
-- Degraded: "Energy here that will not decode - could be a device, not an attack" / "Frames are suffering; the cause is not established".
+- Denial: "The band is loud and nothing is decoding: this is what a jam looks like".
+- Degraded: "Energy here that will not decode: could be a device, not an attack" / "Frames are suffering; the cause is not established".
 - Congested: "Busy, and working: a loud building rather than a problem".
 
 `DENIAL` needs both energy and retries. Energy alone caps at 62 and a single channel at 74. It judges the last eight visits to each channel and nothing older, so how long it takes to notice a jam, or to stop saying so, does not depend on how long the device has been on.
@@ -319,7 +319,7 @@ Limits. The ceiling is 92, 66 in a loud room (harmonics), 62 when the strongest 
 
 ### Sentinel - "What changed here"
 
-Tap `REMEMBER HERE` to adopt the networks in view as a baseline (60 seconds of learning). Later sweeps are compared against it: new, missing, downgraded, upgraded, moved, renamed. The baseline holds 64 radios, as many as the sweep; if it was ever cut short, "new networks" reads "can't tell" and the headline is "More radios here than the baseline holds - a new one would not show". WPS heard for the first time in a later sweep is a note ("WPS heard since"), not a downgrade: routers announce it in some frames and not others. The baseline is lost at power-off.
+Tap `REMEMBER HERE` to adopt the networks in view as a baseline (60 seconds of learning). Later sweeps are compared against it: new, missing, downgraded, upgraded, moved, renamed. The baseline holds 64 radios, as many as the sweep; if it was ever cut short, "new networks" reads "can't tell" and the headline is "More radios here than the baseline holds: a new one would not show". WPS heard for the first time in a later sweep is a note ("WPS heard since"), not a downgrade: routers announce it in some frames and not others. The baseline is lost at power-off.
 
 Bands: `UNCHANGED` 0-14, `DRIFT` 15-39, `NOTABLE` 40-69, `INVESTIGATE` 70-100. Headlines: "A network is weaker than when you adopted the baseline"; "A new radio here looks wrong"; "Something changed that is worth a look"; "Ordinary churn since the baseline"; "The estate looks as you left it". Without a baseline it shows `NO BASELINE` and compares nothing.
 
@@ -327,7 +327,7 @@ A network that was protected and is now open scores 90; one that lost 802.11w sc
 
 ### Spectrum and Footprint
 
-**Spectrum** shows which 2.4 GHz channels are busy ("Heard in passing while hopping - a rough figure."). It is a map, not a detector.
+**Spectrum** shows which 2.4 GHz channels are busy ("Heard in passing while hopping, so a rough figure."). It is a map, not a detector.
 
 **Footprint** grades whatever deauthentication activity it hears twice from the same frames: as a defender camped on the channel would see it, and as a hopping one would ("A hopping defender would miss it." / "A defender sees this either way."). It is aimed at someone testing their own tooling. Its score describes that tooling, not a threat to you, so the ring never reads more than `noted`.
 
@@ -391,7 +391,7 @@ These are **manufacturer address-prefix matches**: the first three bytes of a Wi
 | ShotSpotter sensor | HIGH | 1 (an acoustic sensor, counted under CAMERAS) |
 | GoPro camera | HIGH | 3 |
 | Genetec security kit | MEDIUM | 2 |
-| Meta device - glasses? | MEDIUM | 7 |
+| Meta device, glasses? | MEDIUM | 7 |
 
 HIGH means the block belongs to a company that makes essentially one kind of thing. MEDIUM means the block is right and the product is an inference. Three limits matter:
 

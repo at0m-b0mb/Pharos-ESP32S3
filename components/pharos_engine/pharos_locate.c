@@ -138,7 +138,7 @@ void pl_evaluate_at(const pl_engine_t *e, uint64_t now_us, pl_verdict_t *out)
         out->rssi_peak = e->peak;
         out->samples = e->samples;
         out->silent_us = now_us - e->last_us;
-        out->headline = "Gone quiet - stop and wait, or it has moved out of range";
+        out->headline = "Gone quiet: stop and wait, or it has moved out of range";
         return;
     }
 
@@ -174,14 +174,14 @@ void pl_evaluate_at(const pl_engine_t *e, uint64_t now_us, pl_verdict_t *out)
         out->headline = "On top of it";
         break;
     case PL_TREND_HOTTER:
-        out->headline = "Warmer - keep going";
+        out->headline = "Warmer: keep going";
         break;
     case PL_TREND_COLDER:
-        out->headline = "Colder - turn around";
+        out->headline = "Colder: turn around";
         break;
     case PL_TREND_STEADY:
     default:
-        out->headline = "Steady - take a few steps";
+        out->headline = "Steady: take a few steps";
         break;
     }
 }
@@ -205,15 +205,15 @@ const char *pl_trend_advice(pl_trend_t t)
         /* Deliberately does not say "it has gone". A receiver that stopped
          * hearing something cannot tell a transmitter that switched off from
          * one behind a wall, and this is the lens somebody is walking with. */
-        return "Nothing heard for seconds. Stand still - it may resume, or "
+        return "Nothing heard for seconds. Stand still: it may resume, or "
                "you may have walked out of its range.";
     case PL_TREND_COLDER:
-        return "Signal is falling. You are walking away from it - turn back.";
+        return "Signal is falling. You are walking away from it. Turn back.";
     case PL_TREND_STEADY:
         return "No clear change. Take a few steps in one direction to see "
                "which way the signal moves.";
     case PL_TREND_HOTTER:
-        return "Signal is rising. Keep going, slowly - and remember walls and "
+        return "Signal is rising. Keep going, slowly, and remember walls and "
                "bodies bend it, so trust the trend over any single reading.";
     case PL_TREND_HERE:
         return "Signal is strong and steady. The transmitter is close. RSSI is "

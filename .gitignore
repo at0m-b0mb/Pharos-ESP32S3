@@ -19,27 +19,23 @@ dependencies.lock
 *.swp
 compile_commands.json
 
-# Renderer binary (the PNGs it writes are committed)
+# Renderer binary (its pictures go to build/render)
 /tools/render/pharos_render
 /tools/render/*.dSYM/
 
-# Python bytecode from the host-side tools. tools/screen/grab.py is imported
-# as a module by sweep.py, so running the sweep leaves a __pycache__ behind -
-# and one of those was committed.
+# Python bytecode from the host-side tools.
 __pycache__/
 *.py[cod]
-# Built harnesses. Listed by name once and then by pattern, because the
-# second binary was added without a rule and got committed - CI then tried
-# to execute an arm64 Mach-O on Linux and reported it as a shell syntax
-# error, which says nothing about the cause.
+# Built test and fuzz harnesses.
 /test/fuzz/fuzz
 /test/fuzz/fuzz_state
 /test/fuzz/*.dSYM/
 
-# Session scratch from the agent harness - worktrees, transcripts, scripts.
-# `git add -A` swept twelve of these into a commit once; they are embedded git
-# repositories, so they land as bare gitlinks that clone to nothing.
+# Local tooling state and editor scratch.
 /.claude/
+*.log
+.venv/
+venv/
 *.blend1
 
 # The website as tools/site/build_site.py assembles it, and its downloads.

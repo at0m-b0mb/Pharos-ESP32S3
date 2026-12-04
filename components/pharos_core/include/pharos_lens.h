@@ -230,6 +230,13 @@ typedef enum {
 struct pharos_lens_row {
     char left[26];  /* the thing          */
     char right[12]; /* the judgement      */
+    /* A reading that belongs between the two: a channel and a level, a
+     * count. It is drawn in a column of its own, flush right, so the same
+     * reading on the next row sits under it. Padding `left` with spaces to
+     * make a column does not work: the typeface is proportional, and the
+     * column lands wherever the name before it happens to end. Empty on
+     * most rows. A row that can be pressed shows its chevron instead. */
+    char mid[12];
     pharos_tone_t tone;
 
     /* DOES PRESSING THIS DO ANYTHING?

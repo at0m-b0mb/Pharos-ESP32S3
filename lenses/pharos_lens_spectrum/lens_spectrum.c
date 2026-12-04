@@ -215,7 +215,7 @@ static bool k_spectrum_display(struct pharos_lens_display *o)
     snprintf(o->band, sizeof(o->band), "BUSIEST CH");
     snprintf(o->detail, sizeof(o->detail), "%u frames  %u beacons  %d dBm",
              total_frames, total_beacons, (int)peak);
-    snprintf(o->advice, sizeof(o->advice), "Heard in passing while hopping - a rough figure.");
+    snprintf(o->advice, sizeof(o->advice), "Heard in passing while hopping, so a rough figure.");
     /* The gauge is this channel's share of everything heard - a crowded band
      * and one loud channel are different pictures and the arc should say
      * which. */
@@ -261,12 +261,13 @@ static bool k_spectrum_row(unsigned index, struct pharos_lens_row *out)
                      : fill >= 4u ? "busy" : fill >= 1u ? "some" : "light";
     /* A silent channel says so once, in the right-hand column. */
     if (cell.frames) {
-        snprintf(out->left, sizeof(out->left), "ch %-2u  %u ap  %s", c,
-                 (unsigned)(cell.beacons > 999 ? 999 : cell.beacons), load);
+        snprintf(out->left, sizeof(out->left), "ch %u, %s", c, load);
     } else {
-        snprintf(out->left, sizeof(out->left), "ch %-2u  %u ap", c,
-                 (unsigned)(cell.beacons > 999 ? 999 : cell.beacons));
+        snprintf(out->left, sizeof(out->left), "ch %u", c);
     }
+    /* How many networks sit on it, in the middle column. */
+    snprintf(out->mid, sizeof(out->mid), "%u ap",
+             (unsigned)(cell.beacons > 999 ? 999 : cell.beacons));
     if (cell.frames) {
         snprintf(out->right, sizeof(out->right), "%d dBm", (int)cell.peak_rssi);
     } else {
@@ -282,7 +283,7 @@ static const pharos_lens_t k_spectrum = {
     .id = "wifi.spectrum",
     .purpose = "channel airtime",
     .name = "Spectrum",
-    .summary = "2.4 GHz airtime waterfall - the map you read the others against",
+    .summary = "2.4 GHz airtime waterfall: the map you read the others against",
     .glyph = "waves",
     .kind = PHAROS_LENS_OBSERVE,
     .caps = PHAROS_CAP_WIFI_RX | PHAROS_CAP_WIFI_CHAN,

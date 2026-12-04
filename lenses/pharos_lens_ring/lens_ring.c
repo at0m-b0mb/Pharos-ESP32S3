@@ -65,7 +65,7 @@ static bool k_ring_display(struct pharos_lens_display *o)
              (unsigned)((lap % 1000u) / 100u));
     snprintf(o->advice, sizeof(o->advice), "%s",
              running ? "Touch a row to switch it on or off."
-                     : "Rotation paused - nothing is watching.");
+                     : "Rotation paused. Nothing is watching.");
     if (!running) {
         snprintf(o->why, sizeof(o->why), "%s", "top row starts it again");
     }

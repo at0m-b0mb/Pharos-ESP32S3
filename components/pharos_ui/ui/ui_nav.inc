@@ -54,7 +54,7 @@ static void home_open(unsigned i)
         ESP_LOGI(TAG, "watchtower: opened %s (rotation paused)", l->id);
     } else if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
         /* A press that silently does nothing reads as a dead screen. */
-        pharos_hud_toast("would not start - try again");
+        pharos_hud_toast("would not start" UI_DOT "try again");
         pharos_bsp_display_unlock();
     }
 }

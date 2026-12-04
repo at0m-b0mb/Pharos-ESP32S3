@@ -2,7 +2,154 @@
 
 ## Unreleased
 
-Nothing in the firmware. The website changed, and it deploys on its own.
+### The interface, set properly
+
+**The typeface is Inter.** Every size on the glass is built from Inter by
+[`tools/fonts/build_fonts.py`](tools/fonts/build_fonts.py): the text cut at
+Medium for everything that is read, the display cut at SemiBold for titles
+and the verdict word. The sizes are the six the layout has always used and
+the baseline sits within a pixel of where it was, so nothing moved; Inter is
+narrower at every size, so everything that fitted still fits. Digits are
+tabular: a clock, a percentage or a count no longer shifts sideways as it
+changes. The clock's colon is the raised one, level with the middle of the
+digits. Network and device names with accented Latin letters are drawn as
+written, where they used to show boxes.
+
+**Punctuation is typeset.** A line the device writes separates two phrases
+with a middle dot where it had a spaced hyphen, a row that opens something
+is marked with a chevron where it had a greater-than sign, and an apostrophe
+is an apostrophe. Only the device's own lines: a network's name is drawn
+exactly as it was heard (`ps_typeset`, host-tested, including that it never
+makes a line wider).
+
+**No cut lands inside a character.** Every fit and wrap counted bytes, and a
+name in UTF-8 cut at the wrong byte handed the font half a letter. Cuts step
+back to a whole character now, tested at every width.
+
+**The glow behind the keeper is smooth.** It was drawn from a smooth map and
+still showed rings, because the graphics library blends into the 16-bit
+frame with five bits of alpha: eight levels across the whole glow, each a
+ring, and an amber glow ended in a green rim. The map is dithered by half a
+blend step in a fixed even pattern ([`tools/aura/gen_aura.py`](tools/aura/gen_aura.py)).
+It costs nothing to draw.
+
+**Lists follow the glass.** Each row in a list was as wide as the circle
+allowed at its own height, and the stack sits a little low, so four rows
+were four widths and it read as a mistake. A row now shares its width with
+the row opposite: two widths, wider through the middle where the panel is,
+the same above the centre as below it. The width is measured to the card's
+rounded corner, which is worth twenty pixels a row, and a row's name is set
+a size larger.
+
+**What is in a row lines up.** The cards follow the glass; their contents
+do not. Every row's bar, text and chevron sit where the narrowest row's
+would, so a list starts its lines in one place and a page of readings is a
+table.
+
+**A short list sits in the middle.** One finding was drawn in the first of
+four slots with the lower half of the glass empty under it. A list that
+fits on one page is laid out for the rows it has, about the centre, each as
+wide as the circle is there. A list with a second page keeps its four
+slots, so a row does not move when the page turns.
+
+**Readings have a column of their own.** Weak networks padded each name
+with spaces to line up the channel and the signal after it, which a
+proportional typeface cannot do: the column landed wherever the name ended.
+A row can now carry a middle reading, set flush right beside the value, and
+the channel and signal, the networks on a channel and the like are in it.
+
+**Quick settings is four tiles.** It was four list rows, each saying "tap".
+It is a square of tiles in the middle of the glass now: what the setting
+is, what it is set to in large type, and what a tap will do ("tap for 75%",
+"tap: quiet for 1 h"). A tile is filled as far as its setting goes, so
+brightness reads as a level, and a thing that is on is lit.
+
+**Advice that turns a page turns it evenly.** Five lines of advice were shown
+as four and then one, and the second page was two words alone on the glass.
+The pages share the lines now: three, then two.
+
+**A row answers the finger.** A row lights the moment it is touched and lets
+go when the finger does, instead of showing nothing until the page behind it
+had been drawn.
+
+**Every page has a picture.** Beside the keeper, most pages showed a model of
+the thing they are about and ten showed a small line drawing instead, because
+what they report is not an object: a grade, a guard, a list, a load, a
+direction. Each has its own model now, made in the same scene and palette as
+the rest. Weak networks is an access point with its padlock standing open,
+Guard one network an access point behind a shield, Devices around you a
+laptop, a phone and a speaker, How busy the air is a row of bars, Find a
+transmitter a handheld finder; System, Survey, Ring, Aegis and Footprint have
+theirs too. 212 KB of flash for the ten.
+
+**A page's title is measured, not counted.** "Quick settings" was set at
+16 px beside pages whose titles were 28, because the fit allowed every letter
+the width of the widest and found room for thirteen. It is measured in the
+real font now, and fits at 28 with room to spare.
+
+**One way of saying when, and which page.** The home page said "7min ago"
+where every list and card said "7m ago", and a page of readings numbered
+itself "1 / 5" where a list said "page 1 of 5". Both say it the second way.
+
+**The advice is about the find.** Everything the attack watches raise is
+filed as an attack, and the home page's line for an attack is "stay off Wi-Fi
+here", which it also said under a tone in the air and under a network that
+had only changed. Those two have their own lines: "close apps that listen"
+and "check what has changed".
+
+**The colour key sits in the middle of its page.** In the guide it stood
+forty pixels left of centre, with its last row five pixels above the sentence
+beneath it. It is centred, and shares the room above and below evenly. The
+keeper's own sentences there have real apostrophes.
+
+**Small things.** Advice that ends a page on a full stop and has more behind
+it was drawn "radio....": the mark for more replaces the stop. A check's
+status line that is the name of a network is drawn as the name was heard,
+with nothing typeset.
+
+**The detectors write sentences.** Some ninety lines across the checks
+joined two thoughts with a typed hyphen: "Warmer - keep going", "WPS on -
+PIN forceable", "Trackers nearby - ordinary in a public place". Each is
+written with the mark it wanted, a colon, a comma or a full stop, and none
+is longer than it was. The words are otherwise the same, and
+[docs/DETECTIONS.md](docs/DETECTIONS.md) quotes them as they now read.
+
+### The microphone check
+
+**Whisper called the bottom of its own meter a tone.** It measures five
+pitches and asks whether one stands above the others. In a quiet room the
+18 kHz reading sat about ten counts above nothing, out of 32,768, which is
+the converter's own noise and not sound, and nothing asked whether a reading
+was large enough to be one. So a flicker there stood "above the room": on the
+bench the verdict went QUIET, TONE PRESENT, TRACE and back inside five
+seconds, and the home page said an inaudible tracker had been found. A
+reading within sixteen counts of the bottom of the meter no longer counts as
+present, in any band you cannot hear. On the host, the flicker that scored
+BEACON LIKELY two times in three scores QUIET every time, and a tone six
+times larger, still far too faint to hear, is found as before. On the board:
+forty seconds of the same room, QUIET; a 19 kHz tone played from a laptop,
+BEACON LIKELY 80 within a second; QUIET again when it stopped.
+
+**It is called what it is.** The finding was "an inaudible tracker", which
+reads as an object in your bag. It is "a silent tracking tone".
+
+**Asking for a check over USB counts as somebody being here.** A check left
+open for two minutes goes back to the ring, counted from the last touch, and
+the console was not a touch: on a board that had sat for two minutes,
+`lens mic.whisper` opened the microphone and closed it 123 ms later.
+
+### The repository
+
+The README is a description of the device again, with photographs of the
+interface as it is; how it is tested moved to [docs/TESTING.md](docs/TESTING.md).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) credits the open-source work
+the firmware is built on. Internal review notes, pictures of interfaces that
+no longer exist and two unused scripts are gone, and the simulator writes its
+pictures to `build/render` instead of into the tree.
+
+### The website
+
+The website changed, and it deploys on its own.
 
 **The installer page lets you choose the release.** It installed the newest
 one and nothing else. Now the newest is chosen when the page opens and every
@@ -539,10 +686,8 @@ window, so always-on Bluetooth needs a much shorter one.
 
 **Also:** `screen dump` works again (the app image is copied into PSRAM at
 boot, and the dump's second buffer no longer fitted - it streams a row at a
-time now); a hop task that is made once instead of every start; the survey
-behind the plan in [docs/LANDSCAPE.md](docs/LANDSCAPE.md) - 78 detections
-and features across the comparable defensive tools, checked against this
-source; bench tools in `tools/bench/`.
+time now); a hop task that is made once instead of every start; bench tools
+in `tools/bench/`.
 
 ## v4.3.0 - four questions on the ring
 
@@ -2597,7 +2742,7 @@ An alarm requires the ABSENCE family specifically.
 
 ### Tamper-evident evidence chain (new)
 
-Chain of custody for an engagement, on a £40 board. Every committed record is
+Chain of custody for an engagement. Every committed record is
 hash-linked to the one before it with a vendored, NIST-vector-tested SHA-256:
 
     H(n) = SHA-256( H(n-1) || seq || t_us || kind || payload )
