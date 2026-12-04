@@ -112,7 +112,8 @@ short of the truth and leave a device on a desk reading as moving; it
 settles now. `motion` on the console shows the bar, the strongest swing
 in each of the last twelve five-second stretches, and how strong and how
 far apart the swings have been. The new bar is tested against simulated
-walks and has not yet been confirmed on a walk with the board.
+walks, and after the release it was walked with the board in the hand:
+the count climbs.
 
 **Pages fade out as well as in, and the keeper moves between poses.** A
 page used to cut to dark. It now fades out over 90 ms while the next one
