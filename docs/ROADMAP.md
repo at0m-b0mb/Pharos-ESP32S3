@@ -27,7 +27,7 @@ This page is written from the source, not from the plan. [CHANGELOG.md](../CHANG
 | Serial console | A receive-only REPL over USB: status, lens control, `drill`, `air`, `devices`, `screen dump` and the rest. |
 | Tests | The host suite (`make -C test/host` prints the count), two seeded fuzz harnesses under ASan and UBSan, and a CI firmware build on two ESP-IDF versions. |
 
-Everything in this table is in v4.6.0. [CHANGELOG.md](../CHANGELOG.md) says which release brought each part.
+Everything in this table is in v4.6.1. [CHANGELOG.md](../CHANGELOG.md) says which release brought each part.
 
 ## Built, not connected
 
