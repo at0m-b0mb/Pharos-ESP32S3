@@ -384,7 +384,7 @@ make -C test/host                # 4180104 checks, 0 failures
 ```
 
 > [!TIP]
-> **⚡ Flash it from your browser — no toolchain.** Open **[at0m-b0mb.github.io/Pharos-ESP32S3](https://at0m-b0mb.github.io/Pharos-ESP32S3/)** in Chrome or Edge, plug the board in over USB-C, and click Install. The page serves the same audited binary as the release and flashes over Web Serial — nothing is uploaded anywhere.
+> **⚡ Flash it from your browser — no toolchain.** Open **[at0m-b0mb.github.io/Pharos-ESP32S3](https://at0m-b0mb.github.io/Pharos-ESP32S3/)** in Chrome or Edge, plug the board in over USB-C, and click Install. The newest release is chosen for you and every earlier one is in the list. The page serves the same audited binary as each release, can check the file against the release's published checksum before you install it, and flashes over Web Serial — nothing is uploaded anywhere.
 
 **Prebuilt firmware** is attached to each [release](https://github.com/at0m-b0mb/Pharos-ESP32S3/releases) — a single flashable image built and audited in CI:
 
@@ -456,7 +456,7 @@ Full detail in [docs/DESIGN.md](docs/DESIGN.md).
 | [docs/SAFETY.md](docs/SAFETY.md) | Legal & ethical use. Read before switching on. |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What is on the device, what is built but not connected, and what comes next. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | The four rules that are the product, not style. |
-| [⚡ Web flasher](https://at0m-b0mb.github.io/Pharos-ESP32S3/) | Flash from Chrome/Edge over USB — no toolchain. |
+| [⚡ Web flasher](https://at0m-b0mb.github.io/Pharos-ESP32S3/) | Flash any release from Chrome/Edge over USB — no toolchain. Built by [`tools/site/`](tools/site). |
 
 ## Status
 

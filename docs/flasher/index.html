@@ -5,72 +5,192 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Install Pharos</title>
-<meta name="description" content="Install the Pharos receive-only firmware on a Waveshare ESP32-S3-Touch-AMOLED-1.75C from your browser. The image served here is the one the release build audited.">
+<meta name="description" content="Install the Pharos receive-only firmware on a Waveshare ESP32-S3-Touch-AMOLED-1.75C from your browser. Pick any release; every image served here is the one its release build audited.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23F3F1EC' stroke='%23C9973F' stroke-width='2'/%3E%3Cpath d='M13 25 L14.2 12 L17.8 12 L19 25 Z' fill='%231B1A17'/%3E%3Ccircle cx='16' cy='9.5' r='2.6' fill='%23C9973F'/%3E%3C/svg%3E">
 <meta property="og:title" content="Install Pharos">
 <meta property="og:description" content="A lighthouse that listens. Receive-only firmware for the Waveshare round AMOLED board, installed from the browser.">
 <meta property="og:image" content="https://raw.githubusercontent.com/at0m-b0mb/Pharos-ESP32S3/main/images/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://raw.githubusercontent.com/at0m-b0mb/Pharos-ESP32S3/main/images/social-preview.png">
+<script>
+  /* The reader's choice of light or dark, before the first paint. What is
+   * stored is the choice (auto, light, dark), never what auto resolved to. */
+  try {
+    var t = localStorage.getItem('pharos-theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+  } catch (e) {}
+</script>
 <style>
-  /* Warm paper and gold by day, true black by night. One accent. */
+  /* Warm paper and gold by day, true black by night. One accent. The second
+   * block is written twice on purpose: once for a reader whose system is
+   * dark, once for a reader who asked for dark here. */
   :root{
+    color-scheme:light;
     --paper:#F3F1EC; --card:#FFFFFF; --ink:#1B1A17; --soft:#5F5A50; --rule:#E0DACC;
     --gold:#C9973F; --gold-ink:#7C5C17; --on-gold:#1B1A17; --well:#F8F6F1;
+    --bad:#9B2C22; --bezel:#14130F;
     --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif;
     --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
     --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
   }
   @media (prefers-color-scheme: dark){
-    :root{
-      --paper:#000000; --card:#0D0D0D; --ink:#ECE9E2; --soft:#A29C8F; --rule:#262626;
+    :root:not([data-theme="light"]){
+      color-scheme:dark;
+      --paper:#000000; --card:#0D0D0D; --ink:#ECE9E2; --soft:#B5AEA1; --rule:#262626;
       --gold:#D4A94F; --gold-ink:#D4A94F; --on-gold:#000000; --well:#141414;
+      --bad:#F08A7C; --bezel:#151515;
     }
   }
+  :root[data-theme="dark"]{
+    color-scheme:dark;
+    --paper:#000000; --card:#0D0D0D; --ink:#ECE9E2; --soft:#B5AEA1; --rule:#262626;
+    --gold:#D4A94F; --gold-ink:#D4A94F; --on-gold:#000000; --well:#141414;
+    --bad:#F08A7C; --bezel:#151515;
+  }
+
   *{box-sizing:border-box}
-  html{-webkit-text-size-adjust:100%}
+  html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
   body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);
        font-size:17px;line-height:1.6}
-  .page{max-width:44rem;margin:0 auto;padding:3.5rem 1.5rem 4rem}
+  .page{max-width:66rem;margin:0 auto;padding:1.25rem 1.75rem 4rem}
+  .read{max-width:44rem}
 
-  header{display:flex;gap:1.5rem;align-items:center;padding-bottom:2rem;
-         border-bottom:1px solid var(--rule)}
-  .mark{flex:none;width:5.5rem;height:5.5rem}
-  h1{font-family:var(--serif);font-weight:600;font-size:2.75rem;line-height:1.05;
-     letter-spacing:-.01em;margin:0}
-  .says{font-family:var(--serif);font-style:italic;font-size:1.15rem;color:var(--soft);margin:.3rem 0 0}
-
-  h2{font-family:var(--serif);font-weight:600;font-size:1.45rem;line-height:1.25;margin:0 0 .5rem}
+  h1{font-family:var(--serif);font-weight:600;font-size:4.4rem;line-height:1;
+     letter-spacing:-.015em;margin:0}
+  h2{font-family:var(--serif);font-weight:600;font-size:1.6rem;line-height:1.25;margin:0 0 .5rem}
   p{margin:.6rem 0}
   a{color:var(--gold-ink);text-underline-offset:.18em}
-  a:focus-visible,button:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+  :focus-visible{outline:2px solid var(--gold);outline-offset:3px}
   code{font-family:var(--mono);font-size:.88em;background:var(--well);border:1px solid var(--rule);
        border-radius:4px;padding:.05em .35em}
   pre{font-family:var(--mono);font-size:.86rem;background:var(--well);border:1px solid var(--rule);
       border-radius:4px;padding:.6rem .8rem;margin:.5rem 0 0;overflow-x:auto;color:var(--ink)}
-  section{margin-top:2.75rem}
+  section{margin-top:3.25rem}
+  .small{font-size:.92rem;color:var(--soft)}
+  [hidden]{display:none !important}
 
-  /* The one thing this page is for. */
-  .install{margin-top:2.25rem;background:var(--card);border:1px solid var(--rule);
-           border-top:3px solid var(--gold);border-radius:6px;padding:1.75rem 1.75rem 1.5rem}
-  .version{font-family:var(--serif);font-size:1.45rem;font-weight:600;margin:0}
-  .version .n{font-variant-numeric:lining-nums tabular-nums}
-  .install p{color:var(--soft);max-width:36rem}
-  .install p.version{color:var(--ink)}
-  .go{margin-top:1.25rem;display:flex;flex-wrap:wrap;gap:.9rem 1.4rem;align-items:center}
-  .btn{font:600 1.05rem var(--sans);color:var(--on-gold);background:var(--gold);border:0;
-       border-radius:4px;padding:.8rem 1.6rem;cursor:pointer}
+  /* ---- the bar at the top */
+  .bar{display:flex;align-items:center;justify-content:space-between;gap:1rem;
+       padding-bottom:1rem;border-bottom:1px solid var(--rule);font-size:.95rem}
+  .brand{display:flex;align-items:center;gap:.6rem;color:var(--ink);text-decoration:none;
+         font-family:var(--serif);font-weight:600;font-size:1.2rem}
+  .brand svg{width:2rem;height:2rem}
+  .bar nav{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem 1.3rem}
+  .bar nav a{color:var(--soft);text-decoration:none}
+  .bar nav a:hover{color:var(--ink)}
+  .theme{display:inline-flex;border:1px solid var(--rule);border-radius:4px;overflow:hidden}
+  .theme button{font:inherit;font-size:.82rem;color:var(--soft);background:transparent;border:0;
+                padding:.2rem .6rem;cursor:pointer}
+  .theme button[aria-pressed="true"]{background:var(--card);color:var(--ink);font-weight:600}
+
+  /* ---- the keeper, and what it is saying */
+  .hero{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3rem;align-items:center;margin-top:3rem}
+  .says{font-family:var(--serif);font-style:italic;font-size:1.45rem;color:var(--soft);margin:.5rem 0 1.2rem}
+  .pitch p.lead{font-size:1.12rem;max-width:30rem}
+  .where{margin-top:1.5rem;display:flex;flex-wrap:wrap;gap:.6rem 1.4rem;align-items:center}
+  .facts{margin-top:1.6rem;font-size:.9rem;color:var(--soft)}
+
+  .show{margin:0;width:21.5rem;max-width:100%}
+  /* The screen is black in both themes, because it is: an AMOLED that is off
+   * where nothing is drawn. */
+  .glass{--lamp:#39DB84;position:relative;width:19rem;max-width:100%;aspect-ratio:1;margin:0 auto;
+         border-radius:50%;background:#000;overflow:hidden;
+         box-shadow:0 0 0 .6rem var(--bezel),0 0 0 calc(.6rem + 1px) var(--rule),
+                    0 1.6rem 2.6rem -1.4rem rgba(27,26,23,.45)}
+  .glass::before{content:"";position:absolute;inset:0;transition:opacity .5s;
+         background:radial-gradient(circle at 50% 36%,var(--lamp),transparent 58%);opacity:.14}
+  .rim{position:absolute;inset:0;width:100%;height:100%}
+  .rim .track{fill:none;stroke:#1C1C1C;stroke-width:.7}
+  .rim .sweep{transform-origin:50px 50px;animation:sweep 9s linear infinite}
+  .rim .sweep circle{fill:none;stroke:var(--lamp);stroke-linecap:round;transform-origin:50px 50px;
+                     transition:stroke .5s}
+  @keyframes sweep{to{transform:rotate(360deg)}}
+  .keeper{position:absolute;left:50%;top:5%;height:75%;aspect-ratio:297/400;transform:translateX(-50%);
+          background:url(keeper.webp) 28.5714% 0/800% 500% no-repeat}
+  .word{position:absolute;left:0;right:0;bottom:11.5%;margin:0;text-align:center;
+        font-size:.98rem;color:#D6D0C4;letter-spacing:.01em}
+  .scene{position:absolute;left:0;right:0;bottom:5.5%;margin:0;text-align:center;
+         font-size:.76rem;color:#948E82}
+  .show figcaption{margin-top:1.7rem}
+  .moods{display:flex;flex-wrap:wrap;justify-content:center;gap:.35rem}
+  .moods button{font:inherit;font-size:.82rem;color:var(--soft);background:transparent;
+                border:1px solid var(--rule);border-radius:999px;padding:.18rem .7rem;cursor:pointer}
+  .moods button i{display:inline-block;width:.5rem;height:.5rem;border-radius:50%;margin-right:.4rem;
+                  background:var(--c);vertical-align:.02em}
+  .moods button[aria-pressed="true"]{color:var(--ink);border-color:var(--ink);background:var(--card)}
+  .means{min-height:3.1em;margin:.9rem 0 0;text-align:center;font-size:.95rem}
+  .own{text-align:center;margin:.3rem 0 0;font-size:.82rem;color:var(--soft)}
+  @media (prefers-reduced-motion: reduce){
+    html{scroll-behavior:auto}
+    .rim .sweep{animation:none}
+  }
+
+  /* ---- the one thing this page is for */
+  .console{background:var(--card);border:1px solid var(--rule);border-top:3px solid var(--gold);
+           border-radius:6px;padding:1.75rem 1.9rem 1.6rem;scroll-margin-top:1rem}
+  .console-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.3rem 1.5rem}
+  .console-head h2{margin:0}
+  .cap{margin:0;font-size:.9rem;color:var(--soft)}
+  .cap b{color:var(--ink);font-weight:600}
+  .cols{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:2.4rem;margin-top:1.3rem}
+  .lab{display:block;font-size:.8rem;letter-spacing:.08em;text-transform:uppercase;color:var(--soft);
+       margin-bottom:.4rem}
+  .pickrow{display:flex;gap:.5rem}
+  select{flex:1;min-width:0;font:600 1.05rem var(--sans);font-variant-numeric:tabular-nums;color:var(--ink);
+         background:var(--well);border:1px solid var(--rule);border-radius:4px;padding:.6rem .7rem;cursor:pointer}
+  .ghost{font:inherit;font-size:.92rem;color:var(--ink);background:transparent;border:1px solid var(--rule);
+         border-radius:4px;padding:.45rem .8rem;cursor:pointer;text-decoration:none;display:inline-block;
+         line-height:1.4;white-space:nowrap}
+  .ghost:hover{border-color:var(--soft)}
+  .ghost:disabled{color:var(--soft);opacity:.55;cursor:default;border-color:var(--rule)}
+  .rtitle{font-family:var(--serif);font-size:1.3rem;font-weight:600;line-height:1.3;margin:1rem 0 0}
+  .rtitle .n{font-variant-numeric:lining-nums tabular-nums}
+  .rtitle em{font-weight:400;color:var(--soft)}
+  .tag{display:inline-block;font:600 .72rem var(--sans);letter-spacing:.07em;text-transform:uppercase;
+       color:var(--gold-ink);border:1px solid var(--gold);border-radius:3px;padding:.05rem .4rem;
+       margin-left:.5rem;vertical-align:.25em}
+  .note{font-size:.93rem;border-left:3px solid var(--gold);padding:.15rem 0 .15rem .9rem;margin:.9rem 0 0}
+
+  dl{margin:1.1rem 0 0;border-top:1px solid var(--rule)}
+  dl div{display:flex;gap:1rem;justify-content:space-between;padding:.5rem 0;
+         border-bottom:1px solid var(--rule);font-size:.95rem}
+  dt{color:var(--soft);flex:none}
+  dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;min-width:0}
+  .hash{font-family:var(--mono);font-size:.78rem;word-break:break-all;line-height:1.45;display:block}
+  .linkish{font:inherit;font-size:.85rem;color:var(--gold-ink);background:none;border:0;padding:0;
+           text-decoration:underline;text-underline-offset:.18em;cursor:pointer}
+
+  .btn{font:600 1.08rem var(--sans);color:var(--on-gold);background:var(--gold);border:0;
+       border-radius:4px;padding:.85rem 1.5rem;cursor:pointer;width:100%}
   .btn:hover{filter:brightness(1.06)}
+  esp-web-install-button{display:block}
   .cannot{display:block;color:var(--ink);background:var(--well);border:1px solid var(--rule);
           border-left:3px solid var(--gold);border-radius:4px;padding:.7rem .9rem;font-size:.95rem}
-  .small{font-size:.92rem;color:var(--soft)}
+  .tools{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:1.1rem}
+  .verdict{margin:1rem 0 0;font-size:.93rem;min-height:1.5em}
+  .verdict.ok{border-left:3px solid var(--gold);padding-left:.9rem}
+  .verdict.bad{border-left:3px solid var(--bad);padding-left:.9rem;color:var(--bad);font-weight:600}
+  .meter{height:3px;background:var(--rule);border-radius:2px;margin-top:.8rem;overflow:hidden}
+  .meter i{display:block;height:100%;width:0;background:var(--gold)}
 
-  /* What the image is, as a ledger. */
-  dl{margin:1.4rem 0 0;border-top:1px solid var(--rule)}
-  dl div{display:flex;gap:1rem;justify-content:space-between;padding:.55rem 0;
-         border-bottom:1px solid var(--rule);font-size:.97rem}
-  dt{color:var(--soft)}
-  dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+  /* ---- every release */
+  .lines{display:flex;flex-wrap:wrap;gap:.4rem;margin:1.1rem 0 .2rem}
+  .lines button{font:inherit;font-size:.9rem;color:var(--soft);background:transparent;
+                border:1px solid var(--rule);border-radius:4px;padding:.3rem .8rem;cursor:pointer;
+                font-variant-numeric:tabular-nums}
+  .lines button[aria-pressed="true"]{color:var(--ink);background:var(--card);border-color:var(--ink)}
+  .ledger{width:100%;border-collapse:collapse;margin-top:.7rem;font-size:.95rem}
+  .ledger th{font-weight:400;font-size:.8rem;letter-spacing:.08em;text-transform:uppercase;color:var(--soft);
+             text-align:left;padding:.5rem .7rem;border-bottom:1px solid var(--ink)}
+  .ledger td{padding:.55rem .7rem;border-bottom:1px solid var(--rule);vertical-align:baseline}
+  .ledger .v{font-family:var(--serif);font-weight:600;font-size:1.05rem;white-space:nowrap;
+             font-variant-numeric:lining-nums tabular-nums}
+  .ledger .d,.ledger .s{white-space:nowrap;color:var(--soft);font-variant-numeric:tabular-nums}
+  .ledger .s,.ledger th.s{text-align:right}
+  .ledger .a{text-align:right;white-space:nowrap}
+  .ledger tr.on td{background:var(--card)}
+  .ledger tr.on .v::before{content:"";display:inline-block;width:.45rem;height:.45rem;border-radius:50%;
+             background:var(--gold);margin-right:.45rem;vertical-align:.12em}
 
   ol{margin:.8rem 0 0;padding:0;list-style:none;counter-reset:step}
   ol li{counter-increment:step;position:relative;padding:.75rem 0 .75rem 2.6rem;
@@ -79,119 +199,565 @@
   ol li::before{content:counter(step);position:absolute;left:0;top:.6rem;
         font-family:var(--serif);font-size:1.5rem;color:var(--gold-ink);line-height:1.2}
   ol li span{display:block;color:var(--soft);font-size:.95rem}
-
   .aside{border-left:3px solid var(--gold);padding:.1rem 0 .1rem 1.1rem;margin-top:1rem}
+
   footer{margin-top:3.5rem;padding-top:1.4rem;border-top:1px solid var(--rule);
          font-size:.9rem;color:var(--soft)}
   footer nav{display:flex;flex-wrap:wrap;gap:.4rem 1.4rem;margin-bottom:.9rem}
-  @media (max-width:34rem){
-    .page{padding:2.25rem 1.15rem 3rem}
-    header{gap:1rem} .mark{width:4rem;height:4rem} h1{font-size:2.1rem}
-    .install{padding:1.25rem 1.15rem}
+
+  @media (max-width:56rem){
+    .hero{grid-template-columns:1fr;gap:2.5rem;margin-top:2.2rem}
+    .show{margin:0 auto}
+    .cols{grid-template-columns:1fr;gap:1.6rem}
+    h1{font-size:3.4rem}
+  }
+  @media (max-width:36rem){
+    .page{padding:1rem 1.1rem 3rem}
+    h1{font-size:2.8rem} .says{font-size:1.25rem}
+    .bar nav a.opt{display:none}
+    .glass{width:16.5rem}
+    .console{padding:1.25rem 1.1rem}
     dl div{flex-direction:column;gap:.1rem} dd{text-align:left}
+    .ledger .t,.ledger .s{display:none}
+    .ledger th,.ledger td{padding:.5rem .4rem}
+    .ledger th:first-child,.ledger td:first-child{padding-left:.5rem}
+    .pickrow{flex-wrap:wrap} select{flex-basis:100%}
   }
 </style>
 </head>
 <body>
-<div class="page">
+<div class="page" id="top">
 
-  <header>
-    <!-- A lighthouse that listens: three arches arriving at the lamp. -->
-    <svg class="mark" viewBox="0 0 120 120" role="img" aria-label="Pharos">
-      <circle cx="60" cy="60" r="57" fill="none" stroke="var(--rule)" stroke-width="1.5"/>
-      <g fill="none" stroke="var(--gold)" stroke-linecap="round">
-        <path d="M44 34 Q60 23 76 34" stroke-width="3"/>
-        <path d="M38 39 Q60 25 82 39" stroke-width="2.2" opacity=".6"/>
-        <path d="M32 44 Q60 27 88 44" stroke-width="1.6" opacity=".35"/>
-      </g>
-      <path d="M47 92 L73 92 L77 100 L43 100 Z" fill="var(--ink)"/>
-      <path d="M53 90 L55.5 52 L64.5 52 L67 90 Z" fill="var(--ink)"/>
-      <path d="M54.2 74 L65.8 74 L66.6 84 L53.4 84 Z" fill="var(--gold)"/>
-      <rect x="52.5" y="47.5" width="15" height="4.5" rx="1" fill="var(--ink)"/>
-      <rect x="54.5" y="37" width="11" height="11" rx="1.5" fill="var(--card)" stroke="var(--ink)" stroke-width="1.4"/>
-      <circle cx="60" cy="42.5" r="3.6" fill="var(--gold)"/>
-      <path d="M54 37 L60 30.5 L66 37 Z" fill="var(--ink)"/>
-    </svg>
-    <div>
-      <h1>Pharos</h1>
-      <p class="says">A lighthouse that listens.</p>
-    </div>
-  </header>
-
-  <div class="install">
-    <p class="version">Pharos <span class="n" id="ver">, the latest release</span></p>
-    <p>Plug the board into this computer with a USB-C cable, press the button and choose its serial port. Nothing to build and nothing to download first.</p>
-    <div class="go">
-      <esp-web-install-button manifest="./manifest.json">
-        <button slot="activate" class="btn">Install on the board</button>
-        <span slot="unsupported" class="cannot">This browser cannot reach a USB serial port. Open this page in Chrome or Edge on a computer.</span>
-        <span slot="not-allowed" class="cannot">Installing needs this page to be served over HTTPS. Use the hosted address, not a saved copy.</span>
-      </esp-web-install-button>
-      <a id="notes" href="https://github.com/at0m-b0mb/Pharos-ESP32S3/releases/latest">What is in this release</a>
-    </div>
-    <dl>
-      <div><dt>Board</dt><dd>Waveshare ESP32-S3-Touch-AMOLED-1.75C</dd></div>
-      <div><dt>Image</dt><dd>one file, written from address 0</dd></div>
-      <div><dt>Built and audited by</dt><dd>the release workflow, from the tagged source</dd></div>
-      <div><dt>Transmits</dt><dd>nothing, and cannot</dd></div>
-    </dl>
+  <div class="bar">
+    <a class="brand" href="#top">
+      <!-- A lighthouse that listens: three arches arriving at the lamp. -->
+      <svg viewBox="0 0 120 120" aria-hidden="true">
+        <circle cx="60" cy="60" r="57" fill="none" stroke="var(--rule)" stroke-width="2"/>
+        <g fill="none" stroke="var(--gold)" stroke-linecap="round">
+          <path d="M44 34 Q60 23 76 34" stroke-width="3.4"/>
+          <path d="M38 39 Q60 25 82 39" stroke-width="2.6" opacity=".6"/>
+          <path d="M32 44 Q60 27 88 44" stroke-width="2" opacity=".35"/>
+        </g>
+        <path d="M47 92 L73 92 L77 100 L43 100 Z" fill="var(--ink)"/>
+        <path d="M53 90 L55.5 52 L64.5 52 L67 90 Z" fill="var(--ink)"/>
+        <rect x="52.5" y="47.5" width="15" height="4.5" rx="1" fill="var(--ink)"/>
+        <rect x="54.5" y="37" width="11" height="11" rx="1.5" fill="var(--card)" stroke="var(--ink)" stroke-width="1.6"/>
+        <circle cx="60" cy="42.5" r="3.8" fill="var(--gold)"/>
+        <path d="M54 37 L60 30.5 L66 37 Z" fill="var(--ink)"/>
+      </svg>
+      Pharos
+    </a>
+    <nav aria-label="On this page">
+      <a href="#install">Install</a>
+      <a href="#releases" class="opt">Releases</a>
+      <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3" class="opt">Source</a>
+      <span class="theme" role="group" aria-label="Light or dark">
+        <button type="button" data-theme-set="auto">Auto</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button>
+      </span>
+    </nav>
   </div>
 
-  <section>
+  <div class="hero">
+    <div class="pitch">
+      <h1>Pharos</h1>
+      <p class="says">A lighthouse that listens.</p>
+      <p class="lead">It hears the Wi-Fi and Bluetooth around you, says in plain words what is going on and how sure it is, and shows its working when you ask. It cannot transmit.</p>
+      <div class="where">
+        <a class="ghost" href="#install">Install <span id="herover">the newest release</span></a>
+        <a href="#releases">or choose an earlier one</a>
+      </div>
+      <p class="facts">Waveshare ESP32-S3-Touch-AMOLED-1.75C. Receive-only. MIT.</p>
+    </div>
+
+    <figure class="show">
+      <div class="glass" id="glass">
+        <svg class="rim" viewBox="0 0 100 100" aria-hidden="true">
+          <circle class="track" cx="50" cy="50" r="47.6"/>
+          <!-- Three arcs with one head: the beam going round, brightest at the front. -->
+          <g class="sweep">
+            <circle cx="50" cy="50" r="47.6" stroke-width=".7" opacity=".22" stroke-dasharray="78 400" style="transform:rotate(-93.9deg)"/>
+            <circle cx="50" cy="50" r="47.6" stroke-width=".9" opacity=".5" stroke-dasharray="46 400" style="transform:rotate(-55.4deg)"/>
+            <circle cx="50" cy="50" r="47.6" stroke-width="1.2" opacity=".95" stroke-dasharray="20 400" style="transform:rotate(-24.1deg)"/>
+          </g>
+        </svg>
+        <div class="keeper" id="keeper" role="img" aria-label="The keeper, the lighthouse on the device's screen"></div>
+        <p class="word" id="word">all quiet</p>
+        <p class="scene" id="scene"></p>
+      </div>
+      <figcaption>
+        <div class="moods" id="moods" role="group" aria-label="The keeper's five moods"></div>
+        <p class="means" id="means">Nothing heard that asks anything of you. The keeper gets on with its day.</p>
+        <p class="own">The keeper is what the screen shows. Frames and timing are the firmware's own.</p>
+      </figcaption>
+    </figure>
+  </div>
+
+  <section class="console" id="install" aria-labelledby="install-h">
+    <div class="console-head">
+      <h2 id="install-h">Install</h2>
+      <p class="cap" id="cap"></p>
+    </div>
+
+    <div class="cols">
+      <div>
+        <label class="lab" for="rel">Release</label>
+        <div class="pickrow">
+          <select id="rel" disabled><option>the newest release</option></select>
+          <button type="button" class="ghost" id="older" disabled>Older</button>
+          <button type="button" class="ghost" id="newer" disabled>Newer</button>
+        </div>
+        <p class="rtitle" id="rtitle">Pharos, <em>the newest release</em></p>
+        <p class="note" id="rnote" hidden></p>
+        <dl id="facts" hidden>
+          <div><dt>Published</dt><dd id="f-date"></dd></div>
+          <div><dt>Image</dt><dd id="f-size"></dd></div>
+          <div><dt>SHA-256</dt><dd><span class="hash" id="f-hash"></span>
+            <button type="button" class="linkish" id="copyhash">Copy</button>
+            <span class="small" id="f-from"></span></dd></div>
+          <div><dt>Board</dt><dd>Waveshare ESP32-S3-Touch-AMOLED-1.75C</dd></div>
+        </dl>
+      </div>
+
+      <div>
+        <span class="lab">On the board</span>
+        <esp-web-install-button id="esp" manifest="./manifest.json">
+          <button slot="activate" class="btn" id="go">Install on the board</button>
+          <span slot="unsupported" class="cannot">This browser cannot reach a USB serial port. Open this page in Chrome, Edge or Opera on a computer, or download the image and use the command below.</span>
+          <span slot="not-allowed" class="cannot">Installing needs this page to be served over HTTPS. Use the hosted address, not a saved copy.</span>
+        </esp-web-install-button>
+        <p class="small">Plug the board in with a USB-C cable that carries data, press the button and choose its serial port. The installer asks whether to erase the device first.</p>
+        <div class="tools">
+          <button type="button" class="ghost" id="check" disabled>Check the image</button>
+          <a class="ghost" id="dl" href="firmware/pharos-esp32s3.bin" download>Download the image</a>
+          <button type="button" class="ghost" id="copycmd">Copy the esptool command</button>
+          <a class="ghost" id="notes" href="https://github.com/at0m-b0mb/Pharos-ESP32S3/releases/latest">Release notes</a>
+        </div>
+        <div class="meter" id="meter" hidden><i></i></div>
+        <p class="verdict" id="verdict" role="status" aria-live="polite"></p>
+      </div>
+    </div>
+    <noscript><p class="note">Choosing a release needs JavaScript. Without it the button installs the newest release, and every image is on the <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/releases">releases page</a>.</p></noscript>
+  </section>
+
+  <section id="releases" hidden>
+    <div class="read">
+      <h2>Every release</h2>
+      <p><span id="count">Every release</span> can be put on the board from this page. Each image is the file its release published. When this site is built every one is checked before it is offered: that it is a whole flash image, that it is not cut short, and that its checksum is the one the release gave. One that fails is left off.</p>
+    </div>
+    <div class="lines" id="lines" role="group" aria-label="Release line"></div>
+    <table class="ledger">
+      <thead><tr><th>Release</th><th>Published</th><th class="t">Called</th><th class="s">Image</th><th><span hidden>Choose</span></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+
+  <section class="read">
     <h2>Receive-only is a property of the image, not a promise</h2>
     <p>Pharos listens to Wi-Fi and Bluetooth around it and says what it heard and how sure it is. The firmware has no path to a transmit call: that is enforced when it is linked, and the release build checks it again against the finished program before the file on this page is published. If that check fails there is no release, and this page keeps serving the last image that passed.</p>
   </section>
 
-  <section>
+  <section class="read">
     <h2>Installing</h2>
     <ol>
       <li>Connect the board with a USB-C cable that carries data.
         <span>A charge-only cable shows no serial port. If the right cable shows none either, hold BOOT while plugging in.</span></li>
-      <li>Press <b>Install on the board</b> and pick the port.
-        <span>Chrome, Edge or Opera on a computer. Safari and Firefox have no Web Serial.</span></li>
+      <li>Choose a release, press <b>Install</b> and pick the port.
+        <span>Chrome, Edge or Opera on a computer. Safari and Firefox have no Web Serial. The newest release is chosen unless you choose another.</span></li>
       <li>Let the installer erase the device when it offers to, then wait about a minute.
-        <span>The image is written from address 0, so saved settings go back to their defaults either way. Coming from v4.3.0 or older the erase is needed: the partition layout changed in v4.4.0.</span></li>
+        <span>The image is written from address 0, so saved settings go back to their defaults either way. Moving across v4.4.0 in either direction the erase is needed: the partition layout changed there.</span></li>
       <li>The board restarts into the splash and then its front page.
         <span>The version is on the splash. A console runs on the same cable at 115200; type <code>help</code>.</span></li>
     </ol>
     <div class="small aside">
-      <p>Prefer a terminal? Each release carries the same image, with its checksums.</p>
-      <pre>esptool.py --chip esp32s3 write_flash 0x0 pharos-esp32s3.bin</pre>
+      <p>Prefer a terminal? Download the image above and write it yourself. The command follows the release you chose.</p>
+      <pre id="cmdline">esptool.py --chip esp32s3 write_flash 0x0 pharos-esp32s3.bin</pre>
     </div>
   </section>
 
-  <section>
+  <section class="read">
     <h2>Before you use it</h2>
     <p>Pharos is a defensive tool and only listens, but listening is regulated in some places and what you do with what it shows is yours to answer for. Use it on networks and in places you own or are authorised to assess. The <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/blob/main/docs/SAFETY.md">safety and legal notes</a> are short.</p>
   </section>
 
   <footer>
-    <nav>
+    <nav aria-label="Elsewhere">
       <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3">Source</a>
-      <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/releases">All releases</a>
+      <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/releases">Releases on GitHub</a>
       <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/blob/main/CHANGELOG.md">Changelog</a>
       <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/blob/main/docs/DETECTIONS.md">What it detects</a>
       <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/blob/main/docs/HARDWARE.md">Hardware</a>
     </nav>
     <div>Installing runs in this browser over Web Serial. The firmware is served from this site and nothing about you or your board is sent anywhere.</div>
-    <div>MIT, at0m-b0mb. Set in the reader's own serif and sans; the gold is the lamp.</div>
+    <div>MIT, at0m-b0mb. Set in the reader's own serif and sans; the gold is the lamp, and the screen is black because the panel is.</div>
   </footer>
 </div>
 
 <script>
-  /* The version on this page is the version of the file it serves: the
-   * site build writes it into the manifest next to the image. */
-  fetch('./manifest.json', { cache: 'no-store' })
+(function () {
+  'use strict';
+  var REPO = 'at0m-b0mb/Pharos-ESP32S3';
+  var GH = 'https://github.com/' + REPO;
+  var TAG = /^v\d+\.\d+\.\d+$/;
+  function $(id) { return document.getElementById(id); }
+  function flash(el, text) {           /* say it worked, then say what it was */
+    var was = el.textContent; el.textContent = text;
+    setTimeout(function () { el.textContent = was; }, 1400);
+  }
+  function copy(text, el) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { flash(el, 'Copied'); },
+                                               function () { flash(el, 'Not copied'); });
+    } else { flash(el, 'Not copied'); }
+  }
+
+  /* ---------------------------------------------------------- light or dark */
+  (function () {
+    var buttons = document.querySelectorAll('[data-theme-set]');
+    function mark() {
+      var now = document.documentElement.getAttribute('data-theme') || 'auto';
+      buttons.forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-theme-set') === now));
+      });
+    }
+    buttons.forEach(function (b) {
+      b.addEventListener('click', function () {
+        var want = b.getAttribute('data-theme-set');
+        if (want === 'auto') document.documentElement.removeAttribute('data-theme');
+        else document.documentElement.setAttribute('data-theme', want);
+        try { localStorage.setItem('pharos-theme', want); } catch (e) {}
+        mark();
+      });
+    });
+    mark();
+  })();
+
+  /* -------------------------------------------------------------- the keeper
+   * keeper.json is written by tools/site/make_keeper.py, which asks the
+   * firmware's own animation code which frame it shows every tenth of a
+   * second. This only plays that back. */
+  (function () {
+    var glass = $('glass'), el = $('keeper'), word = $('word'), scene = $('scene');
+    var means = $('means'), bar = $('moods');
+    var still = window.matchMedia('(prefers-reduced-motion: reduce)');
+    var K = null, mood = 0, run = 0, timer = 0, pinned = false;
+
+    function frame(i) {
+      var c = i % K.cols, r = Math.floor(i / K.cols);
+      el.style.backgroundPosition =
+        (K.cols > 1 ? c / (K.cols - 1) * 100 : 0) + '% ' +
+        (K.rows > 1 ? r / (K.rows - 1) * 100 : 0) + '%';
+    }
+    function longest(m) {                  /* the pose a mood rests in */
+      var best = m.runs[0];
+      m.runs.forEach(function (r) { if (r[1] > best[1]) best = r; });
+      return best;
+    }
+    function step() {
+      var m = K.moods[mood], r = m.runs[run];
+      frame(r[0]);
+      scene.textContent = K.scenes[r[2]] || '';
+      timer = setTimeout(function () {
+        run += 1;
+        if (run >= m.runs.length) {
+          run = 0;
+          if (!pinned) { enter((mood + 1) % K.moods.length); return; }
+        }
+        step();
+      }, r[1]);
+    }
+    function enter(i) {
+      clearTimeout(timer);
+      mood = i; run = 0;
+      var m = K.moods[i];
+      glass.style.setProperty('--lamp', m.lamp);
+      word.textContent = m.word;
+      means.textContent = m.means;
+      bar.querySelectorAll('button').forEach(function (b, n) {
+        b.setAttribute('aria-pressed', String(n === i));
+      });
+      if (still.matches || document.hidden) {
+        var r = longest(m);
+        frame(r[0]); scene.textContent = '';
+      } else { step(); }
+    }
+
+    fetch('./keeper.json').then(function (r) { return r.ok ? r.json() : null; }).then(function (k) {
+      if (!k || !k.moods || !k.moods.length) return;
+      K = k;
+      el.style.aspectRatio = k.cell[0] + ' / ' + k.cell[1];
+      el.style.backgroundSize = (k.cols * 100) + '% ' + (k.rows * 100) + '%';
+      k.moods.forEach(function (m, i) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.style.setProperty('--c', m.lamp);
+        b.appendChild(document.createElement('i'));
+        b.appendChild(document.createTextNode(m.word));
+        b.addEventListener('click', function () { pinned = true; enter(i); });
+        bar.appendChild(b);
+      });
+      enter(0);
+      /* A page nobody is looking at does not animate. */
+      document.addEventListener('visibilitychange', function () { enter(mood); });
+      if (still.addEventListener) still.addEventListener('change', function () { enter(mood); });
+    }).catch(function () { /* the first frame is in the stylesheet */ });
+  })();
+
+  /* ------------------------------------------------------------ the releases */
+  var list = [], latest = '', chosen = null, line = null, checking = 0;
+  var sel = $('rel'), esp = $('esp');
+
+  function major(r) { return r.tag.slice(1).split('.')[0]; }
+  function nums(tag) { return tag.slice(1).split('.').map(Number); }
+  function before(tag, a, b) {             /* is tag older than va.b.0 ? */
+    var n = nums(tag); return n[0] < a || (n[0] === a && n[1] < b);
+  }
+  function day(iso) {
+    var d = new Date(iso);
+    return isNaN(d) ? '' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+  function mb(n) { return (n / 1048576).toFixed(2) + ' MB'; }
+  function find(tag) { for (var i = 0; i < list.length; i++) if (list[i].tag === tag) return i; return -1; }
+
+  function choose(tag, how) {
+    var i = find(tag);
+    if (i < 0) return;
+    var r = chosen = list[i], isLatest = r.tag === latest;
+    checking += 1;                         /* a check under way is for another image now */
+    sel.value = r.tag;
+    $('older').disabled = i >= list.length - 1;
+    $('newer').disabled = i <= 0;
+
+    var t = $('rtitle');
+    t.textContent = '';
+    var n = document.createElement('span'); n.className = 'n'; n.textContent = 'Pharos ' + r.tag;
+    t.appendChild(n);
+    if (r.title) { var em = document.createElement('em'); em.textContent = ', ' + r.title; t.appendChild(em); }
+    if (isLatest) { var g = document.createElement('span'); g.className = 'tag'; g.textContent = 'newest'; t.appendChild(g); }
+
+    var note = $('rnote'), words = [];
+    if (!isLatest) {
+      words.push(r.tag + ' is not the newest release. Faults fixed since then are still in it; the changelog says which.');
+      if (before(r.tag, 4, 4)) words.push('Its partition layout is the one from before v4.4.0, so let the installer erase the device.');
+      if (before(r.tag, 4, 0)) words.push('It is from the ' + major(r) + '.x line, which is kept here for the record and is no longer worked on.');
+    }
+    note.textContent = words.join(' ');
+    note.hidden = !words.length;
+
+    $('f-date').textContent = day(r.published);
+    $('f-size').textContent = mb(r.size) + ' (' + r.size.toLocaleString() + ' bytes)';
+    $('f-hash').textContent = r.sha256;
+    var from = $('f-from');
+    from.textContent = '';
+    if (r.sum_from === 'release') {
+      from.appendChild(document.createTextNode(' as published in '));
+      var a = document.createElement('a');
+      a.href = GH + '/releases/download/' + r.tag + '/SHA256SUMS.txt';
+      a.textContent = 'the release’s checksums';
+      from.appendChild(a);
+    } else {
+      from.textContent = ' computed when this site was built; the release published none';
+    }
+    $('facts').hidden = false;
+
+    esp.setAttribute('manifest', './' + r.manifest);
+    $('go').textContent = 'Install ' + r.tag + ' on the board';
+    $('herover').textContent = r.tag;
+    $('dl').href = './' + r.image;
+    $('dl').setAttribute('download', r.image.split('/').pop());
+    $('notes').href = GH + '/releases/tag/' + r.tag;
+    $('cmdline').textContent = 'esptool.py --chip esp32s3 write_flash 0x0 ' + r.image.split('/').pop();
+    $('check').disabled = !(window.crypto && crypto.subtle);
+    $('check').textContent = 'Check the image';
+    $('verdict').textContent = ''; $('verdict').className = 'verdict';
+    $('meter').hidden = true;
+
+    document.title = 'Install Pharos ' + r.tag;
+    if (line !== major(r)) { line = major(r); }
+    table();
+    /* A link to this page can carry the release: .../#v4.5.0 */
+    if (how !== 'hash') {
+      var want = isLatest ? location.pathname + location.search : '#' + r.tag;
+      try { history.replaceState(null, '', want); } catch (e) {}
+    }
+  }
+
+  function table() {
+    var bar = $('lines'), rows = $('rows'), seen = [], counts = {};
+    list.forEach(function (r) {
+      var m = major(r);
+      if (!counts[m]) { counts[m] = 0; seen.push(m); }
+      counts[m] += 1;
+    });
+    bar.textContent = '';
+    seen.forEach(function (m) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = m + '.x · ' + counts[m];
+      b.setAttribute('aria-pressed', String(m === line));
+      b.addEventListener('click', function () { line = m; table(); });
+      bar.appendChild(b);
+    });
+    rows.textContent = '';
+    list.forEach(function (r) {
+      if (major(r) !== line) return;
+      var tr = document.createElement('tr'), on = chosen && chosen.tag === r.tag;
+      if (on) tr.className = 'on';
+      function td(cls, text) {
+        var c = document.createElement('td'); c.className = cls; c.textContent = text; tr.appendChild(c); return c;
+      }
+      td('v', r.tag);
+      td('d', day(r.published));
+      td('t', r.title || (r.tag === latest ? 'the newest release' : ''));
+      td('s', mb(r.size));
+      var act = td('a', '');
+      if (on) {
+        act.textContent = 'chosen'; act.className = 'a small';
+      } else {
+        var b = document.createElement('button');
+        b.type = 'button'; b.className = 'linkish'; b.textContent = 'Choose';
+        b.setAttribute('aria-label', 'Choose ' + r.tag);
+        b.addEventListener('click', function () {
+          choose(r.tag);
+          $('install').scrollIntoView();
+          sel.focus({ preventScroll: true });
+        });
+        act.appendChild(b);
+      }
+      rows.appendChild(tr);
+    });
+  }
+
+  function fromHash() {
+    var h = decodeURIComponent(location.hash.slice(1));
+    return TAG.test(h) && find(h) >= 0 ? h : '';
+  }
+
+  sel.addEventListener('change', function () { choose(sel.value); });
+  $('older').addEventListener('click', function () { var i = find(chosen.tag); if (i < list.length - 1) choose(list[i + 1].tag); });
+  $('newer').addEventListener('click', function () { var i = find(chosen.tag); if (i > 0) choose(list[i - 1].tag); });
+  $('copyhash').addEventListener('click', function () { if (chosen) copy(chosen.sha256, this); });
+  $('copycmd').addEventListener('click', function () { copy($('cmdline').textContent, this); });
+  window.addEventListener('hashchange', function () { var h = fromHash(); if (h && (!chosen || chosen.tag !== h)) choose(h, 'hash'); });
+
+  /* CHECK THE IMAGE: download the file this page would install, hash it here,
+   * and compare with the checksum the release published. It catches a cut-off
+   * or stale copy. It is this site checking itself, so the checksum is also
+   * linked on GitHub for anybody who would rather not take its word. */
+  $('check').addEventListener('click', function () {
+    var r = chosen, mine = ++checking, out = $('verdict'), meter = $('meter'), fill = meter.firstElementChild;
+    if (!r) return;
+    var btn = this;
+    btn.disabled = true; btn.textContent = 'Checking';
+    out.className = 'verdict'; out.textContent = 'Downloading ' + r.tag + ' to check it.';
+    meter.hidden = false; fill.style.width = '0';
+    fetch('./' + r.image, { cache: 'no-store' }).then(function (res) {
+      if (!res.ok) throw new Error('the server answered ' + res.status);
+      if (!res.body || !res.body.getReader) return res.arrayBuffer();
+      var reader = res.body.getReader(), parts = [], got = 0;
+      return (function pump() {
+        return reader.read().then(function (x) {
+          if (x.done) {
+            var all = new Uint8Array(got), at = 0;
+            parts.forEach(function (p) { all.set(p, at); at += p.length; });
+            return all.buffer;
+          }
+          parts.push(x.value); got += x.value.length;
+          if (mine === checking) fill.style.width = Math.min(100, got / r.size * 100) + '%';
+          return pump();
+        });
+      })();
+    }).then(function (buf) {
+      return crypto.subtle.digest('SHA-256', buf).then(function (d) {
+        var hex = Array.prototype.map.call(new Uint8Array(d), function (b) {
+          return ('0' + b.toString(16)).slice(-2);
+        }).join('');
+        return { hex: hex, size: buf.byteLength };
+      });
+    }).then(function (got) {
+      if (mine !== checking) return;
+      meter.hidden = true;
+      if (got.hex === r.sha256 && got.size === r.size) {
+        out.className = 'verdict ok';
+        out.textContent = 'Checked. ' + got.size.toLocaleString() + ' bytes downloaded, and their SHA-256 is the one ' +
+          (r.sum_from === 'release' ? 'published with ' + r.tag + '.' : 'this site recorded for ' + r.tag + '.');
+        btn.textContent = 'Checked';
+      } else {
+        out.className = 'verdict bad';
+        out.textContent = 'This does not match: ' + got.size.toLocaleString() + ' bytes, SHA-256 ' + got.hex.slice(0, 16) +
+          '… Do not install it. Reload the page and check again; if it still differs, take the image from the release on GitHub.';
+        btn.textContent = 'Check the image'; btn.disabled = false;
+      }
+    }).catch(function (e) {
+      if (mine !== checking) return;
+      meter.hidden = true;
+      out.className = 'verdict bad';
+      out.textContent = 'The image could not be downloaded to check it (' + (e && e.message ? e.message : 'no answer') + ').';
+      btn.textContent = 'Check the image'; btn.disabled = false;
+    });
+  });
+
+  /* What this browser can do, said before the button is pressed. */
+  (function () {
+    var cap = $('cap');
+    function say(lead, rest) {
+      var b = document.createElement('b'); b.textContent = lead;
+      cap.textContent = ''; cap.appendChild(b); cap.appendChild(document.createTextNode(rest));
+    }
+    if (!window.isSecureContext) say('Not over HTTPS.', ' Installing is switched off; downloading still works.');
+    else if ('serial' in navigator) say('This browser can install.', ' Web Serial is available.');
+    else say('This browser cannot install.', ' It has no Web Serial. Use Chrome, Edge or Opera on a computer, or download the image.');
+  })();
+
+  fetch('./releases.json', { cache: 'no-store' })
     .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (m) {
-      var v = m && typeof m.version === 'string' ? m.version.trim() : '';
-      if (!/^\d+\.\d+\.\d+$/.test(v)) return;
-      document.getElementById('ver').textContent = 'v' + v;
-      document.getElementById('notes').href =
-        'https://github.com/at0m-b0mb/Pharos-ESP32S3/releases/tag/v' + v;
-      document.title = 'Install Pharos v' + v;
+    .then(function (doc) {
+      var rs = doc && Array.isArray(doc.releases) ? doc.releases.filter(function (r) {
+        return r && TAG.test(r.tag) && /^[0-9a-f]{64}$/.test(r.sha256) &&
+               /^firmware\/v[\d.]+\/[\w.\-]+$/.test(r.image) && /^firmware\/v[\d.]+\/manifest\.json$/.test(r.manifest);
+      }) : [];
+      if (!rs.length) throw new Error('no releases');
+      list = rs;
+      latest = find(doc.latest) >= 0 ? doc.latest : rs[0].tag;
+
+      sel.textContent = '';
+      var group = null, was = '';
+      rs.forEach(function (r) {
+        if (major(r) !== was) {
+          was = major(r);
+          group = document.createElement('optgroup');
+          group.label = was + '.x';
+          sel.appendChild(group);
+        }
+        var o = document.createElement('option');
+        o.value = r.tag;
+        o.textContent = r.tag + (r.tag === latest ? '  (newest)' : '') + '  ·  ' + day(r.published);
+        group.appendChild(o);
+      });
+      sel.disabled = false;
+      $('herover').textContent = latest;
+      $('count').textContent = rs.length === 1 ? 'One release' : rs.length + ' releases';
+      $('releases').hidden = false;
+      choose(fromHash() || latest, 'hash');
     })
-    .catch(function () { /* the page still installs; it just names no version */ });
+    .catch(function () {
+      /* No list: the button still installs the newest release, from the
+       * manifest the site build writes next to it. Say which, if it says. */
+      fetch('./manifest.json', { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (m) {
+          var v = m && typeof m.version === 'string' ? m.version.trim() : '';
+          if (!/^\d+\.\d+\.\d+$/.test(v)) return;
+          $('rtitle').textContent = 'Pharos v' + v;
+          $('go').textContent = 'Install v' + v + ' on the board';
+          $('herover').textContent = 'v' + v;
+          $('notes').href = GH + '/releases/tag/v' + v;
+          document.title = 'Install Pharos v' + v;
+        }).catch(function () {});
+      var note = $('rnote');
+      note.textContent = 'The list of releases could not be loaded, so only the newest can be installed from here. Reload to try again.';
+      note.hidden = false;
+    });
+})();
 </script>
 <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js"></script>
 </body>

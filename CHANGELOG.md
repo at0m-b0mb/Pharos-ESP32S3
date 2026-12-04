@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+Nothing in the firmware. The website changed, and it deploys on its own.
+
+**The installer page lets you choose the release.** It installed the newest
+one and nothing else. Now the newest is chosen when the page opens and every
+earlier release that published an image is in the list beside it, 39 of them
+back to v1.1.0, with step buttons, a table by release line, and a link that
+carries the choice (`.../#v4.5.0`). For the chosen release the page shows
+when it was published, the size of the image and its SHA-256, and says
+whether that checksum is the one the release published. Choosing an older
+one says so, and says to let the installer erase when its partition layout
+is the one from before v4.4.0.
+
+**Check the image** downloads the file the page is about to install, hashes
+it in the browser and compares it with that checksum, so a cut-off or stale
+copy is caught before it reaches a board. It is the site checking its own
+copy, so the release's checksum file on GitHub is linked next to it. The
+image can also be downloaded, and the esptool command for it copied.
+
+**The site refuses an image that is not what its release says.**
+[`tools/site/build_site.py`](tools/site/build_site.py) assembles the site
+from the releases: each image must be a whole flash image (an image header
+at 0 and a partition table at 0x8000, because the page writes it from
+address 0 and an app-only image written there leaves a board that does not
+start), must not be cut short, and must match the checksum its release
+published. An older release that fails is left off the list with a warning;
+if the newest fails, the site is not rebuilt and keeps what it had.
+Deploying with an older tag rolls the site back to it and leaves later
+releases off. All 39 pass. The generator has its own tests, run in CI and
+again before every deploy.
+
+**The keeper is on the page**, on a round black screen, in its five moods
+with what each one means. It is not a recording:
+[`tools/site/make_keeper.py`](tools/site/make_keeper.py) compiles the
+firmware's animation code and asks it which frame to show every tenth of a
+second, the way the README's animation is made, and the page plays that
+back. CI runs the same question again and fails if the committed timeline
+is no longer the firmware's. It holds still for a reader who has asked for
+reduced motion, and stops while the page is not being looked at.
+
+Light, dark or the system's choice can be picked on the page and is
+remembered.
+
 ## v4.6.1 - the page swap, as it was
 
 > [!NOTE]
