@@ -3,207 +3,196 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flash Pharos · defensive RF observatory</title>
-<meta name="description" content="Flash the Pharos receive-only RF observatory firmware to a Waveshare ESP32-S3-Touch-AMOLED-1.75C, straight from your browser.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%230a1c2b'/%3E%3Ccircle cx='16' cy='13' r='3' fill='%23ffc24b'/%3E%3C/svg%3E">
-<style>
-  :root{
-    --void:#04090f; --field:#0b1d2b; --field2:#0e2a3c; --rim:#1e5266;
-    --cyan:#1fb6c9; --cyan-hi:#7febf6; --amber:#ffc24b; --green:#3ddc84;
-    --red:#e8503f; --text:#eaf6fa; --dim:#7fa6b5; --dimmer:#4e7a8c;
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0;padding:0}
-  body{
-    background:radial-gradient(120% 90% at 50% -10%, #103046 0%, #0a1c2b 45%, #04090f 100%) fixed;
-    color:var(--text);
-    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-    line-height:1.55; min-height:100vh;
-  }
-  .wrap{max-width:760px;margin:0 auto;padding:48px 22px 72px}
-  header{text-align:center;margin-bottom:8px}
-  .mark{width:132px;height:132px;margin:0 auto 6px;display:block;filter:drop-shadow(0 6px 24px rgba(31,182,201,.25))}
-  h1{font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:700;letter-spacing:.14em;
-     font-size:2.5rem;margin:.1em 0 .05em}
-  .tagline{color:var(--dim);font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:.22em;
-     text-transform:uppercase;font-size:.72rem;margin:0}
-  .rx{display:inline-flex;align-items:center;gap:.5em;margin-top:14px;padding:.35em .9em;
-     border:1px solid #1c4a3a;border-radius:999px;background:#0c2418;color:var(--green);
-     font-size:.82rem;font-family:ui-monospace,Menlo,Consolas,monospace}
-  .rx .d{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green)}
-
-  .card{background:linear-gradient(180deg,#0e2a3c 0%,#0b2130 100%);
-     border:1px solid #16384c;border-radius:18px;padding:26px 24px;margin:26px 0;
-     box-shadow:0 10px 40px rgba(0,0,0,.35)}
-
-  .flash{text-align:center}
-  .flash h2{margin:.1em 0 .2em;font-size:1.25rem}
-  .flash p{color:var(--dim);margin:.2em auto 1.1em;max-width:44ch}
-  esp-web-install-button{--esp-tools-button-color:#04121b;--esp-tools-button-text-color:#eaf6fa}
-  .btn{display:inline-flex;align-items:center;gap:.6em;cursor:pointer;
-     background:linear-gradient(180deg,var(--cyan) 0%,#158193 100%);color:#04121b;
-     font-weight:700;font-size:1.02rem;border:0;border-radius:12px;padding:.85em 1.6em;
-     box-shadow:0 6px 22px rgba(31,182,201,.35);transition:transform .08s ease}
-  .btn:hover{transform:translateY(-1px)}
-  .unsupported{display:none;color:var(--amber);font-size:.9rem;margin-top:12px}
-  .browsers{color:var(--dimmer);font-size:.8rem;margin-top:14px}
-
-  .notice{border-left:3px solid var(--amber);background:#1c1608;padding:14px 16px;border-radius:10px;
-     margin:18px 0;color:#f0d9b0;font-size:.92rem}
-  .notice b{color:var(--amber)}
-  .fence{border-left:3px solid var(--green);background:#0c2418;padding:14px 16px;border-radius:10px;
-     margin:18px 0;color:#bfead2;font-size:.92rem}
-
-  h3{font-size:1.02rem;margin:0 0 .5em;letter-spacing:.02em}
-  ol{margin:.2em 0 0;padding-left:1.3em}
-  ol li{margin:.35em 0;color:var(--text)}
-  ol li span{color:var(--dim)}
-  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:8px}
-  @media(max-width:560px){.grid{grid-template-columns:1fr}}
-  .spec{background:#0a1c28;border:1px solid #163244;border-radius:10px;padding:12px 14px}
-  .spec .k{color:var(--dimmer);font-size:.72rem;text-transform:uppercase;letter-spacing:.08em}
-  .spec .v{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92rem}
-  code{background:#08131c;border:1px solid #163244;border-radius:6px;padding:.12em .45em;
-     font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.86em;color:var(--cyan-hi)}
-  a{color:var(--cyan)}
-  footer{text-align:center;color:var(--dimmer);font-size:.82rem;margin-top:34px}
-  .links{display:flex;gap:18px;justify-content:center;flex-wrap:wrap;margin:10px 0}
-</style>
+<meta name="color-scheme" content="light dark">
+<title>Install Pharos</title>
+<meta name="description" content="Install the Pharos receive-only firmware on a Waveshare ESP32-S3-Touch-AMOLED-1.75C from your browser. The image served here is the one the release build audited.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23F3F1EC' stroke='%23C9973F' stroke-width='2'/%3E%3Cpath d='M13 25 L14.2 12 L17.8 12 L19 25 Z' fill='%231B1A17'/%3E%3Ccircle cx='16' cy='9.5' r='2.6' fill='%23C9973F'/%3E%3C/svg%3E">
+<meta property="og:title" content="Install Pharos">
+<meta property="og:description" content="A lighthouse that listens. Receive-only firmware for the Waveshare round AMOLED board, installed from the browser.">
 <meta property="og:image" content="https://raw.githubusercontent.com/at0m-b0mb/Pharos-ESP32S3/main/images/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://raw.githubusercontent.com/at0m-b0mb/Pharos-ESP32S3/main/images/social-preview.png">
+<style>
+  /* Warm paper and gold by day, true black by night. One accent. */
+  :root{
+    --paper:#F3F1EC; --card:#FFFFFF; --ink:#1B1A17; --soft:#5F5A50; --rule:#E0DACC;
+    --gold:#C9973F; --gold-ink:#7C5C17; --on-gold:#1B1A17; --well:#F8F6F1;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --paper:#000000; --card:#0D0D0D; --ink:#ECE9E2; --soft:#A29C8F; --rule:#262626;
+      --gold:#D4A94F; --gold-ink:#D4A94F; --on-gold:#000000; --well:#141414;
+    }
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);
+       font-size:17px;line-height:1.6}
+  .page{max-width:44rem;margin:0 auto;padding:3.5rem 1.5rem 4rem}
+
+  header{display:flex;gap:1.5rem;align-items:center;padding-bottom:2rem;
+         border-bottom:1px solid var(--rule)}
+  .mark{flex:none;width:5.5rem;height:5.5rem}
+  h1{font-family:var(--serif);font-weight:600;font-size:2.75rem;line-height:1.05;
+     letter-spacing:-.01em;margin:0}
+  .says{font-family:var(--serif);font-style:italic;font-size:1.15rem;color:var(--soft);margin:.3rem 0 0}
+
+  h2{font-family:var(--serif);font-weight:600;font-size:1.45rem;line-height:1.25;margin:0 0 .5rem}
+  p{margin:.6rem 0}
+  a{color:var(--gold-ink);text-underline-offset:.18em}
+  a:focus-visible,button:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+  code{font-family:var(--mono);font-size:.88em;background:var(--well);border:1px solid var(--rule);
+       border-radius:4px;padding:.05em .35em}
+  pre{font-family:var(--mono);font-size:.86rem;background:var(--well);border:1px solid var(--rule);
+      border-radius:4px;padding:.6rem .8rem;margin:.5rem 0 0;overflow-x:auto;color:var(--ink)}
+  section{margin-top:2.75rem}
+
+  /* The one thing this page is for. */
+  .install{margin-top:2.25rem;background:var(--card);border:1px solid var(--rule);
+           border-top:3px solid var(--gold);border-radius:6px;padding:1.75rem 1.75rem 1.5rem}
+  .version{font-family:var(--serif);font-size:1.45rem;font-weight:600;margin:0}
+  .version .n{font-variant-numeric:lining-nums tabular-nums}
+  .install p{color:var(--soft);max-width:36rem}
+  .install p.version{color:var(--ink)}
+  .go{margin-top:1.25rem;display:flex;flex-wrap:wrap;gap:.9rem 1.4rem;align-items:center}
+  .btn{font:600 1.05rem var(--sans);color:var(--on-gold);background:var(--gold);border:0;
+       border-radius:4px;padding:.8rem 1.6rem;cursor:pointer}
+  .btn:hover{filter:brightness(1.06)}
+  .cannot{display:block;color:var(--ink);background:var(--well);border:1px solid var(--rule);
+          border-left:3px solid var(--gold);border-radius:4px;padding:.7rem .9rem;font-size:.95rem}
+  .small{font-size:.92rem;color:var(--soft)}
+
+  /* What the image is, as a ledger. */
+  dl{margin:1.4rem 0 0;border-top:1px solid var(--rule)}
+  dl div{display:flex;gap:1rem;justify-content:space-between;padding:.55rem 0;
+         border-bottom:1px solid var(--rule);font-size:.97rem}
+  dt{color:var(--soft)}
+  dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+
+  ol{margin:.8rem 0 0;padding:0;list-style:none;counter-reset:step}
+  ol li{counter-increment:step;position:relative;padding:.75rem 0 .75rem 2.6rem;
+        border-top:1px solid var(--rule)}
+  ol li:last-child{border-bottom:1px solid var(--rule)}
+  ol li::before{content:counter(step);position:absolute;left:0;top:.6rem;
+        font-family:var(--serif);font-size:1.5rem;color:var(--gold-ink);line-height:1.2}
+  ol li span{display:block;color:var(--soft);font-size:.95rem}
+
+  .aside{border-left:3px solid var(--gold);padding:.1rem 0 .1rem 1.1rem;margin-top:1rem}
+  footer{margin-top:3.5rem;padding-top:1.4rem;border-top:1px solid var(--rule);
+         font-size:.9rem;color:var(--soft)}
+  footer nav{display:flex;flex-wrap:wrap;gap:.4rem 1.4rem;margin-bottom:.9rem}
+  @media (max-width:34rem){
+    .page{padding:2.25rem 1.15rem 3rem}
+    header{gap:1rem} .mark{width:4rem;height:4rem} h1{font-size:2.1rem}
+    .install{padding:1.25rem 1.15rem}
+    dl div{flex-direction:column;gap:.1rem} dd{text-align:left}
+  }
+</style>
 </head>
 <body>
-<div class="wrap">
+<div class="page">
+
   <header>
-    <!-- Lighthouse-that-listens mark: receive arches converge onto the lamp. -->
-    <svg class="mark" viewBox="0 0 120 120" aria-hidden="true">
-      <defs>
-        <radialGradient id="field" cx="50%" cy="42%" r="62%">
-          <stop offset="0%" stop-color="#123449"/>
-          <stop offset="70%" stop-color="#0c2334"/>
-          <stop offset="100%" stop-color="#081521"/>
-        </radialGradient>
-        <linearGradient id="tower" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#eef7fb"/>
-          <stop offset="100%" stop-color="#9fc2d0"/>
-        </linearGradient>
-        <radialGradient id="lamp" cx="50%" cy="45%" r="60%">
-          <stop offset="0%" stop-color="#fff0c6"/>
-          <stop offset="55%" stop-color="#ffc24b"/>
-          <stop offset="100%" stop-color="#f0912a"/>
-        </radialGradient>
-        <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
-          <feGaussianBlur stdDeviation="1.6" result="b"/>
-          <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-        </filter>
-      </defs>
-
-      <circle cx="60" cy="60" r="58" fill="url(#field)" stroke="#14384c" stroke-width="1.5"/>
-
-      <!-- receive arches: three waves arriving at the lamp, brightest nearest -->
-      <g fill="none" stroke="#1fb6c9" stroke-linecap="round">
-        <path d="M44 34 Q60 23 76 34" stroke-width="3.2" opacity=".95"/>
-        <path d="M38 39 Q60 25 82 39" stroke-width="2.4" opacity=".55"/>
-        <path d="M32 44 Q60 27 88 44" stroke-width="1.7" opacity=".3"/>
+    <!-- A lighthouse that listens: three arches arriving at the lamp. -->
+    <svg class="mark" viewBox="0 0 120 120" role="img" aria-label="Pharos">
+      <circle cx="60" cy="60" r="57" fill="none" stroke="var(--rule)" stroke-width="1.5"/>
+      <g fill="none" stroke="var(--gold)" stroke-linecap="round">
+        <path d="M44 34 Q60 23 76 34" stroke-width="3"/>
+        <path d="M38 39 Q60 25 82 39" stroke-width="2.2" opacity=".6"/>
+        <path d="M32 44 Q60 27 88 44" stroke-width="1.6" opacity=".35"/>
       </g>
-
-      <!-- lighthouse -->
-      <g>
-        <!-- base -->
-        <path d="M47 92 L73 92 L77 100 L43 100 Z" fill="#7fa0ae"/>
-        <!-- tapering banded tower -->
-        <path d="M53 90 L55.5 52 L64.5 52 L67 90 Z" fill="url(#tower)"/>
-        <path d="M54.2 74 L65.8 74 L66.6 84 L53.4 84 Z" fill="#c6392e"/>
-        <path d="M55 60 L65 60 L65.6 68 L54.4 68 Z" fill="#c6392e" opacity=".55"/>
-        <!-- gallery platform -->
-        <rect x="52.5" y="47.5" width="15" height="4.5" rx="1.5" fill="#8fb2c0"/>
-        <!-- lamp room -->
-        <rect x="54.5" y="37" width="11" height="11" rx="2" fill="#0a1c2b" stroke="#9fc2d0" stroke-width="1.3"/>
-        <!-- the lamp -->
-        <circle cx="60" cy="42.5" r="4.3" fill="url(#lamp)" filter="url(#glow)"/>
-        <!-- roof + finial -->
-        <path d="M54 37 L60 30.5 L66 37 Z" fill="#8fb2c0"/>
-        <circle cx="60" cy="29" r="1.5" fill="#ffc24b"/>
-      </g>
-
-      <!-- the permanent receive-only tell -->
-      <circle cx="60" cy="106" r="2.3" fill="#3ddc84"/>
+      <path d="M47 92 L73 92 L77 100 L43 100 Z" fill="var(--ink)"/>
+      <path d="M53 90 L55.5 52 L64.5 52 L67 90 Z" fill="var(--ink)"/>
+      <path d="M54.2 74 L65.8 74 L66.6 84 L53.4 84 Z" fill="var(--gold)"/>
+      <rect x="52.5" y="47.5" width="15" height="4.5" rx="1" fill="var(--ink)"/>
+      <rect x="54.5" y="37" width="11" height="11" rx="1.5" fill="var(--card)" stroke="var(--ink)" stroke-width="1.4"/>
+      <circle cx="60" cy="42.5" r="3.6" fill="var(--gold)"/>
+      <path d="M54 37 L60 30.5 L66 37 Z" fill="var(--ink)"/>
     </svg>
-    <h1>PHAROS</h1>
-    <p class="tagline">Defensive&nbsp;RF&nbsp;Observatory</p>
-    <div class="rx"><span class="d"></span>receive-only · it cannot transmit</div>
+    <div>
+      <h1>Pharos</h1>
+      <p class="says">A lighthouse that listens.</p>
+    </div>
   </header>
 
-  <div class="card flash">
-    <h2>Flash it from your browser</h2>
-    <p>Plug the board in over USB-C, click install, pick the serial port. No toolchain, no drivers to hunt down.</p>
-
-    <esp-web-install-button manifest="./manifest.json">
-      <button slot="activate" class="btn">⚡ Install Pharos</button>
-      <span slot="unsupported" class="unsupported">
-        Your browser can't talk to USB serial. Open this page in <b>Chrome</b> or <b>Edge</b> on a desktop.
-      </span>
-      <span slot="not-allowed" class="unsupported">
-        This page must be served over HTTPS to flash. Use the hosted link, not a local file.
-      </span>
-    </esp-web-install-button>
-
-    <div class="browsers">Needs a Chromium browser (Chrome / Edge / Opera) on desktop — the Web Serial API isn't in Safari or Firefox.</div>
-  </div>
-
-  <div class="notice">
-    <b>⚖️ Authorised use only.</b> Pharos is a defensive, <b>receive-only</b> tool — but acting on
-    what it shows you is your responsibility, and even passive monitoring is regulated in some places.
-    Use it only on networks and in engagements you own or are authorised to assess.
-    Read the <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/blob/main/docs/SAFETY.md">safety &amp; legal notes</a> first.
-  </div>
-
-  <div class="fence">
-    <b>What "receive-only" means here.</b> The firmware you're about to flash cannot transmit a Wi-Fi or
-    BLE frame — that's enforced in the build and verified against this exact binary in CI. It listens,
-    grades what it hears, and is honest about what it can't.
-  </div>
-
-  <div class="card">
-    <h3>What you need</h3>
-    <div class="grid">
-      <div class="spec"><div class="k">Board</div><div class="v">Waveshare ESP32-S3-Touch-AMOLED-1.75C</div></div>
-      <div class="spec"><div class="k">Cable</div><div class="v">USB-C (data, not charge-only)</div></div>
-      <div class="spec"><div class="k">Browser</div><div class="v">Chrome / Edge, desktop</div></div>
-      <div class="spec"><div class="k">Image</div><div class="v">single file, flashed at 0x0</div></div>
+  <div class="install">
+    <p class="version">Pharos <span class="n" id="ver">, the latest release</span></p>
+    <p>Plug the board into this computer with a USB-C cable, press the button and choose its serial port. Nothing to build and nothing to download first.</p>
+    <div class="go">
+      <esp-web-install-button manifest="./manifest.json">
+        <button slot="activate" class="btn">Install on the board</button>
+        <span slot="unsupported" class="cannot">This browser cannot reach a USB serial port. Open this page in Chrome or Edge on a computer.</span>
+        <span slot="not-allowed" class="cannot">Installing needs this page to be served over HTTPS. Use the hosted address, not a saved copy.</span>
+      </esp-web-install-button>
+      <a id="notes" href="https://github.com/at0m-b0mb/Pharos-ESP32S3/releases/latest">What is in this release</a>
     </div>
+    <dl>
+      <div><dt>Board</dt><dd>Waveshare ESP32-S3-Touch-AMOLED-1.75C</dd></div>
+      <div><dt>Image</dt><dd>one file, written from address 0</dd></div>
+      <div><dt>Built and audited by</dt><dd>the release workflow, from the tagged source</dd></div>
+      <div><dt>Transmits</dt><dd>nothing, and cannot</dd></div>
+    </dl>
   </div>
 
-  <div class="card">
-    <h3>Steps</h3>
+  <section>
+    <h2>Receive-only is a property of the image, not a promise</h2>
+    <p>Pharos listens to Wi-Fi and Bluetooth around it and says what it heard and how sure it is. The firmware has no path to a transmit call: that is enforced when it is linked, and the release build checks it again against the finished program before the file on this page is published. If that check fails there is no release, and this page keeps serving the last image that passed.</p>
+  </section>
+
+  <section>
+    <h2>Installing</h2>
     <ol>
-      <li>Connect the board to your computer with a USB-C data cable.</li>
-      <li>Click <b>Install Pharos</b> and choose the board's serial port. <span>(If none appears, hold BOOT while plugging in, or install the CP210x/native-USB driver for your OS.)</span></li>
-      <li>Let it erase and write — about a minute. Keep the cable in.</li>
-      <li>It reboots into Pharos. <span>Until hardware bring-up (milestone M1) the panel isn't driven yet — open a serial monitor at <code>115200</code> to watch it run.</span></li>
+      <li>Connect the board with a USB-C cable that carries data.
+        <span>A charge-only cable shows no serial port. If the right cable shows none either, hold BOOT while plugging in.</span></li>
+      <li>Press <b>Install on the board</b> and pick the port.
+        <span>Chrome, Edge or Opera on a computer. Safari and Firefox have no Web Serial.</span></li>
+      <li>Let the installer erase the device when it offers to, then wait about a minute.
+        <span>The image is written from address 0, so saved settings go back to their defaults either way. Coming from v4.3.0 or older the erase is needed: the partition layout changed in v4.4.0.</span></li>
+      <li>The board restarts into the splash and then its front page.
+        <span>The version is on the splash. A console runs on the same cable at 115200; type <code>help</code>.</span></li>
     </ol>
-  </div>
+    <div class="small aside">
+      <p>Prefer a terminal? Each release carries the same image, with its checksums.</p>
+      <pre>esptool.py --chip esp32s3 write_flash 0x0 pharos-esp32s3.bin</pre>
+    </div>
+  </section>
 
-  <div class="notice">
-    <b>Heads-up on this build.</b> The hosted binary runs with a <b>simulated board</b>
-    (<code>CONFIG_PHAROS_HAS_VENDOR_BSP=n</code>) — the detection engines, the transmit fence and the
-    logs are all live over serial, but the AMOLED display bring-up is milestone&nbsp;M1. Nothing here has
-    been validated on physical hardware yet.
-  </div>
+  <section>
+    <h2>Before you use it</h2>
+    <p>Pharos is a defensive tool and only listens, but listening is regulated in some places and what you do with what it shows is yours to answer for. Use it on networks and in places you own or are authorised to assess. The <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/blob/main/docs/SAFETY.md">safety and legal notes</a> are short.</p>
+  </section>
 
   <footer>
-    <div class="links">
+    <nav>
       <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3">Source</a>
-      <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/releases">Releases</a>
+      <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/releases">All releases</a>
+      <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/blob/main/docs/DETECTIONS.md">What it detects</a>
       <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/blob/main/docs/HARDWARE.md">Hardware</a>
-      <a href="https://github.com/at0m-b0mb/Pharos-ESP32S3/blob/main/README.md">Docs</a>
-    </div>
-    <div>Flashing runs entirely in your browser over Web Serial — nothing is uploaded anywhere.</div>
-    <div>MIT © at0m-b0mb · a lighthouse that listens</div>
+    </nav>
+    <div>Installing runs in this browser over Web Serial. The firmware is served from this site and nothing about you or your board is sent anywhere.</div>
+    <div>MIT, at0m-b0mb. Set in the reader's own serif and sans; the gold is the lamp.</div>
   </footer>
 </div>
 
+<script>
+  /* The version on this page is the version of the file it serves: the
+   * site build writes it into the manifest next to the image. */
+  fetch('./manifest.json', { cache: 'no-store' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (m) {
+      var v = m && typeof m.version === 'string' ? m.version.trim() : '';
+      if (!/^\d+\.\d+\.\d+$/.test(v)) return;
+      document.getElementById('ver').textContent = 'v' + v;
+      document.getElementById('notes').href =
+        'https://github.com/at0m-b0mb/Pharos-ESP32S3/releases/tag/v' + v;
+      document.title = 'Install Pharos v' + v;
+    })
+    .catch(function () { /* the page still installs; it just names no version */ });
+</script>
 <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js"></script>
 </body>
 </html>

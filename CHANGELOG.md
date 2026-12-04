@@ -23,6 +23,16 @@ Unchanged from v4.6.0: the breath when the room's verdict changes in
 place, the splash dimming away before the first page, and the keeper's
 poses. Nothing in a detector changed.
 
+**The browser installer says what is true.** The page at
+at0m-b0mb.github.io/Pharos-ESP32S3 has always served the audited image of
+the newest release, and its words were from v1: that the screen was not
+driven yet, that the build ran on a simulated board, that nothing had
+been tried on hardware. All three stopped being true long ago. The page
+is rewritten: it names the version it is about to install (read from the
+manifest the site build stamps next to the image), links that release's
+notes, and says plainly that writing the single image resets saved
+settings.
+
 ## v4.6.0 - read against the attack
 
 > [!NOTE]
