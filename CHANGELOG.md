@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+**A drill that plays to its end is cleared, as a stopped one is.** v4.7.1
+said that what a drill raised goes when it ends. That was true of a drill
+ended with `drill stop` and of no other: one left to finish kept its
+findings, and the first time a detector noted one again after the drill's
+tail it lost the drill's mark. Nine drills played in order on the board left
+six rehearsals in What I found half an hour later, counted on the front page
+as "6 attacks", and a stop typed then cleared nothing because nothing was
+still marked. A drill that runs out now schedules the same wipe a stop does,
+five seconds past its tail, and one started in the meantime carries the
+earlier one's wipe with it. On the board: a deauth drill left to finish was
+cleared 25 s after its last frame, and a second drill started over a first
+cleared both.
+
 ## v4.7.1 - at a touch
 
 > [!NOTE]
