@@ -10,6 +10,7 @@
 static void on_nav(pharos_nav_t what)
 {
     s_nav_pending = (int)what; /* record only - see the note above */
+    ui_wake();
 }
 
 void pharos_ui_request_nav(pharos_nav_t what)
@@ -86,12 +87,14 @@ static void drawer_open(unsigned at)
 static void hud_home_cb(unsigned dot)
 {
     s_home_tap = (int)dot;
+    ui_wake();
 }
 
 /* Filed from LVGL's task. Record and return - see pharos_hud.h. */
 static void hud_row_cb(unsigned row_on_page)
 {
     s_row_pending = (int)row_on_page;
+    ui_wake();
 }
 
 /* A dot touched on the ring. Same rule as everywhere else: LVGL's callback
@@ -946,5 +949,6 @@ void pharos_ui_tap_row(unsigned row_on_page)
 {
     if (row_on_page < PHAROS_HUD_ROWS) {
         s_row_pending = (int)row_on_page;
+        ui_wake();
     }
 }

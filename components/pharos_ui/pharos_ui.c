@@ -389,7 +389,17 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
     uint64_t last_us = (uint64_t)esp_timer_get_time();
     uint32_t heartbeat = 0;
     uint32_t since_paint = 0;
+    s_ui_task = xTaskGetCurrentTaskHandle();
     for (;;) {
+        /* Set when this pass has a touch to act on: it paints at once. */
+        bool touched = false;
+        /* A paint that a touch asked for and the display was too busy to
+         * take is tried again on the next pass, not a tenth of a second on. */
+        static bool s_paint_owed;
+        /* Some touches paint their page as they are acted on (a place's
+         * sheet does). That is the touch's paint; it is not done twice. */
+        const uint32_t paints_before = s_paints;
+        const bool owed_before = s_paint_owed;
         const uint64_t now = (uint64_t)esp_timer_get_time();
         const uint32_t dt_ms = (uint32_t)((now - last_us) / 1000);
         last_us = now;
@@ -419,6 +429,9 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
                     s_nav_pending = -1;
                     s_row_pending = -1;
                     s_home_tap = -1;
+                    s_touch_us = 0;
+                } else {
+                    touched = true;
                 }
                 screen_wake(true);
             } else if (!s_last_input_us) {
@@ -557,11 +570,27 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
             s_splash_leaving = false;
         }
         since_paint += dt_ms;
-        if (since_paint >= 100) {
+#ifdef PHAROS_UI_TOUCH_WAITS
+        const bool prompt = false;
+#else
+        const bool prompt = (touched && s_paints == paints_before) || s_paint_owed;
+#endif
+        if (since_paint >= 100 || prompt) {
             since_paint = 0;
             if (now >= s_splash_until_us) {
+                const uint32_t missed = s_paint_misses;
                 paint(active);
+                s_paint_owed = prompt && (s_paint_misses != missed);
             }
+        }
+        if (s_touch_us && (touched || owed_before) && !s_paint_owed) {
+            /* From the touch being filed to the glass being told. What the
+             * page then takes to draw and light is the display's figure
+             * (pharos_bsp.c, "page change"). */
+            const uint32_t ms = (uint32_t)(
+                ((uint64_t)esp_timer_get_time() - s_touch_us) / 1000ull);
+            s_touch_us = 0;
+            ESP_LOGI(TAG, "touch: on the glass %u ms after it was made", (unsigned)ms);
         }
 
         /* Charge, once every twelve seconds or so - a battery does not move
@@ -587,6 +616,7 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
                      (unsigned)s_paint_misses, (int)pharos_hud_present(),
                      (unsigned)fr_n, (unsigned)fr_slow, (unsigned)fr_max);
         }
-        vTaskDelay(pdMS_TO_TICKS(50)); /* ~20 Hz */
+        /* ~20 Hz, or sooner if somebody touches the glass (ui_wake). */
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(s_paint_owed ? 10 : 50));
     }
 }

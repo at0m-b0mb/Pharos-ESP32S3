@@ -342,6 +342,32 @@ static unsigned s_opened_row;
 static int s_row_pending = -1;
 static volatile int s_nav_pending = -1; /* pharos_nav_t, or -1 for none */
 
+/* A TOUCH DOES NOT WAIT FOR THE NEXT TICK.
+ *
+ * A touch is filed from LVGL's task and acted on by this one, which looked
+ * at what had been filed twenty times a second and painted ten times a
+ * second. So a finger changed nothing for up to 50 ms, and then nothing on
+ * the glass for up to another 100: as much as 150 ms before a page change
+ * had even begun, on top of the time it takes to draw. Whoever files a
+ * touch now wakes this task, and a pass that acted on one paints at once.
+ * The tick and the repaint rate are what they were for everything that is
+ * not a touch, so the detectors' share of the processor is the same. */
+static TaskHandle_t s_ui_task;
+/* When the touch now waiting was filed, for the one figure worth keeping
+ * about all this: how long a finger waits before the glass is told. */
+static volatile uint64_t s_touch_us;
+static void ui_wake(void)
+{
+    if (!s_touch_us) {
+        s_touch_us = (uint64_t)esp_timer_get_time();
+    }
+#ifndef PHAROS_UI_TOUCH_WAITS   /* defined only to measure the old wait */
+    if (s_ui_task) {
+        xTaskNotifyGive(s_ui_task);
+    }
+#endif
+}
+
 static bool lens_launchable(const pharos_lens_t *l);
 static void theme_sync(void);
 static bool lens_switch(const char *id);

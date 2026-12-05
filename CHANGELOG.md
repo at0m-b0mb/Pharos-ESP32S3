@@ -47,6 +47,24 @@ a page that does not show the keeper. Nothing needed it: each keeper picture
 knows which frame it holds, so the next page simply draws the one chosen.
 Only a change of theme rebuilds the face.
 
+**A touch is acted on at once.** A touch was filed by the display's task and
+picked up by the interface at its next tick, twenty a second, then painted
+at its next repaint, ten a second: up to 150 ms in which nothing had begun.
+Measured on the board over 26 page changes, the wait from touch to the glass
+being told was 88 ms at the median and 162 at worst. Whoever files a touch
+now wakes the interface, the pass that acts on it paints in the same breath,
+and a paint the display was too busy to take is tried again in 10 ms instead
+of 100. The median is 21 ms. The tick and the repaint rate are unchanged for
+everything that is not a touch, so the detectors keep their share of the
+processor. The worst case is still about 150 ms: that is the display
+finishing the frame it was drawing, which nothing here shortens.
+
+**The fade up is 120 ms, from 160.** With the page drawn in the dark in the
+same 110 ms as before, a page is fully lit about 230 ms after the light goes
+out, where it was 280. Together, touch to a fully lit page is about 250 ms
+at the median, from about 370. The log says `touch: on the glass N ms after
+it was made` for each one, beside the display's own `page change` line.
+
 ## v4.7.0 - set properly
 
 > [!NOTE]

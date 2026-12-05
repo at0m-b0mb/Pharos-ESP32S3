@@ -469,7 +469,11 @@ static volatile uint32_t s_refr_max_ms, s_refr_slow, s_refr_n;
  * quarters. The splash dimming away and the breath are squared
  * (dip_shape()), which is near enough the inverse, so equal steps look
  * equal. The page's arrival is not: see above. */
-#define PHAROS_DIP_FADE_MS   160u
+/* 120, down from 160: the owner asked for the change of page to be quicker
+ * still (2026-12-04). It is the one part of a page change that is chosen
+ * rather than paid; shorter than about 100 and it stops reading as a fade
+ * and starts reading as the blink the cut was. */
+#define PHAROS_DIP_FADE_MS   120u
 #define PHAROS_DIP_ARM_MS    120u
 #define PHAROS_DIP_RESCUE_MS 700u
 enum { DIP_NONE = 0, DIP_ARMED, DIP_DARK, DIP_FADING, DIP_OUT, DIP_BREATH };
