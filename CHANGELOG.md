@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v4.7.1 - at a touch
+
+> [!NOTE]
+> **Coming from v4.7.0, or anything since v4.4.0, no erase is needed.** The
+> partition table has not changed.
 
 **A short list of finds says more about each.** One find on What I found was
 one row and an empty glass, with everything known about it two taps away.
