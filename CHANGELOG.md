@@ -65,6 +65,21 @@ out, where it was 280. Together, touch to a fully lit page is about 250 ms
 at the median, from about 370. The log says `touch: on the glass N ms after
 it was made` for each one, beside the display's own `page change` line.
 
+**The brightness is never sent across a frame.** The brightness is a command
+to the panel on the same bus as the pixels, and the tile, the screen saver
+and the console sent it from the interface's task without holding the
+display. The panel driver is not written to be entered twice. Sent while a
+frame was going out, the command cost that frame a strip of pixels: torn
+lines across the brightness tile, which is what is being redrawn when it is
+tapped. With touches acted on at once it could do worse: each task collected
+a transfer the other was waiting for, and the screen froze until a reset. On
+the bench, 80 quick taps of the tile froze the display within the first few,
+every paint refused from then on; v4.7.0 as released took 160 without
+freezing. The command now goes with the display held, between frames, and if
+the display cannot be had in a quarter of a second it goes when it is next
+let go. 240 taps over three runs: no freeze, and no more paints missed than
+v4.7.0 misses.
+
 ## v4.7.0 - set properly
 
 > [!NOTE]
