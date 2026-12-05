@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v4.7.2 - once a tap
+
+> [!NOTE]
+> **Coming from v4.7.1, or anything since v4.4.0, no erase is needed.** The
+> partition table has not changed.
 
 **A drill that plays to its end is cleared, as a stopped one is.** v4.7.1
 said that what a drill raised goes when it ends. That was true of a drill
