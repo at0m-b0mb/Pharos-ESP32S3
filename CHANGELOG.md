@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+**A drill that plays to its end is cleared, as a stopped one is.** v4.7.1
+said that what a drill raised goes when it ends. That was true of a drill
+ended with `drill stop` and of no other: one left to finish kept its
+findings, and the first time a detector noted one again after the drill's
+tail it lost the drill's mark. Nine drills played in order on the board left
+six rehearsals in What I found half an hour later, counted on the front page
+as "6 attacks", and a stop typed then cleared nothing because nothing was
+still marked. A drill that runs out now schedules the same wipe a stop does,
+five seconds past its tail, and one started in the meantime carries the
+earlier one's wipe with it. On the board: a deauth drill left to finish was
+cleared 25 s after its last frame, and a second drill started over a first
+cleared both.
+
+**A Quick settings tile is redrawn once a tap, not three times.** Every tap
+of a tile flashed lines across it. The drawing was clean when captured from
+the device: the lines were on the panel, which is written a strip at a time
+while it is being scanned, so a redraw is on the glass for a frame or two as
+old strips and new with an edge between them. A tile lit under the finger,
+went back, and then took its new setting: three redraws of the same tile in
+a tenth of a second. A tile no longer lights under the finger. Its setting
+changes about 25 ms after the touch, and that change is its answer. Rows in
+a list still light: the page they open is drawn in the dark.
+
 ## v4.7.1 - at a touch
 
 > [!NOTE]

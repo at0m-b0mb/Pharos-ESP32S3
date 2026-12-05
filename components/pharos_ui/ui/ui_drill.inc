@@ -173,6 +173,21 @@ static void drill_tick(uint64_t now)
     if (!s_drill_have) {
         s_drill_on = false;
         s_drill_end_us = now;
+        /* A DRILL THAT PLAYS TO ITS END IS CLEARED LIKE ONE THAT WAS STOPPED.
+         *
+         * Only `drill stop` used to schedule the wipe. A drill left to finish
+         * kept its findings for good, and the first time an engine noted one
+         * again after the tail it lost the drill's mark: on the board, nine
+         * drills played in order left "ATTACK, handshakes being taken" and
+         * five more in WHAT I FOUND half an hour later, counted on the front
+         * page as "6 attacks", with nothing to say they were rehearsals
+         * (photographed 2026-12-04). A stop typed then cleared nothing,
+         * because nothing was still marked. */
+        s_drill_clear_us = now + drill_tail_us() + 5000000ull;
+        if (s_drill_carry_us > s_drill_clear_us) {
+            s_drill_clear_us = s_drill_carry_us; /* an earlier drill needs longer */
+        }
+        s_drill_carry_us = 0;
         ESP_LOGW(TAG, "DRILL: %u frames played; what is on the glass now is the drill's",
                  (unsigned)s_drill_fed);
         if (s_drill_unheard) {
