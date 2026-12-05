@@ -1526,8 +1526,8 @@ static void story_layout(int shape)
             lv_obj_set_style_radius(card, TILE_R, 0);
             /* The bar becomes the fill: it is sized by pharos_hud_tiles. */
             lv_obj_set_style_radius(s_st_bar[i], TILE_R, 0);
-            /* Laid over the tile, not painted instead of it: the tile still
-             * lights under a finger, and the fill lights with it. */
+            /* Laid over the tile, not painted instead of it: the tile's own
+             * colour shows through the fill. */
             lv_obj_set_style_bg_opa(s_st_bar[i], TILE_LIT, 0);
             lv_obj_set_size(s_st_bar[i], TILE_W, TILE_H);
             lv_obj_align(s_st_bar[i], LV_ALIGN_LEFT_MID, 0, 0);
@@ -1747,6 +1747,21 @@ static void press_event(lv_event_t *e)
     if (s_b_go && !lv_obj_has_flag(s_b_go, LV_OBJ_FLAG_HIDDEN)) {
         lv_obj_set_style_bg_opa(s_b_go, 180, 0);
     }
+    /* A TILE DOES NOT LIGHT UNDER THE FINGER. A ROW DOES.
+     *
+     * A row that is touched opens a page, and that page is drawn in the
+     * dark: the lit row is the only thing redrawn while the light is on. A
+     * tile stays where it is. Lighting it meant three redraws of the same
+     * 182 x 114 in a tenth of a second - lit, unlit, then the new setting -
+     * and this panel is written a strip at a time with nothing to hold a
+     * strip back until the scan has passed: each redraw is on the glass for
+     * a frame or two as old and new strips with a line between them. Three
+     * of those in a row is what the owner saw as glitch lines across the
+     * tile on every tap (2026-12-04; the drawing itself, captured from the
+     * device, was clean). The setting changing under the finger is the
+     * tile's answer, and since a touch is acted on at once it is there in
+     * about 25 ms: one redraw, not three. */
+    if (s_current == PAGE_STORY && s_st_shape == STORY_TILES) return;
     row_press(row_card(lv_event_get_target_obj(e)), true);
 }
 
