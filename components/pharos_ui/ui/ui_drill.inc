@@ -223,7 +223,12 @@ static void drill_clear_now(void)
     bool any = false;
     for (unsigned i = 0; i < s_sight.n && i < PSG_MAX; i++) {
         if (s_item_drill[i]) {
-            s_sight.it[i].acked = true;
+            /* OFF THE LISTS, NOT ONLY OFF THE FRONT PAGE. Acknowledging
+             * them left a rehearsal's attack in WHAT I FOUND with the
+             * drill's mark gone: "POSSIBLE ATTACK, fake networks flooding,
+             * 1m ago", counted in the front page's tally, a minute after
+             * the drill that made it (photographed 2026-12-04). */
+            psg_retire(&s_sight, (int)i);
             s_item_drill[i] = false;
             any = true;
         }

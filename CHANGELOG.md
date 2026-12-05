@@ -17,6 +17,69 @@ the network that was hit, and says so: the frames are forged in its name, so
 the attacker's own address is not something a receiver can know. A thing
 whose address was not kept says nothing about one.
 
+**A drill no longer claims what was already in the room.** Everything noted
+while a drill played was marked as the drill's. A Flipper that had been found
+five minutes earlier was heard again during a drill, read "DRILL: this is
+only a drill" on its card, and was cleared from the front page with the
+drill's findings when it ended. A drill now owns what it raises: every attack
+noted while it plays, and anything first heard then. What was in the book
+before it began stays the room's. Something real that first appears during a
+drill is still marked until it is heard again after it, because a verdict
+reached while the drill's frames are in the air cannot be told from one they
+caused.
+
+**And what a drill did raise goes when it ends.** A finished drill's findings
+were acknowledged and their mark removed, which left them in What I found
+and in the front page's tally: "POSSIBLE ATTACK, fake networks flooding, 1m
+ago", a minute after the rehearsal that made it, with nothing to say it had
+been one. They leave every list and count now (`psg_retire`). Something real
+among them is announced as new the next time it is heard.
+
+**The alert sound tile works in every state.** In Quick settings it switched
+the quiet hour and nothing else, so on a device that was muted it read
+"Muted", took the tap, and still read "Muted". It goes round now: on, quiet
+for an hour, muted, on again, and each state says what the next tap does.
+Turning the sound on plays the short tick, so it is heard to have worked.
+
+**Choosing a keeper does not black the screen.** Changing keeper tore down
+every widget on the glass and built it again, which is a frame of black, on
+a page that does not show the keeper. Nothing needed it: each keeper picture
+knows which frame it holds, so the next page simply draws the one chosen.
+Only a change of theme rebuilds the face.
+
+**A touch is acted on at once.** A touch was filed by the display's task and
+picked up by the interface at its next tick, twenty a second, then painted
+at its next repaint, ten a second: up to 150 ms in which nothing had begun.
+Measured on the board over 26 page changes, the wait from touch to the glass
+being told was 88 ms at the median and 162 at worst. Whoever files a touch
+now wakes the interface, the pass that acts on it paints in the same breath,
+and a paint the display was too busy to take is tried again in 10 ms instead
+of 100. The median is 21 ms. The tick and the repaint rate are unchanged for
+everything that is not a touch, so the detectors keep their share of the
+processor. The worst case is still about 150 ms: that is the display
+finishing the frame it was drawing, which nothing here shortens.
+
+**The fade up is 120 ms, from 160.** With the page drawn in the dark in the
+same 110 ms as before, a page is fully lit about 230 ms after the light goes
+out, where it was 280. Together, touch to a fully lit page is about 250 ms
+at the median, from about 370. The log says `touch: on the glass N ms after
+it was made` for each one, beside the display's own `page change` line.
+
+**The brightness is never sent across a frame.** The brightness is a command
+to the panel on the same bus as the pixels, and the tile, the screen saver
+and the console sent it from the interface's task without holding the
+display. The panel driver is not written to be entered twice. Sent while a
+frame was going out, the command cost that frame a strip of pixels: torn
+lines across the brightness tile, which is what is being redrawn when it is
+tapped. With touches acted on at once it could do worse: each task collected
+a transfer the other was waiting for, and the screen froze until a reset. On
+the bench, 80 quick taps of the tile froze the display within the first few,
+every paint refused from then on; v4.7.0 as released took 160 without
+freezing. The command now goes with the display held, between frames, and if
+the display cannot be had in a quarter of a second it goes when it is next
+let go. 240 taps over three runs: no freeze, and no more paints missed than
+v4.7.0 misses.
+
 ## v4.7.0 - set properly
 
 > [!NOTE]

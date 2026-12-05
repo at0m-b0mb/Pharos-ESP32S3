@@ -10,6 +10,7 @@
 static void on_nav(pharos_nav_t what)
 {
     s_nav_pending = (int)what; /* record only - see the note above */
+    ui_wake();
 }
 
 void pharos_ui_request_nav(pharos_nav_t what)
@@ -86,12 +87,14 @@ static void drawer_open(unsigned at)
 static void hud_home_cb(unsigned dot)
 {
     s_home_tap = (int)dot;
+    ui_wake();
 }
 
 /* Filed from LVGL's task. Record and return - see pharos_hud.h. */
 static void hud_row_cb(unsigned row_on_page)
 {
     s_row_pending = (int)row_on_page;
+    ui_wake();
 }
 
 /* A dot touched on the ring. Same rule as everywhere else: LVGL's callback
@@ -143,8 +146,28 @@ static void row_apply(void)
             pharos_theme_set_brightness(next);
             break;
         }
-        case 1:     /* sound: on <-> quiet for an hour */
-            s_quiet_until_us = quiet_now() ? 0 : (uint64_t)esp_timer_get_time() + QUIET_US;
+        case 1:
+            /* SOUND: ON, QUIET FOR AN HOUR, MUTED, AND ROUND AGAIN.
+             *
+             * It used to switch the quiet hour and nothing else, so on a
+             * device that was muted (the lasting switch, in System) the
+             * tile read "Muted", took the tap, started an hour nobody could
+             * see, and still read "Muted". A tile that is drawn as a button
+             * does what it shows in every state it can be in. */
+            if (!pharos_audio_present()) {
+                break;
+            }
+            if (!pharos_audio_enabled()) {
+                s_quiet_until_us = 0;
+                pharos_audio_set_enabled(true);
+                /* It says so itself: the setting is heard to have worked. */
+                pharos_audio_alert(PHAROS_ALERT_ACK);
+            } else if (quiet_now()) {
+                s_quiet_until_us = 0;
+                pharos_audio_set_enabled(false);
+            } else {
+                s_quiet_until_us = (uint64_t)esp_timer_get_time() + QUIET_US;
+            }
             break;
         case 2:
             pharos_theme_saver_toggle();
@@ -926,5 +949,6 @@ void pharos_ui_tap_row(unsigned row_on_page)
 {
     if (row_on_page < PHAROS_HUD_ROWS) {
         s_row_pending = (int)row_on_page;
+        ui_wake();
     }
 }

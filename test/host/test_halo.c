@@ -1412,6 +1412,36 @@ static void test_the_keeper_says_something_useful(void)
               ph_story_fact_rank("ITS ADDRESS", false), "an unranked fact goes last");
         CHECK(ph_story_fact_rank("SOMETHING NEW", true) >= 0, "and is not dropped");
     }
+    /* Whose find it is. A drill owns what it raises and never what was
+     * already in the book; nothing outside a drill is ever the drill's. */
+    {
+        for (unsigned m = 0; m < 16u; m++) {
+            const bool in = m & 1u, was = m & 2u, fresh = m & 4u, atk = m & 8u;
+            const bool own = ph_drill_owns(in, was, fresh, atk);
+            if (!in) {
+                CHECK(!own, "noted outside a drill and called the drill's (%u)", m);
+            }
+            if (in && atk) {
+                CHECK(own, "an attack during a drill read as the room's (%u)", m);
+            }
+            if (in && fresh) {
+                CHECK(own, "first heard during a drill read as the room's (%u)", m);
+            }
+        }
+        CHECK(!ph_drill_owns(true, false, false, false),
+              "a device found before the drill became the drill's");
+        CHECK(ph_drill_owns(true, true, false, false),
+              "a drill's device heard again stopped being the drill's");
+        /* The one that was photographed: a real Flipper, in the book for
+         * five minutes, heard again while a flood drill played, and again
+         * in the drill's tail. */
+        {
+            bool mark = ph_drill_owns(false, false, true, false);  /* found, no drill */
+            mark = ph_drill_owns(true, mark, false, false);        /* heard in the drill */
+            mark = ph_drill_owns(true, mark, false, false);        /* and in its tail */
+            CHECK(!mark, "a real device was called a drill");
+        }
+    }
     CHECK(ph_prop_of(PCAT_ATTACK, "Deauth: unnamed net ch1") == PH_PROP_DEAUTH, "deauth, no name");
     CHECK(ph_prop_of(PCAT_ATTACK, "an evil twin") == PH_PROP_TWIN, "twin, unnamed");
     CHECK(ph_prop_of(PCAT_ATTACK, "Twin: Cafe ch11") == PH_PROP_TWIN, "twin, named");

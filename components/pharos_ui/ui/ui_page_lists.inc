@@ -581,17 +581,17 @@ static void paint_quick(void)
         snprintf(n_sound, sizeof n_sound, "no speaker fitted");
         lit_sound = 0u;
     } else if (!pharos_audio_enabled()) {
-        /* The lasting mute (System lens, console `alarm off`) - a different
-         * switch from the quiet hour, and the tile must not read "on" over
-         * it (found in review). */
+        /* The lasting mute: a different switch from the quiet hour, and the
+         * tile must not read "on" over it (found in review). It is the third
+         * stop of this tile's own round, so the tile undoes it too. */
         v_sound = "Muted";
-        snprintf(n_sound, sizeof n_sound, "unmute in System");
+        snprintf(n_sound, sizeof n_sound, "tap: sound on");
         lit_sound = 0u;
     } else if (quiet_now()) {
         const uint64_t t = (uint64_t)esp_timer_get_time();
         const uint64_t left = (s_quiet_until_us > t ? s_quiet_until_us - t : 0u) / 60000000ull;
         v_sound = "Quiet";
-        snprintf(n_sound, sizeof n_sound, "%u min left", (unsigned)left + 1u);
+        snprintf(n_sound, sizeof n_sound, "%u min" UI_DOT "tap: mute", (unsigned)left + 1u);
         c_sound = PS_WARN;
         lit_sound = 0u;
     } else {

@@ -469,7 +469,11 @@ static volatile uint32_t s_refr_max_ms, s_refr_slow, s_refr_n;
  * quarters. The splash dimming away and the breath are squared
  * (dip_shape()), which is near enough the inverse, so equal steps look
  * equal. The page's arrival is not: see above. */
-#define PHAROS_DIP_FADE_MS   160u
+/* 120, down from 160: the owner asked for the change of page to be quicker
+ * still (2026-12-04). It is the one part of a page change that is chosen
+ * rather than paid; shorter than about 100 and it stops reading as a fade
+ * and starts reading as the blink the cut was. */
+#define PHAROS_DIP_FADE_MS   120u
 #define PHAROS_DIP_ARM_MS    120u
 #define PHAROS_DIP_RESCUE_MS 700u
 enum { DIP_NONE = 0, DIP_ARMED, DIP_DARK, DIP_FADING, DIP_OUT, DIP_BREATH };
@@ -478,6 +482,10 @@ static volatile uint8_t s_level = 255u; /* 0..255, what the panel should be at *
 static uint32_t s_dip_armed_tick, s_dip_dark_tick, s_dip_drawn_ms;
 static int s_panel_pct = -1;
 static bool s_dip_shaped;      /* this fade is squared: see dip_shape() */
+
+/* A level asked for from another task that could not have the display then
+ * (pharos_bsp_brightness). The next frame takes it. */
+static volatile bool s_level_owed;
 
 static void panel_level(unsigned level)
 {
@@ -621,6 +629,11 @@ static void display_refr_start_cb(lv_event_t *e)
 {
     (void)e;
     s_refr_t0 = lv_tick_get();
+    if (s_level_owed && s_dip == DIP_NONE) {
+        s_level_owed = false;
+        s_panel_pct = -1;
+        panel_level(s_level);
+    }
     if (s_dip == DIP_ARMED) {
         if (lv_tick_elaps(s_dip_armed_tick) > PHAROS_DIP_ARM_MS) {
             /* Whatever this frame is, it is not the page change. A fade
@@ -832,6 +845,15 @@ bool pharos_bsp_display_lock(int timeout_ms)
 
 void pharos_bsp_display_unlock(void)
 {
+    /* A brightness that could not be sent when it was asked for
+     * (pharos_bsp_brightness) goes now, while the display is still held:
+     * a still screen draws no frame for it to ride on, and the interface
+     * comes through here ten times a second. */
+    if (s_level_owed && s_dip == DIP_NONE) {
+        s_level_owed = false;
+        s_panel_pct = -1;
+        panel_level(s_level);
+    }
     bsp_display_unlock();
 }
 
@@ -1276,9 +1298,41 @@ void pharos_bsp_brightness(uint8_t level)
      * page change dips to black and has to know where to come back to; and
      * held until the dip is over if one is under way. */
     s_level = level;
-    if (s_dip == DIP_NONE) {
-        s_panel_pct = -1;
-        panel_level(level);
+    if (s_dip != DIP_NONE) {
+        return;
+    }
+    /* ONE BUS, AND IT HAS NO LOCK OF ITS OWN.
+     *
+     * The brightness is a command to the panel, down the same bus as the
+     * pixels, and this is called from the interface's task while LVGL's may
+     * be half way through sending a frame. The panel driver keeps count of
+     * what it has queued and is not written to be entered twice: sent from
+     * here in the middle of a frame, the command took the driver's attention
+     * from a strip of pixels and that strip never arrived. On the glass that
+     * was torn lines across whatever was being redrawn at the time - which,
+     * when the brightness tile is tapped, is the brightness tile, lighting
+     * under the finger and changing its fill (reported by the owner,
+     * 2026-12-04). At worst each task collects a finished transfer the
+     * other is waiting for, and the driver waits for ever for one that will
+     * not come: LVGL's task stops inside a frame with the display held, and
+     * the screen is frozen until a reset (seen on the bench the same day,
+     * every paint refused for minutes). Everything else that moves the
+     * brightness already does it from LVGL's own task, for this reason.
+     *
+     * So the display is taken first: while it is held no frame is being
+     * drawn, and the driver finishes anything still on the wire before it
+     * sends a command. If the display cannot be had in a quarter of a
+     * second, the level is left for the next frame to apply
+     * (display_refr_start_cb) rather than sent across one. */
+    if (pharos_bsp_display_lock(250)) {
+        if (s_dip == DIP_NONE) {
+            s_level_owed = false;
+            s_panel_pct = -1;
+            panel_level(level);
+        }
+        pharos_bsp_display_unlock();
+    } else {
+        s_level_owed = true;
     }
 }
 
