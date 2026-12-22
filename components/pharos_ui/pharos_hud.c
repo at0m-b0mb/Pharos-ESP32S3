@@ -68,6 +68,7 @@
  * the day somebody adds one. */
 #include "sdkconfig.h"
 
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -94,7 +95,6 @@ typedef enum {
     PAGE_SPLASH = 0,
     PAGE_HOME,
     PAGE_BROWSE,
-    PAGE_DETAIL,
     PAGE_GUIDE,
     PAGE_BARS,
     PAGE_CARD,   /* one thing, explained: the alert and the found-item page */
@@ -325,6 +325,38 @@ static lv_obj_t *s_c_line[CARD_LINES], *s_c_hint;
 static lv_obj_t *s_c_act, *s_c_act_txt; /* the card's one button, when it has one */
 static ph_mood_t s_c_mood = PH_MOOD_N;
 static int16_t s_st_txt_w[PHAROS_HUD_ROWS], s_st_full_w[PHAROS_HUD_ROWS];
+/* Where a row's text starts inside its card (the shared column: see
+ * story_layout). */
+static int16_t s_st_in[PHAROS_HUD_ROWS];
+
+/* HOW A ROW WAS LAST ARRANGED, so that a repaint which says the same thing
+ * writes nothing. A row is two lines (its kind over its name), one line set
+ * in the middle of its card, or a label with its value at the right edge.
+ * The layout puts every row back to two lines; the painter changes a row
+ * only when it turns from one kind into another. */
+enum { ST_ROW_TWO = 0, ST_ROW_SOLO, ST_ROW_PAIR };
+static struct {
+    int8_t mode;      /* ST_ROW_*                                         */
+    int8_t label_ty;  /* a pair: the faces its two halves are set in...   */
+    int8_t value_ty;
+    int16_t label_w;  /* ...the room each was given...                    */
+    int16_t value_w;
+    int16_t column;   /* ...the column they were fitted to...             */
+    int16_t edge;     /* ...and how far the value stops from the card's
+                       * right edge                                       */
+} s_st_row[PHAROS_HUD_ROWS];
+/* What a pair says, kept here because LVGL cannot be asked. A label that is
+ * shortened has its dots written into its own text, so what it answers is
+ * not what it was given, and a comparison against that would set the label
+ * again on every paint. In external memory: nothing reads these in a hurry. */
+EXT_RAM_BSS_ATTR static char s_st_pair_label[PHAROS_HUD_ROWS][PH_ROW_LABEL_MAX];
+EXT_RAM_BSS_ATTR static char s_st_pair_value[PHAROS_HUD_ROWS][16];
+/* A value longer than its copy would never compare equal, and its row would
+ * be set again on every paint. */
+_Static_assert(sizeof(((struct pharos_lens_row *)0)->right) <= 16,
+               "a lens' value no longer fits the copy the list keeps of it");
+/* A row a press leaves where it is does not light under the finger. */
+static bool s_st_still[PHAROS_HUD_ROWS];
 
 /* WHAT I FOUND, as a page of its own rather than a borrowed table.
  *
@@ -332,13 +364,14 @@ static int16_t s_st_txt_w[PHAROS_HUD_ROWS], s_st_full_w[PHAROS_HUD_ROWS];
  * engineer's spreadsheet of the one list a person actually reads. Each find
  * is a card now: tinted by how much it matters, its kind on top in its own
  * colour, its name, how long ago, and a chevron saying it opens. The cards
- * sit exactly on the detail page's row zones, so the touch targets are the
+ * sit exactly on the row zones that page had, so the touch targets are the
  * ones the device already has. Empty, the keeper reads and says it is
  * listening - a blank black page reads as broken. */
 static lv_obj_t *s_st_title, *s_st_sum, *s_st_foot, *s_st_hint;
 static lv_obj_t *s_st_card[PHAROS_HUD_ROWS], *s_st_bar[PHAROS_HUD_ROWS];
 static lv_obj_t *s_st_kick[PHAROS_HUD_ROWS], *s_st_name[PHAROS_HUD_ROWS];
 static lv_obj_t *s_st_age[PHAROS_HUD_ROWS], *s_st_chev[PHAROS_HUD_ROWS];
+static lv_obj_t *s_st_val[PHAROS_HUD_ROWS]; /* a reading, large, at the right edge */
 static lv_obj_t *s_st_keeper, *s_st_e1, *s_st_e2, *s_st_e3;
 static ph_mood_t s_st_mood = PH_MOOD_N;
 
@@ -360,24 +393,13 @@ static lv_obj_t *s_b_pos, *s_b_go, *s_b_go_txt, *s_b_rim;
 static lv_obj_t *s_b_pic;
 static int s_b_dom = -1;
 
-/* DETAIL */
-static lv_obj_t *s_d_title, *s_d_hl, *s_d_hr, *s_d_page, *s_d_empty;
-static lv_obj_t *s_d_card[PHAROS_HUD_ROWS];
-static lv_obj_t *s_d_left[PHAROS_HUD_ROWS], *s_d_right[PHAROS_HUD_ROWS];
-static lv_obj_t *s_d_chev[PHAROS_HUD_ROWS], *s_d_stripe[PHAROS_HUD_ROWS];
-/* THE MIDDLE COLUMN IS THE CHEVRON'S LABEL.
+/* A DETECTOR'S OWN ROWS HAD A PAGE OF THEIR OWN HERE, AND IT IS GONE.
  *
- * A reading row can carry a middle column (see pharos_lens_row.mid). It is
- * drawn by the label that draws the chevron on a row that can be pressed: a
- * row is one or the other, and this page has no memory to spend on a label
- * that most rows would leave empty. */
-#define D_VAL_X   32  /* the value's right edge, from the content's      */
-#define D_MID_GAP 12  /* between the middle column and the value        */
-#define D_MID_W   70  /* the widest middle reading: "c11 -100"          */
-#define D_CHAR_W  10  /* a character of the value, generously           */
-static int16_t s_d_lab_w[PHAROS_HUD_ROWS], s_d_inset[PHAROS_HUD_ROWS];
-static int16_t s_d_mid_x[PHAROS_HUD_ROWS];
-static int8_t s_d_mid[PHAROS_HUD_ROWS];
+ * It was a table - a small title, two column headings, one line a row - and
+ * it was the one page on the device that still looked like the face before
+ * this one. Its rows are drawn on the story page's cards now (the UI layer
+ * turns each into a kicker, a name and a reading with ph_row_face), so there
+ * is one list page to learn and twenty-five fewer objects to build. */
 
 /* GUIDE */
 static lv_obj_t *s_g_ghost;                 /* outline of the zone taught  */
@@ -482,37 +504,6 @@ static void set_text_fit_r(lv_obj_t *o, ps_type_t t, int16_t dy, int16_t r,
 static void set_text_fit(lv_obj_t *o, ps_type_t t, int16_t dy, const char *s)
 {
     set_text_fit_r(o, t, dy, PR_SAFE_R, s);
-}
-
-/* FOR A LABEL THAT IS NOT ON THE VERTICAL AXIS.
- *
- * set_text_fit() measures the chord at dx = 0, which is the right question
- * only for text centred on the axis. The detail page's column headers sit at
- * -72 and +72 and were fitted with the on-axis version, so a header long
- * enough to use its full allowance reached 72 px further left than the chord
- * had room for and ran off the glass. See ps_capacity_at(). */
-static void set_text_fit_off(lv_obj_t *o, ps_type_t t, int16_t dx, int16_t dy,
-                             const char *s)
-{
-    if (!o) return;
-    if (!s || !*s) { set_text(o, ""); return; }
-
-    const unsigned cap = ps_capacity_at(t, dx, dy, PR_SAFE_R);
-    const unsigned len = (unsigned)strlen(s);
-    if (cap == 0u) { set_text(o, ""); return; }
-    if (len <= cap) { set_text(o, s); return; }
-
-    char buf[64];
-    unsigned n = cap < sizeof(buf) - 2u ? cap : (unsigned)sizeof(buf) - 2u;
-    /* TWO dots, not one: a single full stop at the end of a truncated header
-     * reads as the end of a sentence rather than as "there was more". */
-    if (n > 2u) n -= 2u;
-    n = ps_utf8_floor(s, n);
-    memcpy(buf, s, n);
-    buf[n] = '.';
-    buf[n + 1u] = '.';
-    buf[n + 2u] = '\0';
-    set_text(o, buf);
 }
 
 static void set_fg(lv_obj_t *o, uint32_t rgb)
@@ -682,22 +673,6 @@ static const lv_font_t *font_of(ps_type_t t)
     }
 }
 
-/* The one place a lens' stated tone becomes a colour, so red means the same
- * thing on every page in the product. */
-static uint32_t tone_colour(pharos_tone_t t)
-{
-    switch (t) {
-    case PHAROS_TONE_GOOD: return PS_GOOD;
-    case PHAROS_TONE_WARN: return PS_WARN;
-    case PHAROS_TONE_BAD:  return PS_BAD;
-    case PHAROS_TONE_DIM:  return C_DIMMER;
-    /* The instrument talking about itself. See PHAROS_TONE_LIMIT. */
-    case PHAROS_TONE_LIMIT: return C_ACCENT;
-    case PHAROS_TONE_NEUTRAL:
-    default:               return C_TEXT;
-    }
-}
-
 /* ---- builders --------------------------------------------------------- */
 
 /* lv_obj_create() hands back something scrollable, clickable and bordered.
@@ -759,41 +734,30 @@ static lv_obj_t *mk_surface(lv_obj_t *parent, int w, int h, int dx, int dy,
  * The chord is taken at the centre of the card's rounded corner, not at its
  * square one: the corner is cut away exactly where the circle would have
  * clipped it, which is worth some twenty pixels of width. */
-#define ROW_R       18   /* corner radius of a row card */
-#define ROW_AIR     6    /* between a card and the safe edge */
-#define ROW_W_MAX   420  /* the middle rows stop short of the edge */
+/* A ROW CARD: WHERE IT SITS AND HOW WIDE IT IS.
+ *
+ * Worked out in the design system (ph_list_dy, ph_list_w in pharos_halo.c),
+ * where the host suite pins the numbers and checks that everything a lens
+ * may put in a row fits the card. This file only draws what it is told. */
+#define ROW_R       PH_LIST_R      /* corner radius of a row card */
+#define ROW_W_MAX   PH_LIST_W_MAX  /* the middle rows stop short of the edge */
+_Static_assert(PH_ROW_H == PS_CARD_H && PH_ROW_GAP == PS_CARD_GAP &&
+               PH_ROWS == PHAROS_HUD_ROWS,
+               "the design system and the HUD disagree about a row");
 
-/* Where row i of n sits: the stack is centred a little below the middle of
- * the glass, under the title, however many rows it has. */
-#define ROW_PITCH (PS_CARD_H + PS_CARD_GAP)
 static int row_dy_n(unsigned i, unsigned n)
 {
-    return 8 + (2 * (int)i - ((int)n - 1)) * ROW_PITCH / 2;
-}
-
-static int row_w_dy(int dy)
-{
-    int far = (dy >= 0 ? dy : -dy) + PS_CARD_H / 2 - ROW_R;
-    if (far < 0) far = 0;
-    const int half = pr_chord_halfwidth((int16_t)(PR_SAFE_R - ROW_R), (int16_t)far)
-                   + ROW_R - ROW_AIR;
-    return half * 2;
+    return ph_list_dy(i, n);
 }
 
 static int row_w_n(unsigned i, unsigned n)
 {
-    if (n == 0u || n > PHAROS_HUD_ROWS) n = PHAROS_HUD_ROWS;
-    if (i >= n) i = n - 1u;
-    const int a = row_w_dy(row_dy_n(i, n));
-    const int b = row_w_dy(row_dy_n(n - 1u - i, n));
-    int w = a < b ? a : b;
-    if (w > ROW_W_MAX) w = ROW_W_MAX;
-    return w & ~1;
+    return ph_list_w(i, n);
 }
 
 static int row_w(unsigned i)
 {
-    return row_w_n(i, PHAROS_HUD_ROWS);
+    return ph_list_w(i, PHAROS_HUD_ROWS);
 }
 
 /* The mark that says a row opens something: a single guillemet, which is
@@ -1477,9 +1441,11 @@ static void page_pop(lv_obj_t *o, int32_t full)
 #define TILE_Y0   10    /* the grid's centre, under the title and its line */
 #define STORY_KICK_OY (-13) /* a list row: its kind, above...  */
 #define STORY_NAME_OY 9     /* ...its name                      */
-#define STORY_PAD     22    /* from the card's edge to its text */
-#define STORY_AGE_W   74    /* "2m ago", "start"                */
-#define STORY_CHEV_W  16
+/* The columns inside a card are the design system's (pharos_halo.h), which
+ * checks on the host that a lens' longest row fits them. */
+#define STORY_PAD     PH_LIST_PAD     /* from the card's edge to its text */
+#define STORY_AGE_W   PH_LIST_ASIDE_W /* "2m ago", "start", "c11 -75"     */
+#define STORY_CHEV_W  PH_LIST_CHEV_W
 #define TILE_PAD  16
 #define TILE_R    26
 _Static_assert(PHAROS_HUD_ROWS == PHAROS_HUD_TILES, "the tiles are the rows");
@@ -1504,6 +1470,132 @@ static void row_press(lv_obj_t *card, bool on);
  * The row zones move with the cards, and a zone with no row is hidden: left
  * where it was built it would lie over the rows that moved and answer for
  * them. */
+/* A row that was a label and its value becomes an ordinary row again: its
+ * name scrolls when it is long, as a name does, in the colour of a line
+ * that is read, and the value's own label is put away. The caller sizes and
+ * places the name. */
+static void story_unpair(unsigned i)
+{
+    lv_obj_t *const name = s_st_name[i];
+    show(s_st_val[i], false);
+    if (name && lv_label_get_long_mode(name) != LV_LABEL_LONG_SCROLL_CIRCULAR) {
+        lv_label_set_long_mode(name, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    }
+    set_fg(name, C_TEXT);
+    s_st_pair_label[i][0] = '\0';
+    s_st_pair_value[i][0] = '\0';
+}
+
+/* Two lines, or one in the middle: a row of the list as it always was. */
+static void story_row_lines(unsigned i, int8_t mode)
+{
+    if (s_st_row[i].mode == mode) return;
+    lv_obj_t *const name = s_st_name[i];
+    if (s_st_row[i].mode == ST_ROW_PAIR) {
+        const lv_font_t *const f = font_of(PS_TYPE_BODY);
+        story_unpair(i);
+        if (lv_obj_get_style_text_font(name, LV_PART_MAIN) != f) {
+            lv_obj_set_style_text_font(name, f, 0);
+        }
+        lv_obj_set_size(name, s_st_txt_w[i], lv_font_get_line_height(f));
+    }
+    s_st_row[i].mode = mode;
+    lv_obj_align(name, LV_ALIGN_LEFT_MID, STORY_PAD + s_st_in[i],
+                 mode == ST_ROW_SOLO ? 0 : STORY_NAME_OY);
+}
+
+static int16_t story_text_w(const char *s, ps_type_t t)
+{
+    lv_point_t sz;
+    lv_text_get_size(&sz, s, font_of(t), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return (int16_t)sz.x;
+}
+
+/* A LABEL AT THE LEFT, ITS VALUE LARGE AT THE RIGHT EDGE.
+ *
+ * What a detector measured, or what a setting is set to. How the two share
+ * the line is the design system's rule (ph_pair_fit), given the widths as
+ * these faces draw them. Nothing is measured, and nothing is written, on a
+ * paint that says what the last one said: a row of readings is repainted
+ * twenty times a second and changes about once.
+ *
+ * `column` is the room the two have between them and `edge` is how far the
+ * value stops from the card's right edge - further on a page with chevrons,
+ * so that every value on the page ends in one place. */
+static void story_pair(unsigned i, const char *label, const char *value,
+                       int16_t column, int16_t edge, uint32_t rgb)
+{
+    lv_obj_t *const lab = s_st_name[i], *const val = s_st_val[i];
+    if (!lab || !val) return;
+    const bool fresh = (s_st_row[i].mode != ST_ROW_PAIR);
+    const bool new_label = fresh || strcmp(s_st_pair_label[i], label) != 0;
+    const bool new_value = fresh || strcmp(s_st_pair_value[i], value) != 0;
+    if (new_label || new_value || s_st_row[i].column != column ||
+        s_st_row[i].edge != edge) {
+        const int16_t lw[2] = { story_text_w(label, PS_TYPE_BODY),
+                                story_text_w(label, PS_TYPE_LABEL) };
+        const int16_t vw[2] = { story_text_w(value, PS_TYPE_TITLE),
+                                story_text_w(value, PS_TYPE_BODY) };
+        ph_pair_fit_t fit;
+        ph_pair_fit(column, lw, vw, &fit);
+        const lv_font_t *const lf = font_of(fit.label_type);
+        const lv_font_t *const vf = font_of(fit.value_type);
+
+        if (fresh) {
+            /* A caption is ours and is shortened with dots if it must be;
+             * it never crawls across the card the way a name may. */
+            if (lv_label_get_long_mode(lab) != LV_LABEL_LONG_DOT) {
+                lv_label_set_long_mode(lab, LV_LABEL_LONG_DOT);
+            }
+            lv_obj_align(lab, LV_ALIGN_LEFT_MID, STORY_PAD + s_st_in[i], 0);
+            show(val, true);
+        }
+        if (fresh || s_st_row[i].label_ty != (int8_t)fit.label_type ||
+            s_st_row[i].label_w != fit.label_w) {
+            if (lv_obj_get_style_text_font(lab, LV_PART_MAIN) != lf) {
+                lv_obj_set_style_text_font(lab, lf, 0);
+            }
+            /* Both ways, always: a label free to grow downwards wraps
+             * instead of shortening (see the build of these labels). */
+            lv_obj_set_size(lab, fit.label_w, lv_font_get_line_height(lf));
+        }
+        if (new_label) {
+            lv_label_set_text(lab, label);
+            snprintf(s_st_pair_label[i], sizeof s_st_pair_label[i], "%s", label);
+        }
+        if (fresh || s_st_row[i].value_ty != (int8_t)fit.value_type ||
+            s_st_row[i].value_w != fit.value_w) {
+            if (lv_obj_get_style_text_font(val, LV_PART_MAIN) != vf) {
+                lv_obj_set_style_text_font(val, vf, 0);
+            }
+            lv_obj_set_size(val, fit.value_w, lv_font_get_line_height(vf));
+        }
+        if (fresh || s_st_row[i].edge != edge) {
+            lv_obj_align(val, LV_ALIGN_RIGHT_MID, -(edge + s_st_in[i]), 0);
+        }
+        if (new_value) {
+            lv_label_set_text(val, value);
+            snprintf(s_st_pair_value[i], sizeof s_st_pair_value[i], "%s", value);
+        }
+        s_st_row[i].mode = ST_ROW_PAIR;
+        s_st_row[i].label_ty = (int8_t)fit.label_type;
+        s_st_row[i].value_ty = (int8_t)fit.value_type;
+        s_st_row[i].label_w = fit.label_w;
+        s_st_row[i].value_w = fit.value_w;
+        s_st_row[i].column = column;
+        s_st_row[i].edge = edge;
+    }
+    /* WHITE IS WHAT IS READ; ITS CAPTION IS SOFTER.
+     *
+     * On every other row of these cards the white line is the content: a
+     * name, a sentence. Here the content is the value, so the label beside
+     * it is set in the colour of supporting text - otherwise two white
+     * phrases a few pixels apart read as one ("Battery on screen when
+     * low"). Every paint, so a change of theme is followed. */
+    set_fg(lab, C_DIM);
+    set_fg(val, rgb);
+}
+
 static void story_layout(int shape)
 {
     if (shape != STORY_TILES && (shape < 1 || shape > PHAROS_HUD_ROWS)) {
@@ -1518,6 +1610,10 @@ static void story_layout(int shape)
         lv_obj_t *const card = s_st_card[i];
         row_press(card, false);
         show(s_zone_row[i], s_zones_detail == 1 && i < n);
+        /* Whatever the row was, it is laid out afresh as two lines; the
+         * painter makes it one line, or a label and its value, again. */
+        story_unpair(i);
+        s_st_row[i].mode = ST_ROW_TWO;
         if (tiles) {
             const int dx = ((i & 1u) ? 1 : -1) * (TILE_W + TILE_GAP) / 2;
             const int dy = TILE_Y0 + ((i >> 1) ? 1 : -1) * (TILE_H + TILE_GAP) / 2;
@@ -1538,6 +1634,8 @@ static void story_layout(int shape)
             lv_obj_set_size(s_st_name[i], inner,
                             lv_font_get_line_height(font_of(PS_TYPE_TITLE)));
             lv_obj_align(s_st_name[i], LV_ALIGN_TOP_LEFT, TILE_PAD, 37);
+            /* A tile places its value itself: no list rule moves it. */
+            s_st_in[i] = 0;
             lv_obj_set_width(s_st_age[i], inner);
             lv_obj_set_style_text_align(s_st_age[i], LV_TEXT_ALIGN_LEFT, 0);
             lv_obj_align(s_st_age[i], LV_ALIGN_BOTTOM_LEFT, TILE_PAD, -15);
@@ -1560,10 +1658,15 @@ static void story_layout(int shape)
              * grows outwards past them. */
             const int wmin = used ? row_w_n(0, n) : w;
             const int in = (w - wmin) / 2;
+            /* The same sums as ph_list_text_w(), which the host suite holds
+             * a lens' longest row against. */
             s_st_txt_w[i] = (int16_t)(wmin - STORY_PAD - STORY_AGE_W - STORY_CHEV_W - 16);
             /* A fact has no age and no chevron: its text starts in the
              * shared column and may run on to its own card's edge. */
             s_st_full_w[i] = (int16_t)(wmin + in - STORY_PAD - 14);
+            /* The name goes back under its kicker; the painter lifts it to
+             * the middle again for a row that has none. */
+            s_st_in[i] = (int16_t)in;
             lv_obj_set_size(card, w, PS_CARD_H);
             lv_obj_align(card, LV_ALIGN_CENTER, 0, dy);
             lv_obj_set_style_radius(card, ROW_R, 0);
@@ -1593,20 +1696,20 @@ static void story_layout(int shape)
 
 static void page_show(hud_page_t want)
 {
-    /* The row zones belong to the detail page as well: no page but the
-     * tiles' own may find them laid out as a square. */
+    /* No page but the tiles' own may find the row zones laid out as a
+     * square. */
     if (want != PAGE_STORY) story_layout(PHAROS_HUD_ROWS);
     if (want == s_current) return;
     for (unsigned i = 0; i < PAGE_N; i++) {
         show(s_page[i], i == (unsigned)want);
     }
-    /* The aura belongs to HOME and LIVE. On BROWSE and DETAIL it would be
-     * colour with nothing to say. */
+    /* The aura belongs to HOME and LIVE. On BROWSE and on a list it would
+     * be colour with nothing to say. */
     const bool aura_on = (want == PAGE_HOME || want == PAGE_CARD);
     show(s_aura, aura_on);
     show(s_tell, want != PAGE_SPLASH && want != PAGE_BARS);
     batt_place(want);
-    zones_mode(want == PAGE_DETAIL || want == PAGE_STORY);
+    zones_mode(want == PAGE_STORY);
     show(s_zone_start, want == PAGE_BROWSE);
     if (want != PAGE_CARD) show(s_zone_act, false);
     /* The splash's wave runs for as long as the splash is up. Left running
@@ -1629,11 +1732,6 @@ static void page_show(hud_page_t want)
     }
     case PAGE_BROWSE: {
         lv_obj_t *const o[] = { s_b_name, s_b_l1, s_b_l2 };
-        fade_in(o, 3);
-        break;
-    }
-    case PAGE_DETAIL: {
-        lv_obj_t *const o[] = { s_d_title, s_d_hl, s_d_hr };
         fade_in(o, 3);
         break;
     }
@@ -1705,8 +1803,8 @@ static lv_obj_t *row_card(const lv_obj_t *zone)
 {
     for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
         if (zone != s_zone_row[i]) continue;
-        if (s_current == PAGE_STORY)  return s_st_card[i];
-        if (s_current == PAGE_DETAIL) return s_d_card[i];
+        /* A row the press leaves where it is has no card to light. */
+        if (s_current == PAGE_STORY && !s_st_still[i]) return s_st_card[i];
         return NULL;
     }
     return NULL;
@@ -1738,7 +1836,6 @@ static void rows_unpress(void)
 {
     for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
         row_press(s_st_card[i], false);
-        row_press(s_d_card[i], false);
     }
 }
 
@@ -2359,7 +2456,8 @@ bool pharos_hud_create(void)
         s_st_sum   = mk_label(p, PS_TYPE_MICRO, C_DIM, 0, PH_STORY_SUM_Y, "");
         const int stack = PHAROS_HUD_ROWS * PS_CARD_H + (PHAROS_HUD_ROWS - 1) * PS_CARD_GAP;
         for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
-            /* The detail page's own row geometry - see s_zone_row. */
+            /* The full page of four - the row zones' own geometry, see
+             * s_zone_row. story_layout() moves them for a shorter list. */
             const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP)
                          + PS_CARD_H / 2 + 8;
             const int w = row_w(i);
@@ -2369,7 +2467,8 @@ bool pharos_hud_create(void)
                                      C_ACCENT, LV_OPA_COVER, 3);
             lv_obj_align(s_st_bar[i], LV_ALIGN_LEFT_MID, 8, 0);
 
-            const int age_w = 74, pad = 22, chev_w = 16;
+            const int age_w = PH_LIST_ASIDE_W, pad = PH_LIST_PAD,
+                      chev_w = PH_LIST_CHEV_W;
             const int txt_w = w - pad - age_w - chev_w - 16;
             /* A fact has no age and no chevron, so its value gets the
              * whole card: more of a long name shows before it scrolls. */
@@ -2389,8 +2488,17 @@ bool pharos_hud_create(void)
                 lv_obj_remove_flag(two[k], LV_OBJ_FLAG_CLICKABLE);
                 lv_obj_set_style_text_font(two[k], font_of(ty[k]), 0);
                 lv_obj_set_style_text_color(two[k], lv_color_hex(C_TEXT), 0);
-                /* One line, pinned - see the LONG_DOT note on the detail
-                 * page: a free height lets it wrap out of the card. */
+                /* WIDTH ALONE IS NOT ENOUGH - SET THE HEIGHT TOO.
+                 *
+                 * LV_LABEL_LONG_DOT is documented as "break the text and
+                 * write dots in the last line". BREAK means wrap: with an
+                 * auto height the label grows to two lines and dots the
+                 * second, which is how "unclassified" once appeared on a
+                 * PROBE row as "unclassifi" with a stray "e" floating out
+                 * of the card. A height pinned to one line leaves it no
+                 * room to wrap into, so it is cut horizontally; and a cell
+                 * whose height cannot change never moves the invalidated
+                 * region (lesson 3). */
                 lv_obj_set_size(two[k], txt_w, lv_font_get_line_height(font_of(ty[k])));
                 /* The kicker is ours and short; the name is the world's
                  * (a network, a device) and scrolls when it is long. */
@@ -2417,6 +2525,22 @@ bool pharos_hud_create(void)
             lv_obj_set_style_text_color(s_st_chev[i], lv_color_hex(C_DIMMER), 0);
             lv_label_set_text(s_st_chev[i], HUD_CHEVRON);
             lv_obj_align(s_st_chev[i], LV_ALIGN_RIGHT_MID, -10, 0);
+            /* A reading, when the row is a label and its value. Every style
+             * it will ever change is given here, while the page is being
+             * built into external memory: a style first set at paint time
+             * is a small allocation from the heap the radio needs. */
+            s_st_val[i] = lv_label_create(s_st_card[i]);
+            lv_obj_remove_flag(s_st_val[i], LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(s_st_val[i], LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_text_font(s_st_val[i], font_of(PS_TYPE_TITLE), 0);
+            lv_obj_set_style_text_color(s_st_val[i], lv_color_hex(C_TEXT), 0);
+            lv_obj_set_style_text_align(s_st_val[i], LV_TEXT_ALIGN_RIGHT, 0);
+            lv_label_set_long_mode(s_st_val[i], LV_LABEL_LONG_CLIP);
+            lv_obj_set_size(s_st_val[i], 40,
+                            lv_font_get_line_height(font_of(PS_TYPE_TITLE)));
+            lv_label_set_text(s_st_val[i], "");
+            lv_obj_align(s_st_val[i], LV_ALIGN_RIGHT_MID, -PH_PAIR_EDGE, 0);
+            show(s_st_val[i], false);
             show(s_st_card[i], false);
         }
         s_st_foot = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_STORY_FOOT_Y, "");
@@ -2435,126 +2559,6 @@ bool pharos_hud_create(void)
         s_st_e3 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_STORY_E2_Y + 24,
                            "tell you the moment I do.");
     }
-
-    /* ---- DETAIL ---- */
-    {
-        lv_obj_t *p = s_page[PAGE_DETAIL];
-        /* The page's name, in the house gold: it is the one thing that says
-         * where you are, and dim grey on the rim read as a footnote. */
-        s_d_title = mk_label(p, PS_TYPE_LABEL, C_ACCENT, 0, -196, "");
-        /* Pulled in from +/-110. At dy=-166 the chord is narrow and two
-         * headers have to share it; the outer corner of each was landing
-         * outside the safe radius, which the render bounds check caught. */
-        s_d_hl    = mk_label(p, PS_TYPE_MICRO, C_DIMMER, -72, -164, "");
-        s_d_hr    = mk_label(p, PS_TYPE_MICRO, C_DIMMER,  72, -164, "");
-
-        const int stack = PHAROS_HUD_ROWS * PS_CARD_H + (PHAROS_HUD_ROWS - 1) * PS_CARD_GAP;
-        for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
-            const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP)
-                         + PS_CARD_H / 2 + 8;
-            const int w = row_w(i);
-            s_d_card[i]  = mk_surface(p, w, PS_CARD_H, 0, dy, C_TRACK2, LV_OPA_COVER, 18);
-
-            /* THE TEXT IS A CHILD OF ITS CARD, AND THAT IS THE WHOLE FIX.
-             *
-             * These were children of the PAGE, positioned with
-             * lv_obj_align(LV_ALIGN_CENTER, -w/2 + 18, dy). That aligns the
-             * label's BOUNDING BOX centre at that x - and an auto-sized label
-             * grows symmetrically about it, so half of a long string extended
-             * further left, off the card and off the glass. Every row on
-             * every sensor page lost its first few characters: "Top models"
-             * rendered as "p models".
-             *
-             * LV_TEXT_ALIGN_LEFT did not save it, because that aligns lines
-             * WITHIN the box; it says nothing about where the box sits.
-             *
-             * Parented to the card and given an explicit width, the text is
-             * clipped by its own card and can no longer reach the edge of the
-             * panel however long it gets. LONG_DOT then ellipsises the few
-             * labels that genuinely do not fit, which is a legible failure
-             * instead of a silent amputation. */
-            /* Sized against the NARROWEST card, which is the bottom one:
-             * the chord shrinks toward the rim, and a budget taken from
-             * the middle rows leaves the last row two characters short.
-             * 104 px still holds eight characters of value at
-             * PS_TYPE_BODY, which covers every grade and count the row
-             * contract can carry. */
-            const int pad = 12;
-            const int val_w = 104;
-            /* One set of columns for all four rows (see story_layout): a
-             * table whose columns move with the width of each row is not
-             * a table. */
-            const int wmin = row_w(0);
-            const int in = (w - wmin) / 2;
-            const int lab_w = wmin - val_w - pad * 2 - 8;
-            s_d_lab_w[i] = (int16_t)lab_w;
-            s_d_inset[i] = (int16_t)in;
-            s_d_mid[i] = 0;
-            s_d_mid_x[i] = 0;
-
-            s_d_left[i] = lv_label_create(s_d_card[i]);
-            lv_obj_remove_flag(s_d_left[i], LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_remove_flag(s_d_left[i], LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_style_text_font(s_d_left[i], font_of(PS_TYPE_LABEL), 0);
-            lv_obj_set_style_text_color(s_d_left[i], lv_color_hex(C_TEXT), 0);
-            /* WIDTH ALONE IS NOT ENOUGH - SET THE HEIGHT TOO.
-             *
-             * LV_LABEL_LONG_DOT is documented as "break the text and write
-             * dots in the last line". BREAK means wrap: with an auto height
-             * the label simply grows to two lines and dots the second one,
-             * which is how "unclassified" appeared on a PROBE row as
-             * "unclassifi" with a stray "e" floating out of the card.
-             *
-             * Pinning the height to a single line leaves LONG_DOT no room to
-             * wrap into, so it truncates horizontally, which is what was
-             * wanted. It also restores lesson 3: a cell whose height cannot
-             * change can never move the invalidated region. */
-            lv_obj_set_size(s_d_left[i], lab_w,
-                            lv_font_get_line_height(font_of(PS_TYPE_LABEL)));
-            /* ...and a name that is too long for the row scrolls there
-             * rather than ending in dots: the tail of an address or a
-             * network name is the half that tells two of them apart. */
-            lv_label_set_long_mode(s_d_left[i], LV_LABEL_LONG_SCROLL_CIRCULAR);
-            lv_obj_set_style_text_align(s_d_left[i], LV_TEXT_ALIGN_LEFT, 0);
-            lv_label_set_text(s_d_left[i], "");
-            lv_obj_align(s_d_left[i], LV_ALIGN_LEFT_MID, pad + in, 0);
-
-            /* A control announces itself twice: an accent stripe down the
-             * leading edge, and a chevron where a value that can change
-             * lives. Both are children of the card, so neither can drift. */
-            s_d_stripe[i] = mk_surface(s_d_card[i], 4, PS_CARD_H - 18, 0, 0,
-                                       C_ACCENT, LV_OPA_COVER, 2);
-            lv_obj_align(s_d_stripe[i], LV_ALIGN_LEFT_MID, 5 + in, 0);
-            show(s_d_stripe[i], false);
-
-            s_d_chev[i] = mk_label(s_d_card[i], PS_TYPE_BODY, C_ACCENT, 0, 0, HUD_CHEVRON);
-            lv_obj_align(s_d_chev[i], LV_ALIGN_RIGHT_MID, -12 - in, 0);
-            show(s_d_chev[i], false);
-
-            s_d_right[i] = lv_label_create(s_d_card[i]);
-            lv_obj_remove_flag(s_d_right[i], LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_remove_flag(s_d_right[i], LV_OBJ_FLAG_CLICKABLE);
-            /* The VALUE is the judgement - the thing somebody is scanning
-             * the page for - so it is the column that must never be cut. At
-             * PS_TYPE_LABEL the full 11 characters right[] can carry fit in
-             * val_w exactly; at PS_TYPE_BODY they did not, and the overflow
-             * became a wrap. */
-            lv_obj_set_style_text_font(s_d_right[i], font_of(PS_TYPE_LABEL), 0);
-            lv_obj_set_style_text_color(s_d_right[i], lv_color_hex(C_DIM), 0);
-            lv_obj_set_size(s_d_right[i], val_w,
-                            lv_font_get_line_height(font_of(PS_TYPE_LABEL)));
-            lv_label_set_long_mode(s_d_right[i], LV_LABEL_LONG_DOT);
-            lv_obj_set_style_text_align(s_d_right[i], LV_TEXT_ALIGN_RIGHT, 0);
-            lv_label_set_text(s_d_right[i], "");
-            /* Clear of the chevron, not merely beside it: at -12 the
-             * value and the chevron rendered as one token, "Beacon>". */
-            lv_obj_align(s_d_right[i], LV_ALIGN_RIGHT_MID, -pad - 20 - in, 0);
-        }
-        s_d_page  = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PS_Y_PAGE, "");
-        s_d_empty = mk_label(p, PS_TYPE_BODY, C_DIMMER, 0, 0, "Nothing found yet");
-        show(s_d_empty, false);
-    }
-
 
     /* ---- GUIDE ----
      *
@@ -2676,7 +2680,7 @@ bool pharos_hud_create(void)
     /* ---- touch zones ----
      *
      * Four quadrant-ish zones on the ordinary pages, swapped for row targets
-     * on DETAIL. Every one is well over a fingertip; see ps_touchable(). */
+     * on a list. Every one is well over a fingertip; see ps_touchable(). */
     s_zone_main[0] = mk_zone(scr, 150, 300, -158,  0, nav_event, PHAROS_NAV_PREV);
     s_zone_main[1] = mk_zone(scr, 150, 300,  158,  0, nav_event, PHAROS_NAV_NEXT);
     s_zone_main[2] = mk_zone(scr, 190, 190,    0,  0, nav_event, PHAROS_NAV_SELECT);
@@ -3311,22 +3315,56 @@ void pharos_hud_story(const char *title, const char *summary,
     set_line_fit(s_st_sum, PH_STORY_SUM_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
                  summary ? summary : "");
     show(s_st_sum, !empty);
+    /* Where a value ends: short of the chevrons if any row on the page has
+     * one, so a page of settings and a reading among them still line up. */
+    bool doors = false;
+    for (unsigned i = 0; i < n; i++) {
+        doors = doors || !rows[i].plain;
+    }
+    const int16_t pair_edge = doors ? PH_PAIR_EDGE_DOOR : PH_PAIR_EDGE;
+    const int16_t pair_w = ph_list_pair_w((unsigned)s_st_shape, doors);
     for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
         const bool have = (i < n);
         show(s_st_card[i], have);
+        s_st_still[i] = have && rows[i].still;
         if (!have) continue;
         const uint32_t c = rows[i].rgb;
         set_bg(s_st_card[i], ps_tint(c, 16));
         set_bg(s_st_bar[i], c);
-        set_text(s_st_kick[i], rows[i].kicker ? rows[i].kicker : "");
+        show(s_st_chev[i], !rows[i].plain);
+        if (rows[i].value && rows[i].value[0]) {
+            /* A label and its value: one line, and nothing over or beside
+             * it but the chevron. */
+            set_text(s_st_kick[i], "");
+            set_text(s_st_age[i], "");
+            story_pair(i, rows[i].name ? rows[i].name : "", rows[i].value,
+                       pair_w, pair_edge, rows[i].value_rgb);
+            continue;
+        }
+        const bool kicked = rows[i].kicker && rows[i].kicker[0];
+        const bool aside = rows[i].age && rows[i].age[0];
+        /* A ROW WITH ONE LINE HAS IT IN THE MIDDLE.
+         *
+         * A detector's row can be a whole sentence with no label over it
+         * ("4 drop clients if hit"). Left where a name sits under its
+         * kicker it hung in the lower half of an otherwise empty card. */
+        story_row_lines(i, kicked ? ST_ROW_TWO : ST_ROW_SOLO);
+        set_text(s_st_kick[i], kicked ? rows[i].kicker : "");
         set_fg(s_st_kick[i], c);
         set_text(s_st_name[i], rows[i].name ? rows[i].name : "");
-        set_text(s_st_age[i], rows[i].age ? rows[i].age : "");
-        show(s_st_chev[i], !rows[i].plain);
+        set_text(s_st_age[i], aside ? rows[i].age : "");
         {
-            const int16_t want = rows[i].plain ? s_st_full_w[i] : s_st_txt_w[i];
+            /* Only a row with nothing at its right edge may run on to it:
+             * a fact with a reading beside it stops short of the reading.
+             * Both lines, so a detector's long label is not cut where a
+             * reading would have been. */
+            const int16_t want = (rows[i].plain && !aside) ? s_st_full_w[i]
+                                                           : s_st_txt_w[i];
             if (lv_obj_get_width(s_st_name[i]) != want) {
                 lv_obj_set_width(s_st_name[i], want);
+            }
+            if (lv_obj_get_width(s_st_kick[i]) != want) {
+                lv_obj_set_width(s_st_kick[i], want);
             }
         }
     }
@@ -3541,106 +3579,6 @@ void pharos_hud_pager(int at)
     }
     const int dx = on ? (at - (PAGER_N / 2)) * PAGER_DX : 0;
     lv_obj_align(s_tell, LV_ALIGN_CENTER, dx, PS_Y_TELL);
-}
-
-/* ---- DETAIL ----------------------------------------------------------- */
-
-void pharos_hud_detail(const char *lens, const char *head_left,
-                       const char *head_right,
-                       const struct pharos_lens_row *rows, unsigned n,
-                       unsigned page, unsigned pages, int focus, bool openable)
-{
-    if (!s_built) return;
-    page_show(PAGE_DETAIL);
-    toast_tick();
-
-    set_text_fit(s_d_title, PS_TYPE_LABEL, -196, lens);
-    /* Fitted where they are DRAWN, not where the axis is. */
-    set_text_fit_off(s_d_hl, PS_TYPE_MICRO, -72, -164, head_left);
-    set_text_fit_off(s_d_hr, PS_TYPE_MICRO,  72, -164, head_right);
-
-    if (n > PHAROS_HUD_ROWS) n = PHAROS_HUD_ROWS;
-    show(s_d_empty, n == 0);
-
-    /* How much room the value column needs on this page, where a row has a
-     * middle column to keep clear of it. Counted, not measured: the page
-     * repaints twenty times a second. */
-    int val_room = 0;
-    for (unsigned i = 0; i < n; i++) {
-        if (!rows[i].mid[0]) continue;
-        const int room = (int)strlen(rows[i].right) * D_CHAR_W;
-        if (room > val_room) val_room = room;
-    }
-    if (val_room < 24) val_room = 24;
-
-    for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
-        const bool have = (i < n);
-        show(s_d_card[i], have);
-        show(s_d_left[i], have);
-        show(s_d_right[i], have);
-        if (!have) continue;
-        set_text(s_d_left[i], rows[i].left);
-        set_text(s_d_right[i], rows[i].right);
-        set_fg(s_d_left[i], C_TEXT);
-
-        /* A control's VALUE is drawn in the accent, because the accent is
-         * what this device uses for "you can act on this" everywhere else. A
-         * reading keeps its tone, which is the verdict contract and is not a
-         * theme's to borrow. */
-        const bool act = rows[i].tappable;
-        /* THE SAME LOOK AS WHAT I FOUND. A row that reports something worth
-         * knowing is tinted with its verdict colour and carries an edge in
-         * it, so the rows that matter stand out of a page of readings
-         * before a single word is read. A control keeps the accent edge. */
-        const uint32_t tc = tone_colour(rows[i].tone);
-        const bool finding = (rows[i].tone == PHAROS_TONE_WARN ||
-                              rows[i].tone == PHAROS_TONE_BAD);
-        show(s_d_stripe[i], act || finding);
-        set_bg(s_d_stripe[i], act ? C_ACCENT : tc);
-        const bool mid = !act && rows[i].mid[0];
-        /* The middle column stands clear of the widest value on the page,
-         * the same distance on every row, so it is a column. */
-        const int mid_x = mid ? -(D_VAL_X + val_room + D_MID_GAP) - s_d_inset[i]
-                              : -12 - s_d_inset[i];
-        if (s_d_mid[i] != (mid ? 1 : 0)) {
-            s_d_mid[i] = mid ? 1 : 0;
-            lv_obj_set_style_text_font(s_d_chev[i],
-                                       font_of(mid ? PS_TYPE_LABEL : PS_TYPE_BODY), 0);
-        }
-        if (s_d_mid_x[i] != (int16_t)mid_x) {
-            s_d_mid_x[i] = (int16_t)mid_x;
-            lv_obj_align(s_d_chev[i], LV_ALIGN_RIGHT_MID, mid_x, 0);
-        }
-        {
-            /* The name gives up what the middle column takes. */
-            int lw = s_d_lab_w[i];
-            if (mid) {
-                const int taken = D_VAL_X + val_room + D_MID_GAP + D_MID_W + 8;
-                const int had = 104 + 12 + 8 + 12; /* value box, pads, gap */
-                if (taken > had) lw -= taken - had;
-                if (lw < 60) lw = 60;
-            }
-            if (lv_obj_get_width(s_d_left[i]) != lw) {
-                lv_obj_set_width(s_d_left[i], lw);
-            }
-        }
-        set_text(s_d_chev[i], mid ? rows[i].mid : HUD_CHEVRON);
-        set_fg(s_d_chev[i], mid ? C_DIM : C_ACCENT);
-        show(s_d_chev[i], act || mid);
-        set_fg(s_d_right[i],
-               (act && rows[i].tone == PHAROS_TONE_NEUTRAL) ? C_ACCENT : tc);
-        /* The focused row lifts rather than outlines: a border on a rounded
-         * card at this size reads as a rendering artefact. */
-        const bool hot = ((int)i == focus);
-        set_bg(s_d_card[i], hot ? ps_tint(C_ACCENT, 30)
-                          : finding ? ps_tint(tc, 16) : C_TRACK2);
-    }
-
-    char pg[24];
-    if (pages > 1u) snprintf(pg, sizeof pg, "page %u of %u", page + 1u, pages);
-    else            pg[0] = '\0';
-    set_text(s_d_page, pg);
-    (void)openable;
 }
 
 /* ---- charge ---------------------------------------------------------- */
@@ -3989,14 +3927,6 @@ void pharos_hud_browse(const char *name, const char *summary, const char *team,
                        unsigned index, unsigned total, uint32_t rgb)
 {
     (void)name; (void)summary; (void)team; (void)index; (void)total; (void)rgb;
-}
-void pharos_hud_detail(const char *lens, const char *head_left,
-                       const char *head_right,
-                       const struct pharos_lens_row *rows, unsigned n,
-                       unsigned page, unsigned pages, int focus, bool openable)
-{
-    (void)lens; (void)head_left; (void)head_right; (void)rows; (void)n;
-    (void)page; (void)pages; (void)focus; (void)openable;
 }
 void pharos_hud_fx_off(uint32_t mask) { (void)mask; }
 void pharos_hud_splash(const char *version, bool fence_clean)

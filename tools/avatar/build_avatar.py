@@ -36,11 +36,15 @@ ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 # overwrites the keeper the firmware is built from.
 STYLE = os.environ.get("KEEPER_STYLE", "v1")
 _SUFFIX = "" if STYLE == "v1" else "_" + STYLE
-OUT_DIR = os.path.join(ROOT, "assets", "avatar", "render" + _SUFFIX)
+# TRYING A FRAME. KEEPER_OUT renders somewhere else, KEEPER_SAMPLES and
+# KEEPER_RES make it quick, and KEEPER_NO_BLEND=1 leaves the saved .blend
+# alone - so a frame can be looked at before anything committed changes.
+OUT_DIR = os.environ.get("KEEPER_OUT") or os.path.join(
+    ROOT, "assets", "avatar", "render" + _SUFFIX)
 BLEND = os.path.join(ROOT, "assets", "avatar", "pharos_keeper%s.blend" % _SUFFIX)
 
-RES = 768
-SAMPLES = 96
+RES = int(os.environ.get("KEEPER_RES", "768"))
+SAMPLES = int(os.environ.get("KEEPER_SAMPLES", "96"))
 
 # ---------------------------------------------------------------- palette --
 # Mirrors pharos_style.h. The lamp is lit in the STATE colour, never in the
@@ -63,7 +67,7 @@ INK = "#1E1612"       # eyes, mouth: warm near-black, never pure
 # ------------------------------------------------------------------ moods --
 # eyes:  open | look | look_l | look_r | look_up | wide | content (closed, smiling) | happy (^ ^) | shut
 # mouth: smile | grin | flat | wobble | o
-# brows: none | curious | worried | alarm
+# brows: none | curious | worried | alarm | up
 MOODS = {
     #           lamp      lamp_w  glass_glow eyes       mouth     brows      tilt cheeks
     "calm":    (PS_GOOD,  2.4,    0.10,     "open",    "smile",  "none",    0.0, True),
@@ -211,6 +215,97 @@ XFORM = {
 # Where the beam points, in degrees round from straight at the camera.
 BEAM_AT = {"beam_l": -90.0, "beam_fl": -45.0, "beam_f": 0.0, "beam_fr": 45.0,
            "beam_r": 90.0}
+
+# ------------------------------------------------------------ more scenes --
+# FIVE MORE THINGS THE KEEPER DOES IN A QUIET ROOM, and a smoother sweep of
+# the beam. Each is a run of frames with the motion IN it - a boat that comes
+# round the foot from behind and sails on, a moth that goes round the lamp -
+# because at a hundred and sixteen pixels two poses read as a jump and a path
+# reads as a thing moving.
+#
+# The same rules as every other frame. The lamp stays the colour of the mood
+# the frame belongs to, which is calm. And nothing in a scene is a verdict
+# colour: the boat is wood and canvas, the flags are sky blue, the bubbles
+# are soap. Red or amber beside a calm lamp would be the picture arguing
+# with the word under it.
+MOODS.update({
+    #             lamp      lamp_w  glow  eyes       mouth     brows      tilt  cheeks
+    # A SHIP GOES BY. A lighthouse is for ships, and it watches this one all
+    # the way past: out from behind the foot, across the front, and away.
+    "ship_1":    (PS_GOOD,  2.4,   0.10, "down_l",  "smile",  "none",    0.0,  True),
+    "ship_2":    (PS_GOOD,  2.4,   0.10, "down_l",  "smile",  "none",    0.0,  True),
+    "ship_3":    (PS_GOOD,  2.4,   0.10, "down_l",  "smile",  "none",    0.0,  True),
+    "ship_4":    (PS_GOOD,  2.4,   0.10, "down",    "smile",  "none",    0.0,  True),
+    "ship_5":    (PS_GOOD,  2.4,   0.10, "down",    "smile",  "none",    0.0,  True),
+    "ship_6":    (PS_GOOD,  2.4,   0.10, "down_r",  "smile",  "none",    0.0,  True),
+    "ship_7":    (PS_GOOD,  2.5,   0.11, "down_r",  "smile",  "none",    0.0,  True),
+    "ship_8":    (PS_GOOD,  2.6,   0.12, "down_r",  "grin",   "none",    0.0,  True),
+    # A MOTH AT THE LAMP, going round it, and the eyes going round after it.
+    "moth_1":    (PS_GOOD,  2.6,   0.11, "up_l",    "smile",  "none",    0.0,  True),
+    "moth_2":    (PS_GOOD,  2.6,   0.11, "up_l",    "smile",  "none",    0.0,  True),
+    "moth_3":    (PS_GOOD,  2.6,   0.11, "look_up", "smile",  "none",    0.0,  True),
+    "moth_4":    (PS_GOOD,  2.6,   0.11, "look_up", "smile",  "none",    0.0,  True),
+    "moth_5":    (PS_GOOD,  2.6,   0.11, "up_r",    "smile",  "none",    0.0,  True),
+    "moth_6":    (PS_GOOD,  2.6,   0.11, "up_r",    "smile",  "none",    0.0,  True),
+    # BUBBLES: blown, drifting up past the glass, and one going pop.
+    "bub_1":     (PS_GOOD,  2.4,   0.10, "open",    "o",      "none",    0.0,  True),
+    "bub_2":     (PS_GOOD,  2.4,   0.10, "open",    "o",      "none",    0.0,  True),
+    "bub_3":     (PS_GOOD,  2.4,   0.10, "look_up", "o",      "none",    0.0,  True),
+    "bub_4":     (PS_GOOD,  2.4,   0.10, "up_r",    "o",      "none",    0.0,  True),
+    "bub_5":     (PS_GOOD,  2.4,   0.10, "up_r",    "o",      "none",    0.0,  True),
+    "bub_6":     (PS_GOOD,  2.7,   0.13, "happy",   "grin",   "none",    0.0,  True),
+    # A SNEEZE. It builds, it goes, and the lamp jumps with it. The lamp
+    # only ever gets brighter: a lamp that went out for a beat would be the
+    # face of a device that has stopped listening.
+    "sneeze_1":  (PS_GOOD,  2.0,   0.08, "half",    "o",      "up",     -3.0,  True),
+    "sneeze_2":  (PS_GOOD,  4.4,   0.18, "squeeze", "o",      "none",    0.0,  True),
+    "sneeze_3":  (PS_GOOD,  2.4,   0.10, "wide",    "flat",   "none",    0.0,  True),
+    # THE BEAM, at the bearings between the five it already had, so it comes
+    # round in eighths of the half turn and not in quarters.
+    "beam_l2":   (PS_GOOD,  4.0,   0.14, "look_l",  "smile",  "none",    0.0,  True),
+    "beam_fl2":  (PS_GOOD,  4.2,   0.15, "look_hl", "smile",  "none",    0.0,  True),
+    "beam_fr2":  (PS_GOOD,  4.2,   0.15, "look_hr", "smile",  "none",    0.0,  True),
+    "beam_r2":   (PS_GOOD,  4.0,   0.14, "look_r",  "smile",  "none",    0.0,  True),
+    # SIGNAL FLAGS: semaphore, which is how a keeper talks to a ship. Four
+    # positions, held, because that is what semaphore is.
+    "flag_a":    (PS_GOOD,  2.4,   0.10, "open",    "smile",  "none",    0.0,  True),
+    "flag_b":    (PS_GOOD,  2.4,   0.10, "look_r",  "smile",  "none",    2.0,  True),
+    "flag_c":    (PS_GOOD,  2.4,   0.10, "look_l",  "smile",  "none",   -2.0,  True),
+    "flag_d":    (PS_GOOD,  2.7,   0.13, "happy",   "grin",   "none",    0.0,  True),
+})
+PROPS.update({k: k for k in MOODS
+              if k.split("_")[0] in ("ship", "moth", "bub", "flag")})
+PROPS.update({"sneeze_2": "puff", "beam_l2": "beam_l2", "beam_fl2": "beam_fl2",
+              "beam_fr2": "beam_fr2", "beam_r2": "beam_r2"})
+XFORM.update({"sneeze_2": (1.06, 0.91)})
+BEAM_AT.update({"beam_l2": -67.5, "beam_fl2": -22.5, "beam_fr2": 22.5,
+                "beam_r2": 67.5})
+# Where the boat is on its way round the foot, in degrees from dead ahead:
+# behind the tower past 90 either way. Evenly spaced ACROSS THE GLASS rather
+# than round the circle, so it moves the same distance every frame.
+SHIP_AT = {"ship_1": -128.0, "ship_2": -78.0, "ship_3": -42.0, "ship_4": -14.0,
+           "ship_5": 14.0, "ship_6": 42.0, "ship_7": 78.0, "ship_8": 128.0}
+# ...and the moth on its way round the lamp.
+MOTH_AT = {"moth_1": -150.0, "moth_2": -90.0, "moth_3": -30.0, "moth_4": 30.0,
+           "moth_5": 90.0, "moth_6": 150.0}
+
+
+def bubble_at(age):
+    """Where a bubble is, and how big, `age` frames after it left the mouth:
+    straight up between the eyes at first - a bubble over an eye is an eye
+    with a ring round it - then away to the side as it clears the glass."""
+    return (0.02 + 0.03 * age * age,
+            0.99 + 0.27 * age,
+            0.07 + 0.024 * age)
+
+
+# frame -> (the ages of the bubbles afloat, the age of one that just burst)
+BUBBLES = {"bub_1": ((0,), None), "bub_2": ((1,), None), "bub_3": ((2, 0), None),
+           "bub_4": ((3, 1), None), "bub_5": ((4, 2, 0), None),
+           "bub_6": ((3, 1), 5)}
+# The lantern has no arms, so it has no flags: tools/avatar/to_lvgl.py gives
+# it frames it already has for these.
+V2_ONLY = {"flag_a", "flag_b", "flag_c", "flag_d"}
 
 # The frames the sprite crop is computed from. Scene props must fit inside
 # it rather than widen it - a crop that grows for a pair of headphones
@@ -536,12 +631,15 @@ def build_face(coll, mood):
     PEN = 0.034           # one pen weight for every drawn line
 
     if eyes in ("open", "look", "wide", "look_l", "look_r", "look_up", "down",
-                "down_l", "down_r"):
+                "down_l", "down_r", "up_l", "up_r", "look_hl", "look_hr"):
         k = 1.22 if eyes == "wide" else 1.0
         dx = {"look": 0.05, "look_l": -0.09, "look_r": 0.09,
-              "down_l": -0.065, "down_r": 0.065}.get(eyes, 0.0)
+              "down_l": -0.065, "down_r": 0.065,
+              "up_l": -0.07, "up_r": 0.07,
+              "look_hl": -0.045, "look_hr": 0.045}.get(eyes, 0.0)
         dz = {"look": 0.02, "look_up": 0.085, "down": -0.08,
-              "down_l": -0.08, "down_r": -0.08}.get(eyes, 0.0)
+              "down_l": -0.08, "down_r": -0.08,
+              "up_l": 0.075, "up_r": 0.075}.get(eyes, 0.0)
         for side in (-1, 1):
             x = side * EX + dx
             e = uv_sphere("eye", (0, 0, 0), (0.135 * k, 0.07, 0.175 * k), ink,
@@ -569,6 +667,16 @@ def build_face(coll, mood):
         for side in (-1, 1):
             stroke("lid", arc(side * EX, EZ - 0.05, 0.12, 0.10, 20, 160), PEN,
                    ink, coll)
+    elif eyes == "squeeze":       # > <  screwed shut, the moment of a sneeze
+        for side in (-1, 1):
+            x = side * EX
+            ends = [(x + side * 0.12, EZ + 0.09), (x - side * 0.07, EZ),
+                    (x + side * 0.12, EZ - 0.09)]
+            # A few points to each stroke, so it lies on the glass.
+            pts = [(ends[j][0] + (ends[j + 1][0] - ends[j][0]) * i / 6,
+                    ends[j][1] + (ends[j + 1][1] - ends[j][1]) * i / 6)
+                   for j in range(2) for i in range(7)]
+            stroke("lid", pts, PEN, ink, coll)
     elif eyes == "shut":          # asleep: low, level, a little heavy
         for side in (-1, 1):
             stroke("lid", arc(side * EX, EZ + 0.02, 0.12, 0.035, 195, 345), PEN,
@@ -604,6 +712,10 @@ def build_face(coll, mood):
                ink, coll)
         stroke("brow", [(EX - 0.1, BZ - 0.02), (EX + 0.1, BZ - 0.01)], PEN * 0.9,
                ink, coll)
+    elif brows == "up":          # both raised: the breath before a sneeze
+        for side in (-1, 1):
+            stroke("brow", arc(side * EX, BZ + 0.05, 0.11, 0.05, 25, 155, 16),
+                   PEN * 0.9, ink, coll)
     elif brows in ("worried", "alarm"):
         lift = 0.05 if brows == "alarm" else 0.0
         rise = 0.16 if brows == "alarm" else 0.11
@@ -1005,6 +1117,270 @@ def build_props(coll, mood):
             st.location = (x, -1.1, z)
             st.data.materials.append(gold)
             coll.objects.link(st)
+    elif kind in SHIP_AT:
+        build_ship(coll, kind)
+    elif kind in MOTH_AT:
+        build_moth(coll, kind, z_lamp)
+    elif kind in BUBBLES:
+        build_bubbles(coll, kind)
+    elif kind == "puff":
+        # The sneeze itself: short strokes thrown down and out from the mouth,
+        # and the jolt of it marked either side of the roof, where there is
+        # dark behind them. Pale blue: white on an ivory tower is not seen.
+        white = emissive("puff", "#A9DCFF", 2.2)
+        # The lighthouse's roof has a wide brim, so its marks stand well
+        # forward of it or the brim hides them. The lantern is as wide as
+        # its sprite: there they stand further back, where nearness does
+        # not magnify them off the edge, and more steeply.
+        marks, my = (((28, 1.06, 1.24), (44, 1.10, 1.32), (60, 1.06, 1.24)), -0.9) \
+            if STYLE == "v2" else \
+            (((34, 1.04, 1.20), (50, 1.08, 1.30), (66, 1.04, 1.22)), -0.3)
+        for side in (-1, 1):
+            for deg, r0, r1 in marks:
+                a = math.radians(deg if side > 0 else 180 - deg)
+                rm = (r0 + r1) / 2
+                bpy.ops.mesh.primitive_cube_add(size=1.0)
+                d = bpy.context.active_object
+                d.scale = (r1 - r0, 0.012, 0.026)
+                d.location = (rm * math.cos(a), my, ZC + 0.10 + rm * math.sin(a))
+                d.rotation_euler = (0, -a, 0)
+                d.data.materials.append(white)
+                link(d, coll)
+        cx, cz, y = 0.0, 0.99, -1.04
+        for deg, r0, r1 in ((-152, 0.17, 0.30), (-122, 0.19, 0.36),
+                            (-90, 0.20, 0.33), (-58, 0.19, 0.36),
+                            (-28, 0.17, 0.30)):
+            a = math.radians(deg)
+            rm = (r0 + r1) / 2
+            bpy.ops.mesh.primitive_cube_add(size=1.0)
+            d = bpy.context.active_object
+            d.scale = (r1 - r0, 0.012, 0.022)
+            d.location = (cx + rm * math.cos(a), y, cz + rm * math.sin(a))
+            d.rotation_euler = (0, -a, 0)
+            d.data.materials.append(white)
+            link(d, coll)
+        for deg, r in ((-138, 0.42), (-74, 0.44), (-42, 0.41)):
+            a = math.radians(deg)
+            uv_sphere("puff_dot", (cx + r * math.cos(a), y, cz + r * math.sin(a)),
+                      (0.022,) * 3, white, coll, 16, 8)
+
+
+def child(obj, root, coll):
+    """Hang obj on root, keeping the place it was built at as its place
+    relative to root, so a thing can be made at the origin and then put
+    where it goes."""
+    obj.parent = root
+    return link(obj, coll)
+
+
+def flat_mesh(name, verts, faces, mat, coll, thick=0.0):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    o = bpy.data.objects.new(name, me)
+    o.data.materials.append(mat)
+    coll.objects.link(o)
+    if thick:
+        sol = o.modifiers.new("solid", "SOLIDIFY")
+        sol.thickness = thick
+        sol.offset = 0.0
+    return o
+
+
+def build_ship(coll, kind):
+    """A toy sailing boat on its way round the foot. Built at the origin with
+    its bow along +X, then set on its circle facing the way it is going, so
+    it is seen side-on in front and end-on at the sides: the turn is real."""
+    th = math.radians(SHIP_AT[kind])
+    k = list(SHIP_AT).index(kind)
+    # Circle, height and size. The height keeps the ring of water under the
+    # boat on the sprite when the boat is in front (at 0.22 the crop cut it
+    # flat). The lantern's sprite ends higher and is no wider than its
+    # globe, so its boat is smaller and rides higher - and no higher than
+    # that, or the masthead meets the glass as the boat passes the side.
+    R, z0, K = (0.96, 0.28, 1.45) if STYLE == "v2" else (0.96, 0.36, 1.15)
+    root = bpy.data.objects.new("ship", None)
+    coll.objects.link(root)
+    root.location = (R * math.sin(th), -R * math.cos(th),
+                     z0 + 0.012 * math.sin(k * 1.7))
+    root.scale = (K, K, K)
+    # A little roll and pitch, a different one each frame: it is on water.
+    root.rotation_euler = (math.radians(5.0 * math.sin(k * 2.1)),
+                           math.radians(3.0 * math.cos(k * 1.3)), th)
+
+    wood = principled("hull", "#A8621F", rough=0.38, coat=0.6)
+    deck = principled("deck", "#6E4420", rough=0.6)
+    brass = principled("ship_brass", BRASS, metallic=1.0, rough=0.3)
+    # Blue sails, not canvas: for half the trip the boat is in front of an
+    # ivory tower, and a white sail there is a sail nobody sees.
+    canvas = principled("sail", "#5FA8FF", rough=0.7, emit="#5FA8FF", emit_w=0.55)
+    jib_m = principled("jib", "#9CCBFF", rough=0.7, emit="#9CCBFF", emit_w=0.55)
+    blue = principled("pennant", "#FFFFFF", rough=0.5, emit="#FFFFFF", emit_w=1.0)
+    foam = emissive("foam", "#CFEFFF", 1.1)
+
+    # The hull: the lower half of a long ellipsoid, decked over.
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=24)
+    hull = bpy.context.active_object
+    hull.name = "hull"
+    bm = bmesh.new()
+    bm.from_mesh(hull.data)
+    bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:],
+                           plane_co=(0, 0, 0), plane_no=(0, 0, 1),
+                           clear_outer=True)
+    bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary])
+    bm.to_mesh(hull.data)
+    bm.free()
+    hull.scale = (0.27, 0.098, 0.10)
+    hull.data.materials.append(wood)
+    for f in hull.data.polygons:
+        f.use_smooth = True
+    child(hull, root, coll)
+    child(uv_sphere("deck", (0, 0, 0.0), (0.245, 0.082, 0.012), deck, coll), root, coll)
+    rail = torus("gunwale", 0.0, 0.265, 0.011, brass, coll, sy=0.098 / 0.27)
+    child(rail, root, coll)
+
+    bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.012, depth=0.44,
+                                        location=(0.03, 0, 0.22))
+    mast = bpy.context.active_object
+    mast.data.materials.append(brass)
+    child(mast, root, coll)
+    # Mainsail aft of the mast, jib ahead of it, a pennant at the top. The
+    # sails are let out, as they are on a boat that is going somewhere - and
+    # so they still show when the boat is seen from ahead or astern.
+    rig = bpy.data.objects.new("rig", None)
+    coll.objects.link(rig)
+    rig.parent = root
+    rig.location = (0.03, 0, 0)
+    rig.rotation_euler = (0, 0, math.radians(34))
+    child(flat_mesh("main", [(-0.018, 0, 0.42), (-0.018, 0, 0.07), (-0.27, 0, 0.08)],
+                    [(0, 1, 2)], canvas, coll, 0.008), rig, coll)
+    child(flat_mesh("jib", [(0.02, 0, 0.37), (0.02, 0, 0.08), (0.22, 0, 0.05)],
+                    [(0, 1, 2)], jib_m, coll, 0.008), rig, coll)
+    child(flat_mesh("pennant", [(0.0, 0, 0.455), (0.0, 0, 0.40), (-0.11, 0, 0.428)],
+                    [(0, 1, 2)], blue, coll, 0.006), rig, coll)
+    # Water: one ring round the hull where it sits, and a wake behind it.
+    ring = torus("ripple", -0.075, 0.33, 0.007, foam, coll, sy=0.42)
+    child(ring, root, coll)
+    for x, r in ((-0.36, 0.024), (-0.46, 0.017), (-0.54, 0.011)):
+        child(uv_sphere("wake", (x, 0, -0.07), (r,) * 3, foam, coll, 16, 8), root, coll)
+
+
+def build_moth(coll, kind, z_lamp):
+    """A moth on its way round the lamp. Wings spread flat to the camera, so
+    it reads as a moth at twenty pixels; folded on every other frame, so it
+    is seen to beat them."""
+    th = math.radians(MOTH_AT[kind])
+    k = list(MOTH_AT).index(kind)
+    spread = (k % 2 == 0)
+    R, K = 0.60, 1.35
+    root = bpy.data.objects.new("moth", None)
+    coll.objects.link(root)
+    root.location = (R * math.sin(th), -R * math.cos(th),
+                     z_lamp - 0.17 + (0.035 if spread else -0.035))
+    root.scale = (K, K, K)
+    # Leaning into the turn.
+    root.rotation_euler = (0, math.radians(-14.0 * math.sin(th)), 0)
+
+    fur = principled("moth_body", "#C9B594", rough=0.8, emit="#C9B594", emit_w=0.35)
+    wing = principled("moth_wing", "#FFF0CC", rough=0.6, emit="#FFF0CC", emit_w=0.9)
+    spot = principled("moth_spot", "#E3B66A", rough=0.6, emit="#E3B66A", emit_w=0.7)
+    child(uv_sphere("moth_body", (0, 0, 0), (0.034, 0.034, 0.085), fur, coll, 24, 12),
+          root, coll)
+    child(uv_sphere("moth_head", (0, 0, 0.09), (0.032,) * 3, fur, coll, 16, 8),
+          root, coll)
+    for side in (-1, 1):
+        hinge = bpy.data.objects.new("hinge", None)
+        coll.objects.link(hinge)
+        hinge.parent = root
+        # Folded: swung back about the body, which is seen as narrower.
+        hinge.rotation_euler = (0, 0, math.radians(side * (10.0 if spread else 64.0)))
+        up = uv_sphere("wing_up", (side * 0.125, 0, 0.055), (0.125, 0.007, 0.10),
+                       wing, coll, 32, 16)
+        up.rotation_euler = (0, math.radians(-side * 24), 0)
+        child(up, hinge, coll)
+        lo = uv_sphere("wing_lo", (side * 0.09, 0, -0.065), (0.085, 0.007, 0.075),
+                       wing, coll, 32, 16)
+        lo.rotation_euler = (0, math.radians(side * 18), 0)
+        child(lo, hinge, coll)
+        child(uv_sphere("wing_spot", (side * 0.15, -0.008, 0.065), (0.032, 0.004, 0.032),
+                        spot, coll, 16, 8), hinge, coll)
+
+
+def soap():
+    """Soap film: a wash of blue in the middle and a full rim, blue at the
+    top of it and violet at the bottom. A colour of its own, and not a
+    highlight, because half the time it is in front of the keeper's ivory
+    glass, where a pale bubble is a bubble nobody sees."""
+    m = bpy.data.materials.new("soap")
+    m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+    em = nt.nodes.new("ShaderNodeEmission")
+    em.inputs["Strength"].default_value = 1.0
+    lw = nt.nodes.new("ShaderNodeLayerWeight")
+    lw.inputs["Blend"].default_value = 0.5
+    rim = nt.nodes.new("ShaderNodeValToRGB")
+    rim.color_ramp.elements[0].position = 0.42
+    rim.color_ramp.elements[0].color = (0.36, 0.36, 0.36, 1)
+    rim.color_ramp.elements[1].position = 0.95
+    rim.color_ramp.elements[1].color = (0.96, 0.96, 0.96, 1)
+    geo = nt.nodes.new("ShaderNodeNewGeometry")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    half = nt.nodes.new("ShaderNodeMath")
+    half.operation = "MULTIPLY_ADD"
+    half.inputs[1].default_value = 0.5
+    half.inputs[2].default_value = 0.5
+    hue = nt.nodes.new("ShaderNodeValToRGB")
+    hue.color_ramp.elements[0].position = 0.15
+    hue.color_ramp.elements[0].color = (*hex_rgb("#8A63FF"), 1)
+    hue.color_ramp.elements[1].position = 0.85
+    hue.color_ramp.elements[1].color = (*hex_rgb("#2E96FF"), 1)
+    nt.links.new(lw.outputs["Facing"], rim.inputs[0])
+    nt.links.new(geo.outputs["Normal"], sep.inputs[0])
+    nt.links.new(sep.outputs["Z"], half.inputs[0])
+    nt.links.new(half.outputs[0], hue.inputs[0])
+    nt.links.new(hue.outputs["Color"], em.inputs["Color"])
+    nt.links.new(rim.outputs["Color"], mix.inputs[0])
+    nt.links.new(tr.outputs[0], mix.inputs[1])
+    nt.links.new(em.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs[0])
+    return m
+
+
+def build_bubbles(coll, kind):
+    afloat, burst = BUBBLES[kind]
+    film = soap()
+    glint = emissive("glint", "#FFFFFF", 3.0)
+    for age in afloat:
+        x, z, r = bubble_at(age)
+        y = -1.06 - 0.02 * age
+        uv_sphere("bubble", (x, y, z), (r,) * 3, film, coll, 64, 32)
+        # The window in it: one light in the room, up and to the left.
+        g = uv_sphere("glint", (x - 0.40 * r, y - 0.80 * r, z + 0.42 * r),
+                      (0.20 * r, 0.05 * r, 0.12 * r), glint, coll, 16, 8)
+        g.rotation_euler = (0, math.radians(35), 0)
+        uv_sphere("glint", (x + 0.42 * r, y - 0.80 * r, z - 0.40 * r),
+                  (0.07 * r,) * 3, glint, coll, 16, 8)
+    if burst is not None:
+        x, z, r = bubble_at(burst)
+        x -= 0.07   # where it would have been next, less what the sprite's edge takes
+        y = -1.06 - 0.02 * burst
+        spark = emissive("pop", "#E6F8FF", 2.4)
+        for i in range(6):
+            a = math.radians(15 + i * 60)
+            bpy.ops.mesh.primitive_cube_add(size=1.0)
+            d = bpy.context.active_object
+            d.scale = (0.075, 0.010, 0.016)
+            d.location = (x + 0.125 * math.cos(a), y, z + 0.125 * math.sin(a))
+            d.rotation_euler = (0, -a, 0)
+            d.data.materials.append(spark)
+            link(d, coll)
+        for i in range(3):
+            a = math.radians(45 + i * 120)
+            uv_sphere("drop", (x + 0.21 * math.cos(a), y, z + 0.21 * math.sin(a)),
+                      (0.018,) * 3, spark, coll, 16, 8)
 
 
 
@@ -1052,6 +1428,16 @@ POSES = {
     "flinch":  ((78, 24), (78, 24)),
     "fidget_b": ((46, 66), (34, 54)),
     "stretch": ((104, 12), (104, 12)),
+    # Signal flags: both low, one up and one low, the other way, both up.
+    # There is no arm straight out: an arm and its flag held level are wider
+    # than the sprite, and what the crop cuts is the flag.
+    "flag_low": ((45, 22), (45, 22)),
+    "flag_ru":  ((136, 28), (45, 22)),
+    "flag_lu":  ((45, 22), (136, 28)),
+    "flag_up":  ((134, 30), (134, 30)),
+    # The hands coming up before a sneeze, and thrown out by it.
+    "ah":       ((36, 52), (36, 52)),
+    "choo":     ((62, 46), (62, 46)),
 }
 POSE_OF = {
     "happy": "wave", "sparkle": "wave", "curious": "point", "curious_b": "point",
@@ -1066,6 +1452,9 @@ POSE_OF = {
     "read_turn": "hold", "cheer_dn": "crouch", "alarm_in": "flinch",
     "alarm_mid": "panic", "wary_c": "fidget_b", "sleepy_z3": "limp",
     "yawn": "stretch",
+    "sneeze_1": "ah", "sneeze_2": "choo",
+    "flag_a": "flag_low", "flag_b": "flag_ru", "flag_c": "flag_lu",
+    "flag_d": "flag_up",
 }
 
 
@@ -1241,9 +1630,10 @@ HEAD_PROPS = {"phones", "phones_note_a", "phones_note_b", "beam_l", "beam_r",
               "beam_fl", "beam_f", "beam_fr", "sparkle", "sparkle_2",
               "z_one", "z_two", "z_three",
               "question", "wifi", "dish", "trumpet", "orbit", "propeller",
-              "mortarboard", "gear"}
+              "mortarboard", "gear", "puff",
+              "beam_l2", "beam_fl2", "beam_fr2", "beam_r2"} | set(MOTH_AT) | set(BUBBLES)
 FOOT_PROPS = {"radar_small", "radar_big", "radar_0", "radar_fade",
-              "confetti_1", "confetti_2", "confetti_3"}
+              "confetti_1", "confetti_2", "confetti_3"} | set(SHIP_AT)
 
 
 def build_props_v2(coll, mood):
@@ -1327,7 +1717,45 @@ def build_props_v2(coll, mood):
                 link(ln, coll)
 
 
+    elif kind.startswith("flag_"):
+        # A flag in each hand: the pole carries the arm on, and the cloth is
+        # two triangles, sky blue and white, hanging from its outer half.
+        # The pole's tip is the widest thing in the picture and has to stay
+        # inside the sprite's crop (tools/avatar/to_lvgl.py takes that from
+        # the keeper alone), which is what sets its length. The cloth hangs
+        # straight down for the same reason: square to the pole it would
+        # reach further out than the tip does.
+        pole_m = principled("flag_pole", BRASS, metallic=1.0, rough=0.3)
+        cloth = (principled("flag_blue", "#5FA8FF", rough=0.6, emit="#5FA8FF", emit_w=0.55),
+                 principled("flag_white", "#FFFFFF", rough=0.6, emit="#FFFFFF", emit_w=0.35))
+        down = Vector((0, 0, -1))
+        for side in (1, -1):
+            h, d = HANDS[side], ARMS[side]
+            L = 0.46
+            bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.016, depth=L,
+                                                location=h + d * (L / 2 - 0.05))
+            pole = bpy.context.active_object
+            pole.rotation_mode = "QUATERNION"
+            pole.rotation_quaternion = d.to_track_quat("Z", "Y")
+            pole.data.materials.append(pole_m)
+            link(pole, coll)
+            uv_sphere("pole_tip", tuple(h + d * (L - 0.05)), (0.026,) * 3, pole_m,
+                      coll, 16, 8)
+            # Up a pole that is nearly upright there is no "down" left to
+            # hang by, so there the cloth flies outwards.
+            hang = down
+            if abs(d.dot(down)) > 0.90:
+                out = Vector((side, 0, 0))
+                hang = (out - d * d.dot(out)).normalized()
+            a, b = h + d * 0.13, h + d * 0.40
+            c, e = b + hang * 0.30, a + hang * 0.30
+            quad = [tuple(v + Vector((0, -0.02, 0))) for v in (a, b, c, e)]
+            flat_mesh("flag", quad, [(0, 1, 2)], cloth[0], coll, 0.008)
+            flat_mesh("flag", quad, [(0, 2, 3)], cloth[1], coll, 0.008)
+
+
 HANDS = {}   # side -> hand centre, filled by build_arms_v2 for hand props
+ARMS = {}    # side -> the way the arm points, shoulder to hand
 
 
 def build_arms_v2(coll, mood):
@@ -1354,6 +1782,7 @@ def build_arms_v2(coll, mood):
         link(arm, coll)
         uv_sphere("shoulder", tuple(sh), (0.098,) * 3, skin, coll, 24, 12)
         HANDS[side] = tip + d * 0.03
+        ARMS[side] = d
         uv_sphere("hand", tuple(HANDS[side]), (0.12,) * 3, skin, coll, 32, 16)
         t = torus("cuff", 0, 0.092, 0.022, cuff, coll, sy=1.0)
         t.location = tuple(tip - d * 0.06)
@@ -1439,6 +1868,8 @@ def setup_render():
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     moods = argv or list(MOODS)
+    if STYLE == "v1":
+        moods = [m for m in moods if m not in V2_ONLY]
     os.makedirs(OUT_DIR, exist_ok=True)
     reset()
     setup_render()
@@ -1452,6 +1883,8 @@ def main():
         for o in list(coll.all_objects):
             bpy.data.objects.remove(o, do_unlink=True)
         bpy.data.collections.remove(coll)
+    if os.environ.get("KEEPER_NO_BLEND") == "1":
+        return
     # The saved .blend opens on the calm keeper, ready to orbit and render.
     coll = bpy.data.collections.new("keeper_calm")
     bpy.context.scene.collection.children.link(coll)

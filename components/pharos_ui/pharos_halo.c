@@ -1156,7 +1156,38 @@ uint8_t ph_mood_level(ph_mood_t m)
     case PH_MOOD_READ_TURN:
     case PH_MOOD_LISTEN_L:
     case PH_MOOD_LISTEN_R:
-    case PH_MOOD_CHEER_DN: return 0u;
+    case PH_MOOD_CHEER_DN:
+    case PH_MOOD_SHIP_1:
+    case PH_MOOD_SHIP_2:
+    case PH_MOOD_SHIP_3:
+    case PH_MOOD_SHIP_4:
+    case PH_MOOD_SHIP_5:
+    case PH_MOOD_SHIP_6:
+    case PH_MOOD_SHIP_7:
+    case PH_MOOD_SHIP_8:
+    case PH_MOOD_MOTH_1:
+    case PH_MOOD_MOTH_2:
+    case PH_MOOD_MOTH_3:
+    case PH_MOOD_MOTH_4:
+    case PH_MOOD_MOTH_5:
+    case PH_MOOD_MOTH_6:
+    case PH_MOOD_BUB_1:
+    case PH_MOOD_BUB_2:
+    case PH_MOOD_BUB_3:
+    case PH_MOOD_BUB_4:
+    case PH_MOOD_BUB_5:
+    case PH_MOOD_BUB_6:
+    case PH_MOOD_SNEEZE_1:
+    case PH_MOOD_SNEEZE_2:
+    case PH_MOOD_SNEEZE_3:
+    case PH_MOOD_BEAM_L2:
+    case PH_MOOD_BEAM_FL2:
+    case PH_MOOD_BEAM_FR2:
+    case PH_MOOD_BEAM_R2:
+    case PH_MOOD_FLAG_A:
+    case PH_MOOD_FLAG_B:
+    case PH_MOOD_FLAG_C:
+    case PH_MOOD_FLAG_D: return 0u;
     case PH_MOOD_CURIOUS_B: return 1u;
     case PH_MOOD_WARY_B:
     case PH_MOOD_WARY_C:
@@ -1269,11 +1300,15 @@ static const ph_step_t k_run_tea[] = {
     { PH_MOOD_TEA_AHH, 1000 }, { PH_MOOD_TEA_LO, 700 },
 };
 static const ph_step_t k_run_beam[] = {
-    /* Round the front and back: the lighthouse doing its job. 1.4 s, six
-     * to a scene. */
-    { PH_MOOD_BEAM_L, 220 },  { PH_MOOD_BEAM_FL, 160 }, { PH_MOOD_BEAM_F, 160 },
-    { PH_MOOD_BEAM_FR, 160 }, { PH_MOOD_BEAM_R, 220 },  { PH_MOOD_BEAM_FR, 160 },
-    { PH_MOOD_BEAM_F, 160 },  { PH_MOOD_BEAM_FL, 160 },
+    /* Round the front and back: the lighthouse doing its job. Nine bearings
+     * a sweep and not five, so it comes round in steps of twenty-two degrees
+     * and reads as turning. 2.8 s there and back, three to a scene. */
+    { PH_MOOD_BEAM_L, 300 },   { PH_MOOD_BEAM_L2, 150 },  { PH_MOOD_BEAM_FL, 150 },
+    { PH_MOOD_BEAM_FL2, 150 }, { PH_MOOD_BEAM_F, 200 },   { PH_MOOD_BEAM_FR2, 150 },
+    { PH_MOOD_BEAM_FR, 150 },  { PH_MOOD_BEAM_R2, 150 },  { PH_MOOD_BEAM_R, 300 },
+    { PH_MOOD_BEAM_R2, 150 },  { PH_MOOD_BEAM_FR, 150 },  { PH_MOOD_BEAM_FR2, 150 },
+    { PH_MOOD_BEAM_F, 200 },   { PH_MOOD_BEAM_FL2, 150 }, { PH_MOOD_BEAM_FL, 150 },
+    { PH_MOOD_BEAM_L2, 150 },
 };
 static const ph_step_t k_run_read[] = {
     /* Along a line, along the next, a blink, a page. */
@@ -1286,6 +1321,66 @@ static const ph_step_t k_run_radar[] = {
     /* A ring leaves the foot, widens, fades. Then a breath before the next. */
     { PH_MOOD_RADAR_0, 150 }, { PH_MOOD_RADAR_A, 150 }, { PH_MOOD_RADAR_B, 150 },
     { PH_MOOD_RADAR_C, 170 }, { PH_MOOD_CALM, 580 },
+};
+
+static const ph_step_t k_run_ship[] = {
+    /* Something to the left; a boat comes out from behind the foot, crosses
+     * the front and goes away behind the other side, watched all the way;
+     * and it gets a wave. Played once: the whole 8.4 s. The wave is the
+     * hello's own frames, so it costs no pictures. */
+    { PH_MOOD_LOOK_L, 500 },
+    { PH_MOOD_SHIP_1, 300 }, { PH_MOOD_SHIP_2, 250 }, { PH_MOOD_SHIP_3, 250 },
+    { PH_MOOD_SHIP_4, 250 }, { PH_MOOD_SHIP_5, 250 }, { PH_MOOD_SHIP_6, 250 },
+    { PH_MOOD_SHIP_7, 250 }, { PH_MOOD_SHIP_8, 350 },
+    { PH_MOOD_HELLO_1, 150 }, { PH_MOOD_HELLO_2, 150 }, { PH_MOOD_WAVE_A, 150 },
+    { PH_MOOD_HAPPY, 150 },   { PH_MOOD_WAVE_C, 150 },  { PH_MOOD_HAPPY, 150 },
+    { PH_MOOD_WAVE_A, 150 },  { PH_MOOD_HAPPY, 150 },   { PH_MOOD_WAVE_C, 150 },
+    { PH_MOOD_HELLO_2, 150 }, { PH_MOOD_HELLO_1, 150 },
+    { PH_MOOD_CALM, 1200 }, { PH_MOOD_BLINK, 140 }, { PH_MOOD_BLINK_HALF, 90 },
+    { PH_MOOD_CALM, 2670 },
+};
+static const ph_step_t k_run_moth[] = {
+    /* A look up, and a moth goes six times round the lamp with the eyes
+     * after it, 0.9 s a turn. Then it is gone, and a blink. The whole 8.4 s. */
+    { PH_MOOD_LOOK_UP, 300 },
+    { PH_MOOD_MOTH_1, 150 }, { PH_MOOD_MOTH_2, 150 }, { PH_MOOD_MOTH_3, 150 },
+    { PH_MOOD_MOTH_4, 150 }, { PH_MOOD_MOTH_5, 150 }, { PH_MOOD_MOTH_6, 150 },
+    { PH_MOOD_MOTH_1, 150 }, { PH_MOOD_MOTH_2, 150 }, { PH_MOOD_MOTH_3, 150 },
+    { PH_MOOD_MOTH_4, 150 }, { PH_MOOD_MOTH_5, 150 }, { PH_MOOD_MOTH_6, 150 },
+    { PH_MOOD_MOTH_1, 150 }, { PH_MOOD_MOTH_2, 150 }, { PH_MOOD_MOTH_3, 150 },
+    { PH_MOOD_MOTH_4, 150 }, { PH_MOOD_MOTH_5, 150 }, { PH_MOOD_MOTH_6, 150 },
+    { PH_MOOD_MOTH_1, 150 }, { PH_MOOD_MOTH_2, 150 }, { PH_MOOD_MOTH_3, 150 },
+    { PH_MOOD_MOTH_4, 150 }, { PH_MOOD_MOTH_5, 150 }, { PH_MOOD_MOTH_6, 150 },
+    { PH_MOOD_MOTH_1, 150 }, { PH_MOOD_MOTH_2, 150 }, { PH_MOOD_MOTH_3, 150 },
+    { PH_MOOD_MOTH_4, 150 }, { PH_MOOD_MOTH_5, 150 }, { PH_MOOD_MOTH_6, 150 },
+    { PH_MOOD_MOTH_1, 150 }, { PH_MOOD_MOTH_2, 150 }, { PH_MOOD_MOTH_3, 150 },
+    { PH_MOOD_MOTH_4, 150 }, { PH_MOOD_MOTH_5, 150 }, { PH_MOOD_MOTH_6, 150 },
+    { PH_MOOD_LOOK_UP, 400 }, { PH_MOOD_CALM, 800 }, { PH_MOOD_BLINK, 140 },
+    { PH_MOOD_BLINK_HALF, 90 }, { PH_MOOD_CALM, 1270 },
+};
+static const ph_step_t k_run_bubbles[] = {
+    /* One blown, up it goes, another, and the first one bursts. 2.8 s,
+     * three to a scene. */
+    { PH_MOOD_BUB_1, 400 }, { PH_MOOD_BUB_2, 200 }, { PH_MOOD_BUB_3, 200 },
+    { PH_MOOD_BUB_4, 200 }, { PH_MOOD_BUB_5, 250 }, { PH_MOOD_BUB_6, 450 },
+    { PH_MOOD_CALM, 500 },  { PH_MOOD_BLINK, 140 }, { PH_MOOD_BLINK_HALF, 90 },
+    { PH_MOOD_CALM, 370 },
+};
+static const ph_step_t k_run_sneeze[] = {
+    /* It builds, it goes, and a blink afterwards. Twice, the second one
+     * sooner than expected, which is how sneezes come. The whole 8.4 s. */
+    { PH_MOOD_CALM, 1300 },
+    { PH_MOOD_SNEEZE_1, 500 }, { PH_MOOD_SNEEZE_2, 220 }, { PH_MOOD_SNEEZE_3, 520 },
+    { PH_MOOD_BLINK, 140 },    { PH_MOOD_BLINK_HALF, 90 }, { PH_MOOD_CALM, 900 },
+    { PH_MOOD_SNEEZE_1, 380 }, { PH_MOOD_SNEEZE_2, 220 }, { PH_MOOD_SNEEZE_3, 700 },
+    { PH_MOOD_BLINK, 140 },    { PH_MOOD_BLINK_HALF, 90 }, { PH_MOOD_CALM, 3200 },
+};
+static const ph_step_t k_run_flags[] = {
+    /* Semaphore: each position held, because a position is the letter.
+     * 2.8 s, three to a scene. */
+    { PH_MOOD_FLAG_A, 350 }, { PH_MOOD_FLAG_B, 400 }, { PH_MOOD_FLAG_A, 250 },
+    { PH_MOOD_FLAG_C, 400 }, { PH_MOOD_FLAG_A, 250 }, { PH_MOOD_FLAG_B, 300 },
+    { PH_MOOD_FLAG_C, 300 }, { PH_MOOD_FLAG_D, 550 },
 };
 
 ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
@@ -1309,34 +1404,38 @@ ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
     default:
         return m;
     }
-    /* IDLE SCENES, in a 126 s cycle of thirty 4.2 s periods: about every
-     * twenty seconds the keeper does one small thing on its own - listens
-     * on headphones, sips tea, sweeps its beam, reads, sends a radar pulse
-     * - and otherwise sits with the ordinary calm face, blinking and
-     * glancing round. Only ever while calm: a keeper reading a book while
-     * something is wrong would be the face disagreeing with the word.
+    /* IDLE SCENES, in a 252 s cycle of sixty 4.2 s periods: about every
+     * twenty-five seconds the keeper does one small thing on its own -
+     * listens on headphones, watches a ship go by, sips tea, follows a moth
+     * round its lamp, sweeps its beam, blows bubbles, reads, sneezes, sends
+     * a radar pulse, signals with flags - and otherwise sits with the
+     * ordinary calm face, blinking and glancing round. Only ever while
+     * calm: a keeper reading a book while something is wrong would be the
+     * face disagreeing with the word.
      *
      * A scene is two periods long and is played from its own beginning, so
      * the cup starts low and the page turns near the end whichever scene
      * the clock lands on. */
     {
-        const uint32_t cyc = (t_ms / 4200u) % 30u;
+        const uint32_t cyc = (t_ms / 4200u) % 60u;
         const uint32_t odd = (cyc % 6u == 3u) ? 0u : 4200u;
         const uint32_t in = (t_ms % 4200u) + odd;
-        if (cyc == 3u || cyc == 4u) {
-            return RUN_AT(k_run_listen, in);
-        }
-        if (cyc == 9u || cyc == 10u) {
-            return RUN_AT(k_run_tea, in);
-        }
-        if (cyc == 15u || cyc == 16u) {
-            return RUN_AT(k_run_beam, in);
-        }
-        if (cyc == 21u || cyc == 22u) {
-            return RUN_AT(k_run_read, in);
-        }
-        if (cyc == 27u || cyc == 28u) {
-            return RUN_AT(k_run_radar, in);
+        /* A scene starts every sixth period, at 3, 9, 15 ... 57, and the
+         * newer ones take turns with the older, so the first of them is on
+         * the glass forty seconds after it is switched on. */
+        if (cyc % 6u == 3u || cyc % 6u == 4u) {
+            switch (cyc / 6u) {
+            case 0u: return RUN_AT(k_run_listen, in);
+            case 1u: return RUN_AT(k_run_ship, in);
+            case 2u: return RUN_AT(k_run_tea, in);
+            case 3u: return RUN_AT(k_run_moth, in);
+            case 4u: return RUN_AT(k_run_beam, in);
+            case 5u: return RUN_AT(k_run_bubbles, in);
+            case 6u: return RUN_AT(k_run_read, in);
+            case 7u: return RUN_AT(k_run_sneeze, in);
+            case 8u: return RUN_AT(k_run_radar, in);
+            default: return RUN_AT(k_run_flags, in);
+            }
         }
     }
     /* 4.2 s apart, 140 ms shut - a human blink is 100 to 150 ms and anything
@@ -1473,6 +1572,281 @@ int ph_story_fact_rank(const char *label, bool real_addr)
         }
     }
     return 10;
+}
+
+/* ---- the list page's cards -------------------------------------------- */
+
+#define PH_LIST_PITCH (PH_ROW_H + PH_ROW_GAP)
+
+static unsigned list_n(unsigned n)
+{
+    return (n == 0u || n > PH_ROWS) ? PH_ROWS : n;
+}
+
+/* The stack is centred a little below the middle of the glass, under the
+ * title, however many rows it has. */
+int16_t ph_list_dy(unsigned i, unsigned n)
+{
+    n = list_n(n);
+    if (i >= n) {
+        i = n - 1u;
+    }
+    return (int16_t)(8 + (2 * (int)i - ((int)n - 1)) * PH_LIST_PITCH / 2);
+}
+
+/* How wide a card centred at `dy` may be: the chord where its rounded
+ * corners meet the safe circle, less the air kept between them. */
+static int list_w_at(int dy)
+{
+    int far = (dy >= 0 ? dy : -dy) + PH_ROW_H / 2 - PH_LIST_R;
+    if (far < 0) {
+        far = 0;
+    }
+    const int half = pr_chord_halfwidth((int16_t)(PR_SAFE_R - PH_LIST_R), (int16_t)far)
+                   + PH_LIST_R - PH_LIST_AIR;
+    return half * 2;
+}
+
+int16_t ph_list_w(unsigned i, unsigned n)
+{
+    n = list_n(n);
+    if (i >= n) {
+        i = n - 1u;
+    }
+    /* A card and its mirror are the same width, though the stack sits below
+     * the centre and one of them has the wider chord. */
+    const int a = list_w_at(ph_list_dy(i, n));
+    const int b = list_w_at(ph_list_dy(n - 1u - i, n));
+    int w = a < b ? a : b;
+    if (w > PH_LIST_W_MAX) {
+        w = PH_LIST_W_MAX;
+    }
+    return (int16_t)(w & ~1);
+}
+
+int16_t ph_list_text_w(unsigned n, bool aside)
+{
+    const int wmin = ph_list_w(0, n);
+    return (int16_t)(aside ? wmin - PH_LIST_PAD - PH_LIST_ASIDE_W - PH_LIST_CHEV_W - 16
+                           : wmin - PH_LIST_PAD - 14);
+}
+
+void ph_list_hold_reset(ph_list_hold_t *h)
+{
+    if (!h) {
+        return;
+    }
+    h->shown = 0;
+    h->misses = 0;
+    h->drawn = false;
+}
+
+bool ph_list_hold_take(ph_list_hold_t *h, unsigned got, bool whole)
+{
+    if (!h) {
+        return true;
+    }
+    /* Cut short while it was read; or fewer than is on the glass; or, with
+     * nothing on the glass yet, none. */
+    const bool fewer = !whole || (h->drawn ? (got < h->shown) : (got == 0u));
+    if (fewer) {
+        const unsigned patience = h->drawn ? PH_LIST_HOLD : PH_LIST_HOLD_EMPTY;
+        if (h->misses < patience) {
+            h->misses++;
+            return false;
+        }
+    }
+    h->shown = got;
+    h->misses = 0;
+    h->drawn = true;
+    return true;
+}
+
+void ph_row_face(const struct pharos_lens_row *row, bool opens, bool edits,
+                 ph_row_face_t *out)
+{
+    if (!out) {
+        return;
+    }
+    out->shape = PH_ROW_LINE;
+    out->kicker = "";
+    out->name = "";
+    out->value = "";
+    out->aside = "";
+    out->ink = PH_ROW_INK_QUIET;
+    out->door = false;
+    out->stays = true;
+    if (!row) {
+        return;
+    }
+    /* An indent says "this belongs to the row above" in a column. A card
+     * has no column, and a line that starts a few pixels in reads as a
+     * slip of the layout. */
+    const char *left = row->left;
+    const char *right = row->right;
+    while (*left == ' ') {
+        left++;
+    }
+    while (*right == ' ') {
+        right++;
+    }
+    if (row->thing) {
+        /* A thing with no name is still a row: say what was concluded. */
+        out->shape = PH_ROW_THING;
+        out->name = left[0] ? left : right;
+        out->kicker = left[0] ? right : "";
+    } else if (left[0] && right[0]) {
+        out->shape = PH_ROW_PAIR;
+        out->name = left;
+        out->value = right;
+    } else {
+        /* One half only: it is the line, whichever half the lens used. */
+        out->name = left[0] ? left : right;
+    }
+    out->aside = row->mid;
+    out->door = row->tappable || opens;
+    out->stays = !opens || (edits && row->tappable);
+    switch (row->tone) {
+    case PHAROS_TONE_GOOD:  out->ink = PH_ROW_INK_GOOD; break;
+    case PHAROS_TONE_WARN:  out->ink = PH_ROW_INK_WARN; break;
+    case PHAROS_TONE_BAD:   out->ink = PH_ROW_INK_BAD;  break;
+    case PHAROS_TONE_LIMIT: out->ink = PH_ROW_INK_OURS; break;
+    default:
+        out->ink = row->tappable ? PH_ROW_INK_OURS : PH_ROW_INK_QUIET;
+        break;
+    }
+}
+
+size_t ph_caption(const char *src, char *out, size_t cap)
+{
+    if (!out || cap == 0u) {
+        return 0;
+    }
+    size_t n = 0;
+    bool gap = false;
+    if (!src) {
+        src = "";
+    }
+    while (*src == ' ') {
+        src++;
+    }
+    const char *p = src;
+    for (; *p && n + 1u < cap; p++) {
+        char c = *p;
+        if (c == ' ') {
+            gap = true; /* written only if something follows it */
+            continue;
+        }
+        if (gap) {
+            if (n + 2u >= cap) {
+                break;
+            }
+            out[n++] = ' ';
+            gap = false;
+        }
+        if (n == 0u && c >= 'a' && c <= 'z') {
+            c = (char)(c - 'a' + 'A');
+        }
+        out[n++] = c;
+    }
+    if (*p && (((unsigned char)*p) & 0xC0u) == 0x80u) {
+        /* The room ran out inside a character of more than one byte: take
+         * back the part of it that was written. */
+        while (n > 0u && (((unsigned char)out[n - 1u]) & 0xC0u) == 0x80u) {
+            n--;
+        }
+        if (n > 0u) {
+            n--;
+        }
+    }
+    out[n] = '\0';
+    return n;
+}
+
+size_t ph_row_label(const ph_row_face_t *f, char *out, size_t cap)
+{
+    if (!out || cap == 0u) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!f || !f->name) {
+        return 0;
+    }
+    if (f->shape == PH_ROW_THING) {
+        /* As it was heard: not a letter of it is ours to change. */
+        size_t n = strlen(f->name);
+        if (n >= cap) {
+            n = ps_utf8_floor(f->name, (unsigned)(cap - 1u));
+        }
+        memcpy(out, f->name, n);
+        out[n] = '\0';
+        return n;
+    }
+    size_t n = ph_caption(f->name, out, cap);
+    if (f->shape == PH_ROW_PAIR && f->aside && f->aside[0]) {
+        static const char k_dot[] = " \xC2\xB7 ";
+        const size_t more = sizeof(k_dot) - 1u + strlen(f->aside);
+        /* All of it or none: half a reading is a different reading. */
+        if (n && n + more < cap) {
+            memcpy(out + n, k_dot, sizeof(k_dot) - 1u);
+            memcpy(out + n + sizeof(k_dot) - 1u, f->aside, strlen(f->aside) + 1u);
+            n += more;
+        }
+    }
+    return n;
+}
+
+int16_t ph_list_pair_w(unsigned n, bool door)
+{
+    return (int16_t)(ph_list_w(0, n) - PH_LIST_PAD
+                     - (door ? PH_PAIR_EDGE_DOOR : PH_PAIR_EDGE));
+}
+
+void ph_pair_fit(int16_t column, const int16_t label_w[2],
+                 const int16_t value_w[2], ph_pair_fit_t *out)
+{
+    /* The order in which a pair gives ground: see pharos_halo.h. */
+    static const struct {
+        uint8_t l, v;
+    } k_steps[] = { { 0, 0 }, { 1, 0 }, { 1, 1 } };
+    static const ps_type_t k_label[2] = { PS_TYPE_BODY, PS_TYPE_LABEL };
+    static const ps_type_t k_value[2] = { PS_TYPE_TITLE, PS_TYPE_BODY };
+    const unsigned last = (unsigned)(sizeof(k_steps) / sizeof(k_steps[0])) - 1u;
+
+    if (!out) {
+        return;
+    }
+    out->label_type = PS_TYPE_BODY;
+    out->value_type = PS_TYPE_TITLE;
+    out->value_w = 0;
+    out->label_w = 0;
+    out->whole = false;
+    if (!label_w || !value_w || column <= 0) {
+        return;
+    }
+    unsigned at = last;
+    for (unsigned k = 0; k <= last; k++) {
+        if ((int)label_w[k_steps[k].l] + PH_PAIR_GAP + (int)value_w[k_steps[k].v] <= (int)column) {
+            at = k;
+            out->whole = true;
+            break;
+        }
+    }
+    out->label_type = k_label[k_steps[at].l];
+    out->value_type = k_value[k_steps[at].v];
+    int vw = value_w[k_steps[at].v];
+    if (vw > column) {
+        vw = column; /* cannot happen under the row contract: the suite says so */
+    }
+    if (vw < 0) {
+        vw = 0;
+    }
+    int lw = (int)column - PH_PAIR_GAP - vw;
+    if (lw < 0) {
+        lw = 0;
+    }
+    out->value_w = (int16_t)vw;
+    out->label_w = (int16_t)lw;
 }
 
 bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack)
@@ -1756,6 +2130,37 @@ const char *ph_mood_name(ph_mood_t m)
         [PH_MOOD_ALARM_IN] = "alarm_in", [PH_MOOD_ALARM_MID] = "alarm_mid",
         [PH_MOOD_WARY_C] = "wary_c",   [PH_MOOD_SLEEPY_Z3] = "sleepy_z3",
         [PH_MOOD_YAWN] = "yawn",
+        [PH_MOOD_SHIP_1] = "ship_1",
+        [PH_MOOD_SHIP_2] = "ship_2",
+        [PH_MOOD_SHIP_3] = "ship_3",
+        [PH_MOOD_SHIP_4] = "ship_4",
+        [PH_MOOD_SHIP_5] = "ship_5",
+        [PH_MOOD_SHIP_6] = "ship_6",
+        [PH_MOOD_SHIP_7] = "ship_7",
+        [PH_MOOD_SHIP_8] = "ship_8",
+        [PH_MOOD_MOTH_1] = "moth_1",
+        [PH_MOOD_MOTH_2] = "moth_2",
+        [PH_MOOD_MOTH_3] = "moth_3",
+        [PH_MOOD_MOTH_4] = "moth_4",
+        [PH_MOOD_MOTH_5] = "moth_5",
+        [PH_MOOD_MOTH_6] = "moth_6",
+        [PH_MOOD_BUB_1] = "bub_1",
+        [PH_MOOD_BUB_2] = "bub_2",
+        [PH_MOOD_BUB_3] = "bub_3",
+        [PH_MOOD_BUB_4] = "bub_4",
+        [PH_MOOD_BUB_5] = "bub_5",
+        [PH_MOOD_BUB_6] = "bub_6",
+        [PH_MOOD_SNEEZE_1] = "sneeze_1",
+        [PH_MOOD_SNEEZE_2] = "sneeze_2",
+        [PH_MOOD_SNEEZE_3] = "sneeze_3",
+        [PH_MOOD_BEAM_L2] = "beam_l2",
+        [PH_MOOD_BEAM_FL2] = "beam_fl2",
+        [PH_MOOD_BEAM_FR2] = "beam_fr2",
+        [PH_MOOD_BEAM_R2] = "beam_r2",
+        [PH_MOOD_FLAG_A] = "flag_a",
+        [PH_MOOD_FLAG_B] = "flag_b",
+        [PH_MOOD_FLAG_C] = "flag_c",
+        [PH_MOOD_FLAG_D] = "flag_d",
     };
     return ((unsigned)m < PH_MOOD_N) ? k_name[m] : "?";
 }

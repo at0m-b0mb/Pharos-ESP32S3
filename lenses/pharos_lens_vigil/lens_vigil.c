@@ -782,6 +782,7 @@ static bool k_vigil_row(unsigned index, struct pharos_lens_row *out)
             snprintf(out->left, sizeof(out->left), "%s",
                      pv_kind_name(PV_KIND_FLIPPER));
             snprintf(out->right, sizeof(out->right), "in range");
+            out->thing = true; /* a device, not a label and its value */
             out->tone = PHAROS_TONE_WARN;
             return true;
         }
@@ -792,6 +793,7 @@ static bool k_vigil_row(unsigned index, struct pharos_lens_row *out)
             snprintf(out->left, sizeof(out->left), "%s",
                      pv_kind_name(PV_KIND_SERIAL));
             snprintf(out->right, sizeof(out->right), "in range");
+            out->thing = true;
             out->tone = PHAROS_TONE_WARN;
             return true;
         }
@@ -812,6 +814,7 @@ static bool k_vigil_row(unsigned index, struct pharos_lens_row *out)
      * a different device class entirely. */
     snprintf(out->left, sizeof(out->left), "%.16s %02x:%02x:%02x",
              pv_kind_name(t.kind), t.addr[3], t.addr[4], t.addr[5]);
+    out->thing = true; /* read for which device it is */
     if (t.n_locales >= 2) {
         /* The one fact that turns a neighbour into a follower - unless the
          * tag says its owner is beside it, which is the operator's own keys

@@ -225,103 +225,253 @@ int pharos_ui_detail_cursor(int *opened)
     return (int)s_detail_cursor;
 }
 
+/* ---- A DETECTOR'S OWN ROWS --------------------------------------------
+ *
+ * The page behind WHO AND WHAT for a check ("the numbers"), and the whole
+ * of a tool (System, Ring, Survey). It was a page of its own design: small
+ * capitals for a title, two column headings and one line a row, from before
+ * the lists had cards. It is drawn on those cards now. What a lens' row
+ * says on one is ph_row_face()'s to decide, and the host suite holds it. */
+
+/* The colour a row wears: the verdict colours are fixed, and a control is
+ * drawn in the theme's own. */
+static uint32_t row_ink_rgb(ph_row_ink_t ink)
+{
+    switch (ink) {
+    case PH_ROW_INK_GOOD: return PS_GOOD;
+    case PH_ROW_INK_WARN: return PS_WARN;
+    case PH_ROW_INK_BAD:  return PS_BAD;
+    case PH_ROW_INK_OURS: return pharos_theme()->accent;
+    default:              return UI_DIM_RGB;
+    }
+}
+
+/* DOES A PRESS ON THIS ROW OPEN ANYTHING?
+ *
+ * Asked of the lens row by row, not once for the page: System can open its
+ * settings and has nothing to say about its uptime, and a chevron on a row
+ * that does not answer teaches the operator the glass is broken. */
+static bool row_opens(const pharos_lens_t *l, unsigned abs_row)
+{
+    if (!l || !l->row_expand) {
+        return false;
+    }
+    /* A lens with nothing but doors is not asked row by row. Its list is
+     * read under a lock it will not wait for, and a chevron that goes out
+     * whenever the lens is busy is worse than none. */
+    if (!l->row_edit) {
+        return true;
+    }
+    struct pharos_lens_row probe;
+    memset(&probe, 0, sizeof(probe));
+    return l->row_expand(abs_row, 0, &probe);
+}
+
+/* One page of a lens' rows, on the cards. `opened` is the row that was
+ * opened, by name, or NULL on the list itself. */
+static void rows_paint(const pharos_lens_t *active,
+                       const struct pharos_lens_row *rows, unsigned n,
+                       unsigned pages, const char *opened)
+{
+    struct pharos_hud_story_row out[PHAROS_HUD_ROWS];
+    /* What each row says at its left, as a card sets it (ph_row_label). */
+    char label[PHAROS_HUD_ROWS][PH_ROW_LABEL_MAX];
+    memset(out, 0, sizeof(out));
+    bool doors = false;
+    if (n > PHAROS_HUD_ROWS) {
+        n = PHAROS_HUD_ROWS;
+    }
+    const bool edits = active && active->row_edit;
+    for (unsigned k = 0; k < n; k++) {
+        ph_row_face_t f;
+        /* An opened row is a page of readings: any touch closes it, so
+         * nothing on it is drawn as a door. */
+        ph_row_face(&rows[k],
+                    !opened && row_opens(active, s_detail_page * PHAROS_HUD_ROWS + k),
+                    edits, &f);
+        const bool door = f.door && !opened;
+        ph_row_label(&f, label[k], sizeof label[k]);
+        out[k].name = label[k];
+        out[k].rgb = row_ink_rgb(f.ink);
+        out[k].plain = !door;
+        out[k].still = f.stays;
+        if (f.shape == PH_ROW_PAIR) {
+            /* The figure wears its verdict. One with nothing to say about
+             * itself is set in the text colour: a quiet row's grey is for
+             * the card, and a number in it reads as switched off. */
+            const bool toned = f.ink == PH_ROW_INK_GOOD || f.ink == PH_ROW_INK_WARN ||
+                               f.ink == PH_ROW_INK_BAD;
+            out[k].value = f.value;
+            out[k].value_rgb = toned ? row_ink_rgb(f.ink) : pharos_theme()->text;
+        } else {
+            out[k].kicker = f.kicker;
+            out[k].age = f.aside;
+        }
+        doors = doors || door;
+    }
+
+    /* HEADED LIKE THE PAGE BEFORE IT. Who and what is "Who and what" over
+     * the check's question; its numbers are "The numbers" over the same
+     * question. A tool has no question, so it is its own name over what it
+     * is for. An opened row is headed by the row, so a page of readings is
+     * never orphaned from the thing it describes. */
+    const ph_check_t *ck = active ? ph_check_of(active->id) : NULL;
+    const char *title = ck ? "The numbers" : (active ? active->name : "");
+    /* A tool says what it is for in the words of its lens, which are written
+     * for the middle of a sentence ("battery and settings"). Under a title
+     * it is a line of its own. */
+    char purpose[48];
+    purpose[0] = '\0';
+    if (!opened && !ck && active) {
+        ph_caption(active->purpose ? active->purpose : active->summary, purpose,
+                   sizeof purpose);
+    }
+    const char *sum = opened ? opened : ck ? ck->title : purpose;
+
+    /* THE HINT SAYS ONLY WHAT WORKS HERE. The strips above and below the
+     * rows turn the page; a swipe down is one step back. */
+    const bool more = pages > 1u;
+    const bool below = s_detail_page + 1u < pages;
+    const char *hint;
+    if (opened) {
+        hint = !more ? "tap to go back"
+             : below ? "tap: back" UI_DOT "more below"
+                     : "tap: back" UI_DOT "more above";
+    } else if (doors) {
+        hint = more ? (below ? "tap a row" UI_DOT "more below"
+                             : "tap a row" UI_DOT "more above")
+             : (active && active->row_edit) ? "tap a row to change it"
+                                            : "tap a row to open it";
+    } else {
+        hint = more ? (below ? "more below" : "more above")
+                    : "swipe down: back";
+    }
+    pharos_hud_story(title, sum, out, n, s_detail_page, pages, PH_MOOD_READ_A,
+                     hint);
+    pharos_hud_pager(-1);
+}
+
+/* What the rows page last drew, so that a lens which is busy for one paint
+ * does not empty it. The rule is ph_list_hold_take()'s. */
+static ph_list_hold_t s_rows_hold;
+static const pharos_lens_t *s_rows_of;
+static int s_rows_key = -2; /* the opened row, or -1 for the list itself */
+static uint64_t s_rows_at_us;
+static char s_rows_name[26]; /* what the opened row is called */
+
+/* True when what the lens said this paint is to be drawn; false to leave
+ * the glass, and the page it is on, exactly as they are. */
+static bool rows_settled(const pharos_lens_t *l, int key, unsigned got,
+                         bool whole)
+{
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    /* Another list, or this one after being away: nothing of it is on the
+     * glass, so nothing is held. A page that is up is painted twenty times
+     * a second; a third of a second without a paint is "away". */
+    if (s_rows_of != l || s_rows_key != key || now - s_rows_at_us > 300000ull) {
+        ph_list_hold_reset(&s_rows_hold);
+        s_rows_name[0] = '\0';
+    }
+    s_rows_of = l;
+    s_rows_key = key;
+    s_rows_at_us = now;
+    return ph_list_hold_take(&s_rows_hold, got, whole);
+}
+
 static void paint_detail(const pharos_lens_t *active)
 {
     struct pharos_lens_row rows[PHAROS_HUD_ROWS];
+    struct pharos_lens_row probe;
+    const bool opened = (s_view == VIEW_OPENED) && active && active->row_expand;
     unsigned total = 0;
 
-    /* THE OPENED ROW. A grade with no way to ask "why" is a claim rather than
-     * a finding, so a lens that can say more about one of its rows gets a page
-     * to say it on. */
-    /* THE OPENED ROW MAY HAVE GONE.
-     *
-     * These lists are live: a Flipper is switched off, a network stops
-     * beaconing, and the row somebody opened thirty seconds ago is no longer
-     * anything. Staying on an empty expansion would present a page about
-     * nothing; dropping back to the list shows what is actually there. */
-    if (s_view == VIEW_OPENED && active && active->row_expand) {
-        struct pharos_lens_row gone;
-        memset(&gone, 0, sizeof(gone));
-        if (!active->row_expand(s_opened_row, 0, &gone)) {
-            s_view = VIEW_DETAIL;
-            s_detail_page = s_opened_row / PHAROS_HUD_ROWS;
+    /* THE LENS FILLS ROWS BY ABSOLUTE INDEX and this does the slicing, so a
+     * lens never has to know how tall the screen is. An opened row is read
+     * the same way, through row_expand: a grade with no way to ask "why" is
+     * a claim rather than a finding, so a lens that can say more about one
+     * of its rows gets a page to say it on. */
+    while (active && total < 240u) {
+        memset(&probe, 0, sizeof(probe));
+        if (opened ? !active->row_expand(s_opened_row, total, &probe)
+                   : !(active->row && active->row(total, &probe))) {
+            break;
         }
+        total++;
     }
 
-    const bool opened = (s_view == VIEW_OPENED);
-    if (opened && active && active->row_expand) {
-        struct pharos_lens_row probe;
-        while (total < 240u) {
-            memset(&probe, 0, sizeof(probe));
-            if (!active->row_expand(s_opened_row, total, &probe)) {
-                break;
-            }
-            total++;
+    /* The page is driven by the page controls, so it is the page that is
+     * clamped - but only once this paint's answer is believed. A lens that
+     * was busy for a moment would otherwise send the reader back to page
+     * one of a list that has not changed. */
+    unsigned page = s_detail_page;
+    {
+        const unsigned pages = total ? (total + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
+        if (page >= pages) {
+            page = pages - 1u;
         }
-        const unsigned pages =
-            total ? ((total + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS) : 1u;
-        if (s_detail_page >= pages) {
-            s_detail_page = pages - 1u;
+    }
+    const unsigned base = page * PHAROS_HUD_ROWS;
+    const unsigned want = (total - base < PHAROS_HUD_ROWS) ? total - base
+                                                          : PHAROS_HUD_ROWS;
+    unsigned n = 0;
+    for (; n < want; n++) {
+        memset(&rows[n], 0, sizeof(rows[n]));
+        if (opened ? !active->row_expand(s_opened_row, base + n, &rows[n])
+                   : !active->row(base + n, &rows[n])) {
+            break;
         }
-        unsigned n = 0;
-        const unsigned base = s_detail_page * PHAROS_HUD_ROWS;
-        for (; n < PHAROS_HUD_ROWS; n++) {
-            memset(&rows[n], 0, sizeof(rows[n]));
-            if (!active->row_expand(s_opened_row, base + n, &rows[n])) {
-                break;
-            }
-        }
-        /* Head the page with the row you opened, so a page of numbers is
-         * never orphaned from the thing it describes. */
-        memset(&probe, 0, sizeof(probe));
-        const bool named = active->row && active->row(s_opened_row, &probe);
-        pharos_hud_detail(lens_caps(active), named ? probe.left : "DETAIL",
-                          "\xEF\x81\x93", rows, n, s_detail_page, pages, -1,
-                          false);
+    }
+    /* Counted a moment ago and gone now: the list as far as it could be
+     * read ends at that row. */
+    const unsigned got = (n < want) ? base + n : total;
+    if (!rows_settled(active, opened ? (int)s_opened_row : -1, got, n == want)) {
         return;
     }
 
-    /* The list. The lens fills rows by absolute index and the HUD does the
-     * slicing, so a lens never has to know how tall the screen is. */
-    if (active && active->row) {
-        struct pharos_lens_row probe;
-        while (total < 240u) {
-            memset(&probe, 0, sizeof(probe));
-            if (!active->row(total, &probe)) {
-                break;
+    if (opened && got == 0u) {
+        /* THE OPENED ROW HAS GONE.
+         *
+         * These lists are live: a Flipper is switched off, a network stops
+         * beaconing, and the row somebody opened thirty seconds ago is no
+         * longer anything. Staying on an empty expansion would present a
+         * page about nothing; the list shows what is actually there. It is
+         * drawn on the next paint. */
+        s_view = VIEW_DETAIL;
+        s_detail_page = s_opened_row / PHAROS_HUD_ROWS;
+        return;
+    }
+
+    const unsigned pages = got ? (got + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
+    s_detail_page = (page < pages) ? page : pages - 1u;
+    if (opened) {
+        /* Head the page with the row that was opened, so a page of numbers
+         * is never orphaned from the thing it describes. */
+        memset(&probe, 0, sizeof(probe));
+        if (active->row && active->row(s_opened_row, &probe) && probe.left[0]) {
+            /* Kept, so a paint on which the lens is busy does not swap the
+             * heading for the lens' own name and back. */
+            const char *nm = probe.left;
+            while (*nm == ' ') {
+                nm++;
             }
-            total++;
-        }
-    }
-
-    const unsigned pages = total ? ((total + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS) : 1u;
-    /* The page is now driven by the page controls, not by a cursor walking off
-     * the bottom - so it is the page that gets clamped, and the cursor that
-     * follows it. A list that shrinks under you (devices going stale is the
-     * normal case here) must not leave the view past the end. */
-    if (s_detail_page >= pages) {
-        s_detail_page = pages - 1u;
-    }
-    if (total && s_detail_cursor >= total) {
-        s_detail_cursor = total - 1u;
-    }
-
-    unsigned n = 0;
-    if (active && active->row) {
-        const unsigned base = s_detail_page * PHAROS_HUD_ROWS;
-        for (; n < PHAROS_HUD_ROWS; n++) {
-            memset(&rows[n], 0, sizeof(rows[n]));
-            if (!active->row(base + n, &rows[n])) {
-                break;
+            /* A network or a device is named as it was heard; a setting or
+             * a reading is a caption of ours. */
+            if (probe.thing) {
+                snprintf(s_rows_name, sizeof s_rows_name, "%s", nm);
+            } else {
+                ph_caption(nm, s_rows_name, sizeof s_rows_name);
             }
         }
+        rows_paint(active, rows, n, pages,
+                   s_rows_name[0] ? s_rows_name : active->name);
+        return;
     }
-
-    const int focus = total ? (int)(s_detail_cursor % PHAROS_HUD_ROWS) : -1;
-    pharos_hud_detail(lens_caps(active), active ? active->row_head_left : NULL,
-                      active ? active->row_head_right : NULL, rows, n,
-                      s_detail_page, pages, focus,
-                      active && (active->row_expand || active->row_edit));
+    /* The cursor follows the page. A list that shrinks under you (devices
+     * going stale is the normal case here) must not leave it past the end. */
+    if (got && s_detail_cursor >= got) {
+        s_detail_cursor = got - 1u;
+    }
+    rows_paint(active, rows, n, pages, NULL);
 }
 
 /* WHAT IS KNOWN ABOUT A FIND, UNDER IT.

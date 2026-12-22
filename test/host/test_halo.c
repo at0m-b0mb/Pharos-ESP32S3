@@ -971,14 +971,14 @@ static void test_the_keeper_blinks_only_when_calm(void)
 {
     /* THE RULE: ANIMATION NEVER CHANGES WHAT THE FACE SAYS. Every frame any
      * base mood animates into carries that mood's level, at every moment of
-     * a two-minute-plus cycle. */
+     * a four-minute-plus cycle. */
     const ph_mood_t base[] = { PH_MOOD_CALM, PH_MOOD_HAPPY, PH_MOOD_CURIOUS,
                                PH_MOOD_WARY, PH_MOOD_ALARM, PH_MOOD_SLEEPY,
                                PH_MOOD_CHEER_A };
     bool seen[PH_MOOD_N];
     memset(seen, 0, sizeof seen);
     unsigned shut = 0, longest = 0, run = 0, flared = 0;
-    for (uint32_t t = 0; t < 130000u; t += 10u) {
+    for (uint32_t t = 0; t < 260000u; t += 10u) {
         for (unsigned b = 0; b < sizeof base / sizeof base[0]; b++) {
             const ph_mood_t f = ph_mood_frame(base[b], t);
             CHECK(f < PH_MOOD_N, "frame out of range");
@@ -1081,7 +1081,7 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
         ph_mood_t prev = ph_mood_frame(base[b], 0u);
         uint32_t held = 0;
         bool first = true;   /* the run in progress at t=0 is not whole */
-        for (uint32_t t = 5u; t < 130000u; t += 5u) {
+        for (uint32_t t = 5u; t < 260000u; t += 5u) {
             const ph_mood_t f = ph_mood_frame(base[b], t);
             held += 5u;
             if (f != prev) {
@@ -1098,23 +1098,30 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
     }
     /* THE SCENES ARE PLAYED FROM THEIR BEGINNING. The cup starts low. A scene
      * that began wherever the clock happened to be would open on the sip. */
-    CHECK(ph_mood_frame(PH_MOOD_CALM, 9u * 4200u) == PH_MOOD_TEA_LO,
-          "tea opens on %s", ph_mood_name(ph_mood_frame(PH_MOOD_CALM, 9u * 4200u)));
-    CHECK(ph_mood_frame(PH_MOOD_CALM, 21u * 4200u) == PH_MOOD_READ_L,
-          "reading opens on %s", ph_mood_name(ph_mood_frame(PH_MOOD_CALM, 21u * 4200u)));
-    CHECK(ph_mood_frame(PH_MOOD_CALM, 15u * 4200u) == PH_MOOD_BEAM_L,
-          "the beam opens on %s", ph_mood_name(ph_mood_frame(PH_MOOD_CALM, 15u * 4200u)));
+    static const struct { unsigned period; ph_mood_t opens; const char *what; } k_open[] = {
+        { 3u, PH_MOOD_LISTEN_L, "listening" }, { 9u, PH_MOOD_LOOK_L, "the ship" },
+        { 15u, PH_MOOD_TEA_LO, "tea" },        { 21u, PH_MOOD_LOOK_UP, "the moth" },
+        { 27u, PH_MOOD_BEAM_L, "the beam" },   { 33u, PH_MOOD_BUB_1, "bubbles" },
+        { 39u, PH_MOOD_READ_L, "reading" },    { 45u, PH_MOOD_CALM, "the sneeze" },
+        { 51u, PH_MOOD_RADAR_0, "radar" },     { 57u, PH_MOOD_FLAG_A, "the flags" },
+    };
+    for (unsigned i = 0; i < sizeof k_open / sizeof k_open[0]; i++) {
+        const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, k_open[i].period * 4200u);
+        CHECK(f == k_open[i].opens, "%s opens on %s", k_open[i].what, ph_mood_name(f));
+    }
     /* The beam comes round in order, both ways: never from the left straight
-     * to the right. */
+     * to the right, and never past a bearing it has a picture of. */
     {
-        static const ph_mood_t order[] = { PH_MOOD_BEAM_L, PH_MOOD_BEAM_FL,
-                                           PH_MOOD_BEAM_F, PH_MOOD_BEAM_FR,
+        static const ph_mood_t order[] = { PH_MOOD_BEAM_L, PH_MOOD_BEAM_L2,
+                                           PH_MOOD_BEAM_FL, PH_MOOD_BEAM_FL2,
+                                           PH_MOOD_BEAM_F, PH_MOOD_BEAM_FR2,
+                                           PH_MOOD_BEAM_FR, PH_MOOD_BEAM_R2,
                                            PH_MOOD_BEAM_R };
         int at = 0;
-        for (uint32_t t = 15u * 4200u; t < 17u * 4200u; t += 5u) {
+        for (uint32_t t = 27u * 4200u; t < 29u * 4200u; t += 5u) {
             const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
             int now = -1;
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < 9; i++) {
                 if (order[i] == f) now = i;
             }
             CHECK(now >= 0, "%s in the beam scene", ph_mood_name(f));
@@ -1124,6 +1131,71 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
             at = now;
         }
     }
+    /* A THING THAT TRAVELS IS NEVER SEEN TO SKIP. The ship crosses once, one
+     * place at a time and never backwards; the moth goes round, and round is
+     * the only way it goes - from the sixth place back to the first, and no
+     * other step but the next. A missed place is the thing jumping. */
+    {
+        int at = -1;
+        unsigned seen = 0;
+        for (uint32_t t = 9u * 4200u; t < 11u * 4200u; t += 5u) {
+            const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
+            if (f < PH_MOOD_SHIP_1 || f > PH_MOOD_SHIP_8) continue;
+            const int now = (int)f - (int)PH_MOOD_SHIP_1;
+            CHECK(now == at || now == at + 1, "the ship went from place %d to %d",
+                  at + 1, now + 1);
+            if (now != at) seen++;
+            at = now;
+        }
+        CHECK(seen == 8u && at == 7, "the ship was at %u places, ending at %d", seen, at + 1);
+        at = -1;
+        unsigned turns = 0;
+        for (uint32_t t = 21u * 4200u; t < 23u * 4200u; t += 5u) {
+            const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
+            if (f < PH_MOOD_MOTH_1 || f > PH_MOOD_MOTH_6) continue;
+            const int now = (int)f - (int)PH_MOOD_MOTH_1;
+            if (at >= 0) {
+                CHECK(now == at || now == (at + 1) % 6, "the moth went from place %d to %d",
+                      at + 1, now + 1);
+                if (now == 0 && at == 5) turns++;
+            } else {
+                CHECK(now == 0, "the moth arrives at place %d", now + 1);
+            }
+            at = now;
+        }
+        CHECK(at == 5 && turns == 5u, "the moth made %u whole turns and left from %d",
+              turns + 1u, at + 1);
+        /* The bubbles only ever rise: each round, one to six and no other way. */
+        at = -1;
+        for (uint32_t t = 33u * 4200u; t < 35u * 4200u; t += 5u) {
+            const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
+            if (f < PH_MOOD_BUB_1 || f > PH_MOOD_BUB_6) {
+                at = -1;
+                continue;
+            }
+            const int now = (int)f - (int)PH_MOOD_BUB_1;
+            CHECK(now == at || now == at + 1, "a bubble went from frame %d to %d",
+                  at + 1, now + 1);
+            at = now;
+        }
+        /* A sneeze is always the three of them, in order. */
+        at = -1;
+        unsigned sneezes = 0;
+        for (uint32_t t = 45u * 4200u; t < 47u * 4200u; t += 5u) {
+            const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
+            if (f < PH_MOOD_SNEEZE_1 || f > PH_MOOD_SNEEZE_3) {
+                if (at >= 0) CHECK(at == 2, "a sneeze stopped at frame %d", at + 1);
+                at = -1;
+                continue;
+            }
+            const int now = (int)f - (int)PH_MOOD_SNEEZE_1;
+            CHECK(now == at || now == at + 1, "a sneeze went from frame %d to %d",
+                  at + 1, now + 1);
+            if (now == 2 && at == 1) sneezes++;
+            at = now;
+        }
+        CHECK(sneezes == 2u, "%u sneezes", sneezes);
+    }
 }
 
 static void test_a_scene_ends_on_a_whole_frame(void)
@@ -1132,8 +1204,8 @@ static void test_a_scene_ends_on_a_whole_frame(void)
      * the way through its last frame, which is a flicker at the moment the
      * keeper goes back to simply sitting. Found by the test above, with the
      * headphones scene, before it was ever on the glass. */
-    static const unsigned first[] = { 3u, 9u, 15u, 21u, 27u };
-    for (unsigned i = 0; i < 5; i++) {
+    static const unsigned first[] = { 3u, 9u, 15u, 21u, 27u, 33u, 39u, 45u, 51u, 57u };
+    for (unsigned i = 0; i < sizeof first / sizeof first[0]; i++) {
         const uint32_t t0 = first[i] * 4200u, t1 = t0 + 8400u;
         /* The frame showing at the end has been showing for a whole step. */
         const ph_mood_t last = ph_mood_frame(PH_MOOD_CALM, t1 - 1u);
@@ -1890,8 +1962,465 @@ static void test_the_splash_names_the_build_it_is(void)
           "the version is drawn over the fence line");
 }
 
+/* THE LIST PAGE'S CARDS FOLLOW THE GLASS.
+ *
+ * These numbers were worked out inside the HUD and are pinned here as they
+ * were photographed: four cards centred at -91, -25, 41 and 107, the outer
+ * two 360 wide and the inner two 420. A list that is all on one page is laid
+ * out for the rows it has, about the same centre, and a card is never wider
+ * than its mirror. */
+static void test_the_list_cards_follow_the_glass(void)
+{
+    static const int16_t k_dy4[PH_ROWS] = { -91, -25, 41, 107 };
+    for (unsigned i = 0; i < PH_ROWS; i++) {
+        CHECK_EQ(ph_list_dy(i, PH_ROWS), k_dy4[i]);
+    }
+    CHECK_EQ(ph_list_w(0, PH_ROWS), 360);
+    CHECK_EQ(ph_list_w(1, PH_ROWS), 420);
+    CHECK_EQ(ph_list_w(2, PH_ROWS), 420);
+    CHECK_EQ(ph_list_w(3, PH_ROWS), 360);
+
+    for (unsigned n = 1; n <= PH_ROWS; n++) {
+        int sum = 0;
+        for (unsigned i = 0; i < n; i++) {
+            const int16_t dy = ph_list_dy(i, n);
+            const int16_t w = ph_list_w(i, n);
+            sum += dy;
+            CHECK_EQ(w, ph_list_w(n - 1u - i, n));
+            CHECK(w <= PH_LIST_W_MAX && w >= ph_list_w(0, n),
+                  "card %u of %u is %d wide", i, n, w);
+            /* Every corner of the card is on the glass: the corner circles'
+             * centres are inside the safe radius less their own radius. */
+            const int far = abs(dy) + PH_ROW_H / 2 - PH_LIST_R;
+            const int half = w / 2 - PH_LIST_R;
+            CHECK(far * far + half * half <=
+                      (PR_SAFE_R - PH_LIST_R) * (PR_SAFE_R - PH_LIST_R),
+                  "card %u of %u leaves the glass (%d wide at %d)", i, n, w, dy);
+            if (i) {
+                CHECK_EQ(dy - ph_list_dy(i - 1u, n), PH_ROW_H + PH_ROW_GAP);
+            }
+        }
+        /* the stack keeps its centre, a little below the middle */
+        CHECK_EQ(sum, 8 * (int)n);
+    }
+    /* out of range asks for the full page, never for nothing */
+    CHECK_EQ(ph_list_w(0, 0), ph_list_w(0, PH_ROWS));
+    CHECK_EQ(ph_list_w(0, 9), ph_list_w(0, PH_ROWS));
+    CHECK_EQ(ph_list_dy(7, 2), ph_list_dy(1, 2));
+}
+
+/* A DETECTOR'S ROW IS DRAWN ON THOSE CARDS, AND WHAT IT MAY HOLD MUST FIT.
+ *
+ * The row contract fixes the sizes (a left of 25 characters, a right and a
+ * middle reading of 11), so the fit is checked against the contract and not
+ * against the rows somebody happened to look at. The value is never the
+ * half that is cut. */
+static void test_a_lens_row_fits_the_card_it_is_drawn_on(void)
+{
+    struct pharos_lens_row r;
+    const unsigned right_max = (unsigned)sizeof(r.right) - 1u;
+
+    for (unsigned n = 1; n <= PH_ROWS; n++) {
+        const int16_t narrow = ph_list_text_w(n, true);
+        const int16_t wide = ph_list_text_w(n, false);
+        CHECK(narrow > 0 && wide > narrow, "list of %u: text %d, %d", n, narrow, wide);
+        /* a conclusion, set small above a thing's name */
+        CHECK(ps_text_w(PS_TYPE_MICRO, right_max) <= narrow,
+              "list of %u: the small line cuts a conclusion", n);
+        /* the text and the reading beside it never share a pixel */
+        CHECK(PH_LIST_PAD + narrow + PH_LIST_ASIDE_W + PH_LIST_CHEV_W + 10
+                  <= ph_list_w(0, n),
+              "list of %u: the columns overlap", n);
+    }
+    /* "2m ago", "c11 -75": the reading at the right edge is a short one */
+    CHECK(ps_text_w(PS_TYPE_MICRO, 7) <= PH_LIST_ASIDE_W,
+          "seven characters need %d of %d", ps_text_w(PS_TYPE_MICRO, 7),
+          PH_LIST_ASIDE_W);
+}
+
+/* A LABEL AND ITS VALUE SHARE ONE LINE, AND THE VALUE IS NEVER CUT.
+ *
+ * Every length the contract allows, in every list, at the widest a face can
+ * be. The glass is kinder than this (Inter is narrower than the counting
+ * rule), so what holds here holds there. */
+static void test_a_label_and_its_value_share_a_line(void)
+{
+    struct pharos_lens_row r;
+    const unsigned left_max = (unsigned)sizeof(r.left) - 1u;
+    const unsigned right_max = (unsigned)sizeof(r.right) - 1u;
+    const unsigned mid_max = (unsigned)sizeof(r.mid) - 1u;
+    /* a label with its short reading after it: "Ch 6, peak . 3 ap" */
+    const unsigned label_max = left_max + 3u + mid_max;
+    ph_pair_fit_t f;
+
+    CHECK_EQ(ph_list_pair_w(PH_ROWS, false), 322);
+    CHECK_EQ(ph_list_pair_w(PH_ROWS, true), 308);
+    CHECK(left_max + 4u + mid_max < PH_ROW_LABEL_MAX,
+          "a label and its reading do not fit their buffer");
+
+    for (unsigned n = 1; n <= PH_ROWS; n++) {
+        for (unsigned door = 0; door < 2u; door++) {
+            const int16_t col = ph_list_pair_w(n, door != 0u);
+            /* the value ends before the chevron begins, with air between */
+            CHECK(col > 0 && PH_LIST_PAD + col + (door ? PH_LIST_CHEV_W + 10 + 4 : 14)
+                                 <= ph_list_w(0, n),
+                  "list of %u: a value runs into the card's edge", n);
+            for (unsigned ll = 1; ll <= label_max; ll++) {
+                for (unsigned vl = 1; vl <= right_max; vl++) {
+                    const int16_t lw[2] = { ps_text_w(PS_TYPE_BODY, ll),
+                                            ps_text_w(PS_TYPE_LABEL, ll) };
+                    const int16_t vw[2] = { ps_text_w(PS_TYPE_TITLE, vl),
+                                            ps_text_w(PS_TYPE_BODY, vl) };
+                    ph_pair_fit(col, lw, vw, &f);
+                    const int16_t v_at = vw[f.value_type == PS_TYPE_TITLE ? 0 : 1];
+                    const int16_t l_at = lw[f.label_type == PS_TYPE_BODY ? 0 : 1];
+                    CHECK(f.value_type == PS_TYPE_TITLE || f.value_type == PS_TYPE_BODY,
+                          "a value in a face nobody chose");
+                    CHECK(f.label_type == PS_TYPE_BODY || f.label_type == PS_TYPE_LABEL,
+                          "a label in a face nobody chose");
+                    CHECK(f.value_w == v_at && f.value_w <= col,
+                          "list of %u: a value of %u is cut (%d of %d)", n, vl,
+                          f.value_w, v_at);
+                    CHECK(f.label_w + PH_PAIR_GAP + f.value_w <= col,
+                          "list of %u: label %u and value %u overlap", n, ll, vl);
+                    if (f.whole) {
+                        CHECK(f.label_w >= l_at, "a label called whole is cut");
+                    } else {
+                        /* nothing is cut until both have given ground... */
+                        CHECK(f.label_type == PS_TYPE_LABEL &&
+                                  f.value_type == PS_TYPE_BODY,
+                              "list of %u: %u and %u cut before stepping down", n, ll, vl);
+                        /* ...and what is left still reads as a label */
+                        CHECK(f.label_w >= ps_text_w(PS_TYPE_LABEL, 12),
+                              "list of %u: a cut label keeps %d px", n, f.label_w);
+                    }
+                    /* a pair that fits as designed is drawn as designed */
+                    if (lw[0] + PH_PAIR_GAP + vw[0] <= col) {
+                        CHECK(f.whole && f.label_type == PS_TYPE_BODY &&
+                                  f.value_type == PS_TYPE_TITLE,
+                              "list of %u: %u and %u stepped down for nothing", n, ll, vl);
+                    }
+                    /* the label gives ground before the value does */
+                    if (f.value_type == PS_TYPE_BODY) {
+                        CHECK(f.label_type == PS_TYPE_LABEL,
+                              "the value shrank before its label");
+                    }
+                }
+            }
+        }
+    }
+
+    /* "Following you" and "0": as designed, and the label has the rest */
+    {
+        const int16_t col = ph_list_pair_w(PH_ROWS, false);
+        const int16_t lw[2] = { ps_text_w(PS_TYPE_BODY, 13), ps_text_w(PS_TYPE_LABEL, 13) };
+        const int16_t vw[2] = { ps_text_w(PS_TYPE_TITLE, 1), ps_text_w(PS_TYPE_BODY, 1) };
+        ph_pair_fit(col, lw, vw, &f);
+        CHECK(f.whole && f.label_type == PS_TYPE_BODY && f.value_type == PS_TYPE_TITLE,
+              "a short pair is not set large");
+        CHECK_EQ(f.label_w, col - PH_PAIR_GAP - vw[0]);
+    }
+    /* nothing to fit, and nowhere to fit it */
+    {
+        const int16_t lw[2] = { 100, 80 };
+        const int16_t vw[2] = { 60, 40 };
+        ph_pair_fit(0, lw, vw, &f);
+        CHECK(f.value_w == 0 && f.label_w == 0 && !f.whole, "a pair in no room");
+        ph_pair_fit(300, NULL, vw, &f);
+        CHECK(f.value_w == 0 && !f.whole, "a pair with no label widths");
+        ph_pair_fit(300, lw, vw, NULL);
+    }
+}
+
+/* A CAPTION IS SET AS ONE. A NAME IS NOT TOUCHED. */
+static void test_a_caption_is_set_as_one(void)
+{
+    char b[PH_ROW_LABEL_MAX];
+    struct pharos_lens_row r;
+    ph_row_face_t f;
+
+    CHECK(ph_caption("trackers seen", b, sizeof b) == 13u &&
+              strcmp(b, "Trackers seen") == 0, "'%s'", b);
+    /* a column's gap is one space on a card */
+    ph_caption("model  (it says)", b, sizeof b);
+    CHECK(strcmp(b, "Model (it says)") == 0, "'%s'", b);
+    ph_caption("  channel   (camped)  ", b, sizeof b);
+    CHECK(strcmp(b, "Channel (camped)") == 0, "'%s'", b);
+    /* only the first letter, and only when it is one */
+    ph_caption("sub-GHz / NFC / IR", b, sizeof b);
+    CHECK(strcmp(b, "Sub-GHz / NFC / IR") == 0, "'%s'", b);
+    ph_caption("802.11w (MFP)", b, sizeof b);
+    CHECK(strcmp(b, "802.11w (MFP)") == 0, "'%s'", b);
+    ph_caption("WPS heard since", b, sizeof b);
+    CHECK(strcmp(b, "WPS heard since") == 0, "'%s'", b);
+    ph_caption("\xC3\xA9t\xC3\xA9", b, sizeof b);
+    CHECK(strcmp(b, "\xC3\xA9t\xC3\xA9") == 0, "a letter that is not ours was changed");
+    /* nothing is nothing */
+    CHECK(ph_caption("", b, sizeof b) == 0u && !b[0], "an empty caption");
+    CHECK(ph_caption(NULL, b, sizeof b) == 0u && !b[0], "no caption");
+    CHECK(ph_caption("   ", b, sizeof b) == 0u && !b[0], "a caption of spaces");
+    CHECK(ph_caption("abc", NULL, 8) == 0u && ph_caption("abc", b, 0) == 0u,
+          "nowhere to write");
+    /* cut for room: on a whole character, with no space left hanging */
+    CHECK(ph_caption("abc\xC3\xA9", b, 5) == 3u && strcmp(b, "Abc") == 0,
+          "half a character: '%s'", b);
+    CHECK(ph_caption("ab cd", b, 4) == 2u && strcmp(b, "Ab") == 0,
+          "a cut caption ends in a space: '%s'", b);
+
+    /* a pair's short reading follows its label; the value has the edge */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "ch 6, peak");
+    snprintf(r.mid, sizeof(r.mid), "3 ap");
+    snprintf(r.right, sizeof(r.right), "-52 dBm");
+    ph_row_face(&r, false, false, &f);
+    ph_row_label(&f, b, sizeof b);
+    CHECK(strcmp(b, "Ch 6, peak \xC2\xB7 3 ap") == 0, "'%s'", b);
+    /* with no room for the reading it is left off whole, never cut */
+    ph_row_label(&f, b, 14);
+    CHECK(strcmp(b, "Ch 6, peak") == 0, "half a reading: '%s'", b);
+
+    /* a name heard from the air is drawn as it was heard */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "linksys  2.4");
+    snprintf(r.right, sizeof(r.right), "grade E");
+    snprintf(r.mid, sizeof(r.mid), "c6 -40");
+    r.thing = true;
+    ph_row_face(&r, true, false, &f);
+    CHECK(ph_row_label(&f, b, sizeof b) == 12u && strcmp(b, "linksys  2.4") == 0,
+          "a name was rewritten: '%s'", b);
+    CHECK(ph_row_label(&f, b, 4) == 3u && strcmp(b, "lin") == 0, "'%s'", b);
+
+    /* a sentence is a caption too, and its reading stays at the edge */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "a pentest device is here");
+    snprintf(r.mid, sizeof(r.mid), "2m ago");
+    ph_row_face(&r, false, false, &f);
+    ph_row_label(&f, b, sizeof b);
+    CHECK(strcmp(b, "A pentest device is here") == 0, "'%s'", b);
+
+    /* the longest row the contract allows fits its buffer whole */
+    memset(&r, 0, sizeof(r));
+    memset(r.left, 'm', sizeof(r.left) - 1u);
+    memset(r.mid, 'm', sizeof(r.mid) - 1u);
+    snprintf(r.right, sizeof(r.right), "1");
+    ph_row_face(&r, false, false, &f);
+    CHECK(ph_row_label(&f, b, sizeof b) ==
+              sizeof(r.left) - 1u + 4u + sizeof(r.mid) - 1u,
+          "the longest label lost its reading: '%s'", b);
+
+    CHECK(ph_row_label(NULL, b, sizeof b) == 0u && !b[0], "no row has a label");
+    CHECK(ph_row_label(&f, NULL, 8) == 0u, "nowhere to write");
+}
+
+/* WHAT KIND OF ROW IT IS, AND WHICH HALF GOES WHERE. */
+static void test_a_row_leads_with_what_it_is_read_for(void)
+{
+    struct pharos_lens_row r;
+    ph_row_face_t f;
+
+    /* a label and its value: the label at the left, the value at the edge */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "following you");
+    snprintf(r.right, sizeof(r.right), "0");
+    r.tone = PHAROS_TONE_GOOD;
+    ph_row_face(&r, false, false, &f);
+    CHECK(f.shape == PH_ROW_PAIR && strcmp(f.name, "following you") == 0 &&
+              strcmp(f.value, "0") == 0 && !f.kicker[0],
+          "a pair is not one: '%s' / '%s'", f.name, f.value);
+    CHECK(f.ink == PH_ROW_INK_GOOD && !f.door && !f.aside[0], "a reading is not a door");
+
+    /* a thing: its name leads, under what was concluded about it */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "CoffeeShop");
+    snprintf(r.right, sizeof(r.right), "grade E");
+    snprintf(r.mid, sizeof(r.mid), "c11 -75");
+    r.tone = PHAROS_TONE_BAD;
+    r.thing = true;
+    ph_row_face(&r, true, false, &f);
+    CHECK(f.shape == PH_ROW_THING && strcmp(f.name, "CoffeeShop") == 0 &&
+              strcmp(f.kicker, "grade E") == 0 && !f.value[0],
+          "a thing's name does not lead: '%s' over '%s'", f.kicker, f.name);
+    CHECK(strcmp(f.aside, "c11 -75") == 0, "the reading between them is lost");
+    CHECK(f.ink == PH_ROW_INK_BAD && f.door, "a row that opens has no chevron");
+
+    /* a sentence: the only line, and never an empty one beside a label */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "4 drop clients if hit");
+    r.tone = PHAROS_TONE_WARN;
+    ph_row_face(&r, false, false, &f);
+    CHECK(f.shape == PH_ROW_LINE && strcmp(f.name, "4 drop clients if hit") == 0 &&
+              !f.kicker[0] && !f.value[0],
+          "a sentence is drawn as a label with no value");
+    CHECK(f.ink == PH_ROW_INK_WARN, "a sentence keeps its tone");
+
+    /* a thing nobody could name still says what was concluded */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.right, sizeof(r.right), "in range");
+    r.thing = true;
+    ph_row_face(&r, false, false, &f);
+    CHECK(f.shape == PH_ROW_THING && strcmp(f.name, "in range") == 0 && !f.kicker[0],
+          "a nameless thing is blank");
+
+    /* an indent was for a column, and a card has none */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "  \"CoffeeShop\"");
+    snprintf(r.right, sizeof(r.right), "shop/cafe");
+    r.thing = true;
+    ph_row_face(&r, false, false, &f);
+    CHECK(strcmp(f.name, "\"CoffeeShop\"") == 0 && strcmp(f.kicker, "shop/cafe") == 0,
+          "a card starts its line with spaces: '%s'", f.name);
+    /* a value with nothing to label it is the line, not half a pair */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "   ");
+    snprintf(r.right, sizeof(r.right), "7");
+    ph_row_face(&r, false, false, &f);
+    CHECK(f.shape == PH_ROW_LINE && strcmp(f.name, "7") == 0 && !f.value[0],
+          "a blank label is not no label");
+
+    /* a control wears the accent unless its state is worth a colour */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "theme");
+    snprintf(r.right, sizeof(r.right), "Beacon");
+    r.tappable = true;
+    ph_row_face(&r, false, true, &f);
+    CHECK(f.ink == PH_ROW_INK_OURS && f.door, "a control does not look like one");
+    r.tone = PHAROS_TONE_WARN;
+    ph_row_face(&r, false, true, &f);
+    CHECK(f.ink == PH_ROW_INK_WARN && f.door, "a control hides its warning");
+
+    /* context is quiet, and the device on its own limits is ours */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "address");
+    snprintf(r.right, sizeof(r.right), "a1:b2:c3");
+    r.tone = PHAROS_TONE_DIM;
+    ph_row_face(&r, false, false, &f);
+    CHECK(f.ink == PH_ROW_INK_QUIET, "context shouts");
+    r.tone = PHAROS_TONE_LIMIT;
+    ph_row_face(&r, false, false, &f);
+    CHECK(f.ink == PH_ROW_INK_OURS, "a limit is drawn as a verdict");
+
+    /* nothing in, nothing out - and never a NULL to print */
+    ph_row_face(NULL, true, false, &f);
+    CHECK(f.name && f.kicker && f.aside && f.value && !f.name[0] && !f.door && f.stays,
+          "no row is not an empty row");
+    ph_row_face(&r, true, false, NULL);
+}
+
+/* WHICH ROWS LIGHT UNDER A FINGER: ONLY THOSE THAT LEAD SOMEWHERE. */
+static void test_a_row_that_stays_does_not_light(void)
+{
+    struct pharos_lens_row r;
+    ph_row_face_t f;
+
+    /* a reading on a page that opens nothing: touching it does nothing */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "trackers seen");
+    snprintf(r.right, sizeof(r.right), "5");
+    ph_row_face(&r, false, false, &f);
+    CHECK(f.stays && !f.door, "a reading lights as if it led somewhere");
+
+    /* a network in a list where every row opens: the next page is new */
+    r.thing = true;
+    ph_row_face(&r, true, false, &f);
+    CHECK(!f.stays && f.door, "a row that opens a page does not answer the finger");
+
+    /* a setting that changes where it is: the new value is its answer */
+    memset(&r, 0, sizeof(r));
+    snprintf(r.left, sizeof(r.left), "brightness");
+    snprintf(r.right, sizeof(r.right), "50%%");
+    r.tappable = true;
+    ph_row_face(&r, true, true, &f);
+    CHECK(f.stays && f.door, "a control that stays put lights under the finger");
+    ph_row_face(&r, false, true, &f);
+    CHECK(f.stays && f.door, "a control with nothing to open lights");
+
+    /* the same lens, a row it only reports and can say more about */
+    r.tappable = false;
+    ph_row_face(&r, true, true, &f);
+    CHECK(!f.stays && f.door, "a report that opens does not answer the finger");
+    /* ...and one it can say nothing more about */
+    ph_row_face(&r, false, true, &f);
+    CHECK(f.stays && !f.door, "a bare report is drawn as a door");
+}
+
+static void test_a_busy_lens_does_not_empty_its_page(void)
+{
+    ph_list_hold_t h;
+    unsigned held;
+
+    /* a list drawn with 26 rows, then paints that could read only some */
+    ph_list_hold_reset(&h);
+    CHECK(ph_list_hold_take(&h, 26, true), "a list with rows waits to be drawn");
+    CHECK(!ph_list_hold_take(&h, 9, true), "one short answer shrank the list");
+    CHECK(!ph_list_hold_take(&h, 0, true), "one empty answer emptied the page");
+    CHECK(ph_list_hold_take(&h, 26, true) && h.misses == 0 && h.shown == 26,
+          "a whole answer after a short one is not drawn");
+
+    /* a new row is believed at once */
+    CHECK(ph_list_hold_take(&h, 27, true) && h.shown == 27, "a new row waits");
+
+    /* a list that did shrink is believed: after the hold, not before it */
+    held = 0;
+    while (!ph_list_hold_take(&h, 20, true) && held < 100u) {
+        held++;
+    }
+    CHECK(held == PH_LIST_HOLD, "a shrunken list was held %u paints, not %u",
+          held, (unsigned)PH_LIST_HOLD);
+    CHECK(h.shown == 20 && ph_list_hold_take(&h, 20, true),
+          "a list at its new length is held again");
+
+    /* a list that empties is believed the same way */
+    held = 0;
+    while (!ph_list_hold_take(&h, 0, true) && held < 100u) {
+        held++;
+    }
+    CHECK(held == PH_LIST_HOLD && h.shown == 0 && ph_list_hold_take(&h, 0, true),
+          "an emptied list is never drawn empty (%u)", held);
+
+    /* nothing drawn yet: rows at once, "nothing" after a moment's doubt */
+    ph_list_hold_reset(&h);
+    CHECK(ph_list_hold_take(&h, 3, true), "a fresh list with rows waits");
+    ph_list_hold_reset(&h);
+    held = 0;
+    while (!ph_list_hold_take(&h, 0, true) && held < 100u) {
+        held++;
+    }
+    CHECK(held == PH_LIST_HOLD_EMPTY, "an empty page waited %u paints, not %u",
+          held, (unsigned)PH_LIST_HOLD_EMPTY);
+    ph_list_hold_reset(&h);
+    CHECK(!ph_list_hold_take(&h, 0, true) && ph_list_hold_take(&h, 5, true),
+          "rows after a busy first paint are held back");
+
+    /* an answer cut short while it was read is a miss, whatever its count */
+    ph_list_hold_reset(&h);
+    CHECK(ph_list_hold_take(&h, 8, true), "a fresh list with rows waits");
+    CHECK(!ph_list_hold_take(&h, 12, false), "half a page was drawn as a page");
+    CHECK(ph_list_hold_take(&h, 12, true) && h.shown == 12,
+          "the whole answer after it is not drawn");
+    held = 0;
+    while (!ph_list_hold_take(&h, 6, false) && held < 100u) {
+        held++;
+    }
+    CHECK(held == PH_LIST_HOLD && h.shown == 6,
+          "a lens that stays busy freezes the page for ever (%u)", held);
+
+    /* a tap is answered inside a tenth of a second; a blink is outlasted */
+    CHECK(PH_LIST_HOLD_EMPTY >= 1 && PH_LIST_HOLD_EMPTY <= 2,
+          "an empty page keeps a tap waiting");
+    CHECK(PH_LIST_HOLD >= 4 && PH_LIST_HOLD <= 20,
+          "the hold is a blink or a freeze");
+    CHECK(ph_list_hold_take(NULL, 0, true), "no state is no hold");
+}
+
 void test_halo(void)
 {
+    test_the_list_cards_follow_the_glass();
+    test_a_busy_lens_does_not_empty_its_page();
+    test_a_lens_row_fits_the_card_it_is_drawn_on();
+    test_a_label_and_its_value_share_a_line();
+    test_a_caption_is_set_as_one();
+    test_a_row_leads_with_what_it_is_read_for();
+    test_a_row_that_stays_does_not_light();
     test_accents_are_not_verdicts();
     test_domain_is_read_off_the_id();
     test_archetype_is_derived_not_chosen();

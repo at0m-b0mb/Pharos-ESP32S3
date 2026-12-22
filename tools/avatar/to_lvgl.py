@@ -64,7 +64,19 @@ MOODS = ["calm", "blink", "happy", "curious", "wary", "alarm", "sleepy",
          "tea_lo", "tea_mid", "tea_ahh", "beam_fl", "beam_f", "beam_fr",
          "radar_0", "radar_c", "read_l", "read_r", "read_turn",
          "listen_l", "listen_r", "cheer_dn", "alarm_in", "alarm_mid",
-         "wary_c", "sleepy_z3", "yawn"]
+         "wary_c", "sleepy_z3", "yawn",
+         # More of the quiet room (build_avatar.py, "more scenes").
+         "ship_1", "ship_2", "ship_3", "ship_4", "ship_5", "ship_6", "ship_7",
+         "ship_8", "moth_1", "moth_2", "moth_3", "moth_4", "moth_5", "moth_6",
+         "bub_1", "bub_2", "bub_3", "bub_4", "bub_5", "bub_6",
+         "sneeze_1", "sneeze_2", "sneeze_3",
+         "beam_l2", "beam_fl2", "beam_fr2", "beam_r2",
+         "flag_a", "flag_b", "flag_c", "flag_d"]
+# THE LANTERN HAS NO ARMS, so it has no signal flags. For those frames it
+# shows ones it already has - it looks about, and smiles - which costs no
+# flash, and is why its table has an entry for every mood all the same.
+STANDS_IN = {"flag_a": "calm", "flag_b": "look_r", "flag_c": "look_l",
+             "flag_d": "happy"} if STYLE == "v1" else {}
 # The drawer's card pictures, one per detector family, in ph_domain_t order.
 # Bluetooth is the headphones the keeper already listens on.
 FAMILY = [("WIFI", "dom_wifi"), ("BLE", "listen_b"), ("RF", "dom_rf"),
@@ -183,7 +195,7 @@ def main():
     bh = header_int("PH_KEEPER_BIG_H")
     bw = header_int("PH_KEEPER_BIG_W")
     images = {}
-    for m in sorted(set(MOODS) | {f for _, f in FAMILY} | set(SPLASH)):
+    for m in sorted((set(MOODS) - set(STANDS_IN)) | {f for _, f in FAMILY} | set(SPLASH)):
         p = os.path.join(RENDER, m + ".png")
         if not os.path.exists(p):
             sys.exit("to_lvgl: missing %s - run build_avatar.py first" % p)
@@ -203,10 +215,11 @@ def main():
         " * pharos_keeper.c for how one gets to the glass. */\n" % (w, h, bw, bh),
         "#include \"lvgl.h\"\n#include \"pharos_halo.h\"\n#include \"pharos_keeper.h\"\n\n",
     ]
-    sheet = Image.new("RGB", (len(MOODS) * (w * 2 + 16) + bw + 32, max(h * 2, bh) + 24),
+    drawn = [m for m in MOODS if m not in STANDS_IN]
+    sheet = Image.new("RGB", (len(drawn) * (w * 2 + 16) + bw + 32, max(h * 2, bh) + 24),
                       (0, 0, 0))
     total = 0
-    for i, m in enumerate(MOODS):
+    for i, m in enumerate(drawn):
         small = fit(images[m], box, w, h)
         total += emit(out, m, small, w, h)
         bg = Image.new("RGBA", small.size, (0, 0, 0, 255))
@@ -214,13 +227,13 @@ def main():
         sheet.paste(bg.convert("RGB").resize((w * 2, h * 2), Image.NEAREST),
                     (12 + i * (w * 2 + 16), 12))
     # The families: only those not already emitted as a mood get pixels.
-    fams = [f for _, f in FAMILY if f not in MOODS]
+    fams = [f for _, f in FAMILY if f not in drawn]
     for j, f in enumerate(fams):
         small = fit(images[f], box, w, h)
         total += emit(out, f, small, w, h)
     # The splash, big. Its own crop of the same union box, so it is the
     # same keeper at another size, not a re-framed one.
-    x = len(MOODS) * (w * 2 + 16) + 16
+    x = len(drawn) * (w * 2 + 16) + 16
     for j, f in enumerate(SPLASH):
         big = fit(images[f], box, bw, bh)
         total += emit(out, "big_" + f, big, bw, bh)
@@ -232,7 +245,8 @@ def main():
     out.append("const ph_keeper_pack_t *pharos_keeper_image_%s(ph_mood_t m)\n{\n"
                "    static const ph_keeper_pack_t *const k_table[PH_MOOD_N] = {\n" % STYLE)
     for m in MOODS:
-        out.append("        [PH_MOOD_%s] = &k_%s_%s,\n" % (m.upper(), STYLE, m))
+        out.append("        [PH_MOOD_%s] = &k_%s_%s,\n"
+                   % (m.upper(), STYLE, STANDS_IN.get(m, m)))
     out.append("    };\n    return ((unsigned)m < PH_MOOD_N && k_table[m]) ? k_table[m]"
                " : k_table[PH_MOOD_CALM];\n}\n\n")
     out.append("const ph_keeper_pack_t *pharos_keeper_family_%s(ph_domain_t d)\n{\n"
@@ -249,7 +263,7 @@ def main():
     open(OUT_C, "w").write("".join(out))
     sheet.save(SHEET)
     print("to_lvgl: %d moods at %dx%d + splash %dx%d, %d bytes of flash (deflated) -> %s" %
-          (len(MOODS), w, h, bw, bh, total, os.path.relpath(OUT_C, ROOT)))
+          (len(drawn), w, h, bw, bh, total, os.path.relpath(OUT_C, ROOT)))
 
 if __name__ == "__main__":
     main()

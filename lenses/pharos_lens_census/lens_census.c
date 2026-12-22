@@ -619,7 +619,16 @@ static bool k_census_row(unsigned index, struct pharos_lens_row *out)
         snprintf(out->left, sizeof(out->left), "%s", name);
         snprintf(out->mid, sizeof(out->mid), "c%u %d",
                  (unsigned)ap->channel, (int)ap->rssi);
-        snprintf(out->right, sizeof(out->right), "%s", pc_grade_name(v->grade));
+        /* The row is read for the network; its grade is what was concluded
+         * about it. Said as a grade, because a card has no column heading
+         * to say what a lone letter is. */
+        out->thing = true;
+        if (v->grade == PC_GRADE_UNGRADED) {
+            snprintf(out->right, sizeof(out->right), "not graded");
+        } else {
+            snprintf(out->right, sizeof(out->right), "grade %s",
+                     pc_grade_name(v->grade));
+        }
 
         /* The tone is the grade, so the column reads as a traffic light down
          * the page without anyone having to know the letters. */

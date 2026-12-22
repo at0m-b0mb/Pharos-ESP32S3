@@ -757,6 +757,9 @@ static bool k_rival_row(unsigned index, struct pharos_lens_row *out)
     if (!prv_device_at_now(&s_engine, k, (uint64_t)esp_timer_get_time(), &d)) {
         return false;
     }
+    /* One row a device: it is read for which device, with what was last
+     * learned about it beside it. */
+    out->thing = true;
     /* Prefer the device's own name over its address: "Flipper R3ghon" is
      * something an operator can ask a room about, and two hex bytes are not.
      * Falls back to the address when nothing named itself, which for a passive

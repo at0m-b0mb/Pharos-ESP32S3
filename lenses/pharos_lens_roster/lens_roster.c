@@ -335,6 +335,8 @@ static bool k_roster_row(unsigned index, struct pharos_lens_row *out)
     if (!got) {
         return false;
     }
+    /* Every row here is a device, and is read for which device it is. */
+    out->thing = true;
     /* Vendor and class first - that is what somebody is scanning the list for.
      * The name, when one leaked, is more identifying than either. */
     if (d.model[0]) {

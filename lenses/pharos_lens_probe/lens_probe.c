@@ -265,7 +265,15 @@ static bool k_probe_row(unsigned index, struct pharos_lens_row *out)
             pp_grade_device(d, &v);
             snprintf(out->left, sizeof(out->left), "%02x:%02x:%02x  %u seen",
                      d->addr[3], d->addr[4], d->addr[5], (unsigned)d->probes);
-            snprintf(out->right, sizeof(out->right), "%s", pp_grade_name(v.grade));
+            /* A device, and what was concluded about it: said as a grade,
+             * because a card has no column heading to explain a letter. */
+            out->thing = true;
+            if (v.grade == PP_GRADE_UNGRADED) {
+                snprintf(out->right, sizeof(out->right), "not graded");
+            } else {
+                snprintf(out->right, sizeof(out->right), "grade %s",
+                         pp_grade_name(v.grade));
+            }
             out->tone = (v.exposure >= 60) ? PHAROS_TONE_BAD
                       : (v.exposure >= 30) ? PHAROS_TONE_WARN : PHAROS_TONE_GOOD;
             ok = true;
@@ -278,6 +286,7 @@ static bool k_probe_row(unsigned index, struct pharos_lens_row *out)
                 snprintf(out->left, sizeof(out->left), "  \"%.18s\"", d->networks[k]);
                 snprintf(out->right, sizeof(out->right), "%.11s",
                          pp_place_name((pp_place_t)d->places[k]));
+                out->thing = true; /* the name it gave away is the row */
                 out->tone = PHAROS_TONE_WARN;
                 ok = true;
                 break;

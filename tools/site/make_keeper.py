@@ -50,9 +50,9 @@ MOODS = [
         "means": "Nothing heard that asks anything of you. The keeper gets "
                  "on with its day.",
         "windows": [(0, 4400, ""), (12900, 2800, "listening"),
-                    (38000, 2800, "a cup of tea"),
-                    (63200, 2600, "sweeping the beam"),
-                    (88400, 2600, "reading"), (113500, 2200, "radar")],
+                    (63200, 2800, "a cup of tea"),
+                    (113600, 2600, "sweeping the beam"),
+                    (164000, 2600, "reading"), (214300, 2200, "radar")],
     },
     {
         "mood": "curious", "word": "worth a look", "lamp": "#FFC34A",

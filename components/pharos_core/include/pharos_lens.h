@@ -251,6 +251,19 @@ struct pharos_lens_row {
      * reading, which is the right default for the sensor pages where nothing
      * is editable. */
     bool tappable;
+
+    /* WHICH HALF IS THE ROW READ FOR?
+     *
+     * A row is drawn as two lines: a small one in the row's colour and,
+     * under it, the line somebody is scanning the page for. On most rows
+     * `left` is a label the lens wrote and `right` is its value ("following
+     * you", "0"), and the value is what the page is read for.
+     *
+     * A row that lists a THING heard on the air - a network, a tracker, a
+     * radio - is the other way round: its name is what a person looks for,
+     * and `right` is what was concluded about it. The lens says which; left
+     * false, a row is a label and its value. See ph_row_face(). */
+    bool thing;
 };
 
 typedef struct pharos_lens {

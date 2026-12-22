@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+**A check's numbers, and every tool, are drawn on the cards the rest of the
+device uses.** The rows behind a check, and the pages of System, Ring,
+Survey, Aegis and Footprint, were the last page left from the face before
+this one: a title in small capitals, two column headings and one line a row
+in the smallest type. They are now the cards Who and what is drawn on, one
+tap earlier. A reading is its label at the left and its value at the right,
+the value in the larger type and in the colour of its verdict, so a page is
+read down its right-hand side. A network or a device is its name, under what
+was concluded about it, with its channel and level at the right. A row that
+is a whole sentence is one line in the middle of its card. A chevron is
+drawn only on a row that answers a press, and only such a row lights under a
+finger: System's settings do and its uptime does not. The page is headed
+"The numbers" over the check's own question, a tool by its name over what it
+is for, and an opened row by the row. The hint under the rows names only
+what works on that page. Census and Probe say "grade E" where they said "E":
+a card has no column heading to explain a letter.
+
+**A detector that is busy for a moment no longer empties its page.** A
+detector fills its rows under a lock it does not wait for, so that the
+screen can never stall the listening. Now and then it answers "no more rows"
+early, and the page believed it: Roster's list went to its empty page and
+came back on page one, and a device opened from it closed by itself. A list
+that comes back shorter is now held for half a second before it is believed;
+one that grows is believed at once. On the board, with 26 devices in the
+list: Roster stayed on page 3 of 7 through five photographs and an opened
+device was still open at five checks in a row, where the same steps before
+lost the page in one photograph of six and closed the device both times.
+
+**The keeper has five more things to do in a quiet room, and sweeps its beam
+more smoothly.** A boat sails round its foot and is greeted as it leaves. A
+moth comes to the lamp and circles it six times. It blows soap bubbles and
+laughs when one bursts. It sneezes, twice. The lighthouse signals with a
+flag in each hand; the lantern, which has no arms, looks about and smiles
+instead. The beam it sweeps passes through nine bearings where it had five.
+A scene still comes every 25 seconds, and a round of them is now ten scenes
+and a little over four minutes where it was five scenes and two minutes. The
+pictures are new Blender renders, 31 for the lighthouse and 27 for the
+lantern, and take 0.71 MB of flash: the image is 5.17 MB of its 7 MB. None
+of them changes the colour of the lamp, which is still the verdict, and a
+scene plays only while the room is quiet. Measured on the board over a full
+round with the lighthouse: the glass is redrawn 46 times a second whether a
+scene is playing or not, the slowest redraw took 17 ms, none of 2,250 paints
+was missed, and the radio dropped nothing.
+
 ## v4.7.2 - once a tap
 
 > [!NOTE]

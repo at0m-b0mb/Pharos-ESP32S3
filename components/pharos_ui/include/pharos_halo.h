@@ -806,6 +806,40 @@ typedef enum {
     PH_MOOD_WARY_C,    /* wary, eyes the other way, hands not still           */
     PH_MOOD_SLEEPY_Z3, /* asleep, the z's drifting off                        */
     PH_MOOD_YAWN,      /* falling asleep                                      */
+    /* MORE OF THE QUIET ROOM. Five more scenes, each a run of frames with
+     * the motion in it, and the bearings between the beam's five. Calm, every
+     * one: see ph_mood_level(). */
+    PH_MOOD_SHIP_1,    /* a ship goes by: coming out from behind the foot     */
+    PH_MOOD_SHIP_2,
+    PH_MOOD_SHIP_3,
+    PH_MOOD_SHIP_4,    /* ...dead ahead                                       */
+    PH_MOOD_SHIP_5,
+    PH_MOOD_SHIP_6,
+    PH_MOOD_SHIP_7,
+    PH_MOOD_SHIP_8,    /* ...and away behind the other side                   */
+    PH_MOOD_MOTH_1,    /* a moth going round the lamp, six places round it    */
+    PH_MOOD_MOTH_2,
+    PH_MOOD_MOTH_3,
+    PH_MOOD_MOTH_4,
+    PH_MOOD_MOTH_5,
+    PH_MOOD_MOTH_6,
+    PH_MOOD_BUB_1,     /* blowing a bubble                                    */
+    PH_MOOD_BUB_2,     /* ...it rises                                         */
+    PH_MOOD_BUB_3,
+    PH_MOOD_BUB_4,
+    PH_MOOD_BUB_5,
+    PH_MOOD_BUB_6,     /* ...and the first one goes pop                       */
+    PH_MOOD_SNEEZE_1,  /* a sneeze coming                                     */
+    PH_MOOD_SNEEZE_2,  /* ...the sneeze, and the lamp jumps                   */
+    PH_MOOD_SNEEZE_3,  /* ...and the moment after                             */
+    PH_MOOD_BEAM_L2,   /* the beam between left and front-left                */
+    PH_MOOD_BEAM_FL2,  /* ...between front-left and straight out              */
+    PH_MOOD_BEAM_FR2,  /* ...between straight out and front-right             */
+    PH_MOOD_BEAM_R2,   /* ...between front-right and right                    */
+    PH_MOOD_FLAG_A,    /* signal flags: both out                              */
+    PH_MOOD_FLAG_B,    /* ...one up, one down                                 */
+    PH_MOOD_FLAG_C,    /* ...the other way                                    */
+    PH_MOOD_FLAG_D,    /* ...both up                                          */
     PH_MOOD_N,
 } ph_mood_t;
 
@@ -1036,6 +1070,177 @@ unsigned ph_story_rows_per_find(unsigned finds, unsigned rows);
  * worth a row only after everything that is a fact. An unknown label comes
  * last and is still shown: a new fact must not vanish by not being listed. */
 int ph_story_fact_rank(const char *label, bool real_addr);
+
+/* ---- THE LIST PAGE'S CARDS --------------------------------------------
+ *
+ * WHAT I FOUND, WHO AND WHAT, a place's watches and a detector's own rows
+ * are one page: a title, a line under it, and up to PH_ROWS cards that
+ * follow the glass. Where a card sits and how wide it is used to be worked
+ * out inside the HUD, where no test could reach it. It is here so that what
+ * a lens may put in a row can be checked against the card it is drawn on.
+ *
+ * A list that is all on one page is laid out for the rows it has (`n` of 1
+ * to PH_ROWS); a paged list keeps PH_ROWS slots. The cards follow the chord
+ * and what is IN them does not: every row's text sits in the columns of the
+ * narrowest card, so the lines start in one place. */
+#define PH_LIST_R        18  /* a card's corner radius                    */
+#define PH_LIST_AIR       6  /* between a card and the safe edge          */
+#define PH_LIST_W_MAX   420  /* the middle cards stop short of the edge   */
+#define PH_LIST_PAD      22  /* from a card's edge to its text            */
+#define PH_LIST_ASIDE_W  74  /* the short reading at the right: "2m ago"  */
+#define PH_LIST_CHEV_W   16  /* the mark that says a row opens something  */
+
+/* The centre of card `i` of `n`, from the centre of the glass. */
+int16_t ph_list_dy(unsigned i, unsigned n);
+/* Its width: the chord at its far corners, the same for a card and the one
+ * mirrored about the middle of the stack, and never past PH_LIST_W_MAX. */
+int16_t ph_list_w(unsigned i, unsigned n);
+/* The width the two lines of a row may use, in the narrowest card of a list
+ * of `n`. A row with a reading at its right edge or a chevron (`aside`)
+ * stops short of them; a row with neither runs to the card's edge. */
+int16_t ph_list_text_w(unsigned n, bool aside);
+
+/* A DETECTOR'S ROW, AS THE LIST PAGE DRAWS IT.
+ *
+ * A lens fills a row with a left, a right and sometimes a reading between
+ * them. They used to be drawn as a table - label, column, value - on a page
+ * of its own that looked like nothing else on the device. They are drawn on
+ * the list page's cards now, and a row is one of three things:
+ *
+ *   a label and its value    the label at the left, the value set large at
+ *                            the right edge, where a column of them lines up
+ *   a thing (row->thing)     its name, under what was concluded about it
+ *   a sentence (no right)    the only line
+ *
+ * A value used to sit under its label, both at the left, and two thirds of
+ * every card was empty: the row was read for a figure that was the smallest
+ * thing on it. The reading between a thing's two halves goes to its right
+ * edge; a pair's right edge is the value's, so its reading follows the label
+ * ("Ch 6, peak" and "3 ap"). A row that a press acts on - a control, or any
+ * row of a lens that can open one - is a door and gets the chevron. The
+ * colour is the row's stated tone; a control with nothing to warn about
+ * wears the accent, as every other "you can act on this" does, and so does
+ * the device talking about its own limits. */
+/* A LIST THAT ANSWERS SHORT FOR A MOMENT HAS NOT SHRUNK.
+ *
+ * A lens fills its rows under a lock it will not wait for: the screen must
+ * never stall the task that is listening. So now and then it answers "no
+ * more rows" early - at row 9 of 26, or at row 0. Believed at once, that is
+ * a page of devices blinking to "Nothing yet" and coming back on its first
+ * page, and an opened row closing by itself (Roster did both, 2026-12-06).
+ *
+ * A count that falls is held for PH_LIST_HOLD paints before it is believed;
+ * one that holds or rises is believed at once. A list nothing has been drawn
+ * of yet is believed empty after PH_LIST_HOLD_EMPTY paints: a tap must not
+ * wait half a second to be told there is nothing there. */
+#define PH_LIST_HOLD        10 /* paints: half a second at twenty a second */
+#define PH_LIST_HOLD_EMPTY   2
+
+typedef struct {
+    unsigned shown;  /* the rows the page was last drawn with          */
+    uint8_t misses;  /* paints in a row that answered with fewer       */
+    bool drawn;      /* something of this list is on the glass         */
+} ph_list_hold_t;
+
+void ph_list_hold_reset(ph_list_hold_t *h);
+/* True when `got` rows are to be drawn, false to leave the glass as it is.
+ * `whole` is false when a row that was counted could not then be read: the
+ * lens went busy part-way down the page, and that is never believed at
+ * once, whatever the count. */
+bool ph_list_hold_take(ph_list_hold_t *h, unsigned got, bool whole);
+
+typedef enum {
+    PH_ROW_INK_QUIET = 0, /* a reading with nothing to act on         */
+    PH_ROW_INK_GOOD,
+    PH_ROW_INK_WARN,
+    PH_ROW_INK_BAD,
+    PH_ROW_INK_OURS,      /* a control, or the device on itself       */
+} ph_row_ink_t;
+
+typedef enum {
+    PH_ROW_LINE = 0, /* a sentence: the only line                       */
+    PH_ROW_PAIR,     /* a label, and its value at the right edge        */
+    PH_ROW_THING,    /* a network or device, under what was concluded   */
+} ph_row_shape_t;
+
+typedef struct {
+    ph_row_shape_t shape;
+    const char *kicker; /* a thing's conclusion, small, in its colour; else "" */
+    const char *name;   /* a thing's name, a sentence, or a pair's label       */
+    const char *value;  /* a pair's value; "" for the other two                */
+    const char *aside;  /* a short reading: at the right edge of a thing or a
+                         * sentence, after the label of a pair; "" for none    */
+    ph_row_ink_t ink;
+    bool door;          /* a press does something: draw the chevron            */
+    bool stays;         /* a press leaves the page where it is: see below      */
+} ph_row_face_t;
+
+/* `opens` is true when a press on this row opens a page about it; `edits`
+ * when the lens changes its controls in place (System, Ring). The strings in
+ * `out` point into `row`, which must outlive them.
+ *
+ * `stays` is for the finger. A row that opens a page may light when it is
+ * touched: the page that follows is drawn in the dark, so the lit row is the
+ * only thing redrawn while the light is on. A row that stays where it is -
+ * a reading, or a control that changes under the finger - would be drawn
+ * lit, unlit and then changed inside a tenth of a second, which this panel
+ * shows as lines across the card (the quick settings tiles did, 2026-12-04);
+ * and a reading that lights and then does nothing says the glass is broken. */
+void ph_row_face(const struct pharos_lens_row *row, bool opens, bool edits,
+                 ph_row_face_t *out);
+
+/* A CAPTION, AS A CARD SETS IT.
+ *
+ * A lens writes its labels the way the column of a table wanted them: lower
+ * case, with two spaces where a gap was meant ("model  (it says)"). On a
+ * card the label is the first thing read on its row, so its first letter is
+ * raised - the first only, and only a plain a to z: "sub-GHz", "dBm" and
+ * "802.11w" are spelt the way they are - and a run of spaces is one space.
+ * Never for a name heard from the air, which is drawn as it was heard.
+ * Returns the bytes written, not counting the terminator. */
+size_t ph_caption(const char *src, char *out, size_t cap);
+
+/* What a row says at its left edge: a thing's name exactly as the lens gave
+ * it; a sentence or a label as a caption; and a pair's short reading after
+ * its label and a middle dot, because the right edge is the value's. */
+#define PH_ROW_LABEL_MAX 44 /* 25 of label, a spaced dot, 11 of reading, the end */
+size_t ph_row_label(const ph_row_face_t *f, char *out, size_t cap);
+
+/* A LABEL AND ITS VALUE SHARE ONE LINE.
+ *
+ * The value is the figure the row is read for and is set at PS_TYPE_TITLE;
+ * its label is set at PS_TYPE_BODY, the size of every other line that is
+ * read on these cards, in the softer colour of a caption. Most pairs fit
+ * that way. One that does not gives
+ * ground in the order that costs least: the label drops to PS_TYPE_LABEL
+ * first, then the value to PS_TYPE_BODY, and only then is anything cut -
+ * and what is cut is the label. The value is never the half that is cut.
+ *
+ * The widths are the HUD's, measured in the faces themselves; the host suite
+ * holds the rule against the widest a face can be (ps_text_w), for every
+ * length the row contract allows. */
+#define PH_PAIR_GAP        12 /* between a label and its value                  */
+#define PH_PAIR_EDGE       16 /* from a value to its card's edge                */
+#define PH_PAIR_EDGE_DOOR  30 /* ...on a page with chevrons at that edge        */
+
+/* The width a label and its value share in the narrowest card of a list of
+ * `n`. `door` is true when any row of the page has a chevron: every value on
+ * the page then stops short of that column, so the figures line up. */
+int16_t ph_list_pair_w(unsigned n, bool door);
+
+typedef struct {
+    ps_type_t label_type; /* PS_TYPE_BODY, or PS_TYPE_LABEL for a long pair  */
+    ps_type_t value_type; /* PS_TYPE_TITLE, or PS_TYPE_BODY for a longer one */
+    int16_t value_w;      /* the value's width as it is drawn                */
+    int16_t label_w;      /* the room its label has, and is cut to           */
+    bool whole;           /* the label is drawn in full                      */
+} ph_pair_fit_t;
+
+/* `label_w[0]` and `[1]` are the label's widths at PS_TYPE_BODY and at
+ * PS_TYPE_LABEL; `value_w[0]` and `[1]` the value's at PS_TYPE_TITLE and at
+ * PS_TYPE_BODY. */
+void ph_pair_fit(int16_t column, const int16_t label_w[2],
+                 const int16_t value_w[2], ph_pair_fit_t *out);
 
 /* WHOSE FIND IS IT: THE DRILL'S, OR THE ROOM'S.
  *

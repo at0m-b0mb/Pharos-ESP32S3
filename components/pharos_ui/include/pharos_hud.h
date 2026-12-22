@@ -242,12 +242,12 @@ int pharos_hud_home_hit(int16_t x, int16_t y);
 void pharos_hud_browse(const char *name, const char *summary, const char *team,
                        unsigned index, unsigned total, uint32_t rgb);
 
-/* DETAIL: the active lens' own evidence, a page of rows at a time.
+/* A LENS' OWN ROWS HAVE NO PAGE OF THEIR OWN ANY MORE.
  *
- * `rows` points at `n` filled rows - already the page's worth, the caller does
- * the slicing - and page/pages drive the indicator. n = 0 draws the empty
- * state rather than a blank page, because a list with nothing in it is a
- * finding too. */
+ * They were a table with column headings (pharos_hud_detail), the last page
+ * that looked like the face before this one. The UI layer now turns each
+ * row into a story row with ph_row_face() and draws it with
+ * pharos_hud_story(), on the cards WHO AND WHAT uses one tap earlier. */
 /* FOUR ROWS, NOT SIX, AND WHY THE NUMBER WENT DOWN.
  *
  * Six rows fitted the glass at a 36 px pitch. This panel is 466 px across a
@@ -262,10 +262,6 @@ void pharos_hud_browse(const char *name, const char *summary, const char *team,
  * targets on the screen. */
 #define PHAROS_HUD_ROWS 4
 #define PHAROS_HUD_ROW_PITCH 58
-void pharos_hud_detail(const char *lens, const char *head_left,
-                       const char *head_right,
-                       const struct pharos_lens_row *rows, unsigned n,
-                       unsigned page, unsigned pages, int focus, bool openable);
 
 
 /* ---- the first-run guide ---------------------------------------------
@@ -341,16 +337,30 @@ void pharos_hud_card(const struct pharos_hud_card *c);
  * them" (detail pages, the guide). The receive-only tell moves to the dot. */
 void pharos_hud_pager(int at);
 
-/* ---- WHAT I FOUND ---------------------------------------------------- */
+/* ---- WHAT I FOUND, AND EVERY OTHER LIST ------------------------------ */
 struct pharos_hud_story_row {
-    const char *kicker;  /* "ATTACK", "HACKING TOOL"                 */
+    const char *kicker;  /* "ATTACK", "HACKING TOOL"; empty for a row
+                          * that is one line, which is then set in the
+                          * middle of its card                        */
     const char *name;    /* "someone is deauthing"                   */
-    const char *age;     /* "2m ago"                                 */
+    const char *age;     /* "2m ago", or a short reading: "c11 -75"  */
     uint32_t rgb;        /* the state colour of its kind            */
-    bool plain;          /* a fact, not a door: no chevron           */
+    bool plain;          /* a fact, not a door: no chevron. With no
+                          * age either, its name runs to the edge    */
+    /* A READING, SET LARGE AT THE RIGHT EDGE. With one, `name` is its label
+     * on the same line and the row has no kicker or age: what a detector
+     * measured, or what a setting is set to. The label gives ground before
+     * the value does and is the only half ever cut (ph_pair_fit). NULL or
+     * empty for every other row. */
+    const char *value;
+    uint32_t value_rgb;  /* the reading's colour                    */
+    bool still;          /* a press leaves the page where it is, so the
+                          * card does not light under the finger     */
 };
-/* One page of finds, newest first, on the detail page's row zones. With
- * nothing found (n 0 on page 0) the keeper reads, wearing `mood`. */
+/* One page of rows on the row zones: finds newest first, a place's watches,
+ * the facts behind a find, or a detector's own rows. A list that is all on
+ * one page is laid out for the rows it has. With nothing to list (n 0 on
+ * page 0) the keeper reads, wearing `mood`. */
 void pharos_hud_story(const char *title, const char *summary,
                       const struct pharos_hud_story_row *rows, unsigned n,
                       unsigned page, unsigned pages, uint8_t mood,

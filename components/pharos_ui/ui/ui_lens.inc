@@ -322,21 +322,6 @@ static void alarm_pump(const pharos_lens_t *active,
     s_alarm_band = band;
 }
 
-/* The lens' name in capitals, in a static buffer - the HUD copies it. */
-static const char *lens_caps(const pharos_lens_t *active)
-{
-    static char name[16];
-    unsigned k = 0;
-    if (active) {
-        for (; active->name[k] && k < sizeof(name) - 1; k++) {
-            const char c = active->name[k];
-            name[k] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
-        }
-    }
-    name[k] = '\0';
-    return name;
-}
-
 /* One accelerometer sample per UI tick - about 20 Hz, which is a dozen samples
  * per footfall at ordinary walking cadence. Cheap: one 6-byte I2C read. */
 static void motion_pump(void)

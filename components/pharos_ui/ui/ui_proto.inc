@@ -78,7 +78,6 @@ static void analytics_task(void *arg);
 static bool lens_launchable(const pharos_lens_t *l);
 static void alarm_pump(const pharos_lens_t *active,
                        const struct pharos_lens_display *d);
-static const char *lens_caps(const pharos_lens_t *active);
 static void motion_pump(void);
 static void catalogue_offer(const uint8_t mac[6], uint64_t now);
 static void ring_save(void);
