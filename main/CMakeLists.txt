@@ -1,5 +1,7 @@
 idf_component_register(
     SRCS "main.c" "console_glue.c"
+         "console/cmd_board.c" "console/cmd_radio.c"
+         "console/cmd_screen.c" "console/cmd_watch.c"
     INCLUDE_DIRS "."
     REQUIRES
         esp_timer nvs_flash
