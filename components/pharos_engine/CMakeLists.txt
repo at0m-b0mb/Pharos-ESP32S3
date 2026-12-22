@@ -39,6 +39,7 @@ idf_component_register(
         "pharos_squall.c"
         "pharos_twin.c"
         "pharos_vigil.c"
+        "pharos_ward11.c"
         "pharos_watch.c"
     INCLUDE_DIRS "include"
     REQUIRES pharos_core

@@ -43,6 +43,7 @@ typedef enum {
 #define PHAROS_ST_DISASSOC     0x0A
 #define PHAROS_ST_AUTH         0x0B
 #define PHAROS_ST_DEAUTH       0x0C
+#define PHAROS_ST_ACTION       0x0D
 
 #define PHAROS_DOT11_F_RETRY      (1u << 0)
 #define PHAROS_DOT11_F_PROTECTED  (1u << 1)
@@ -93,6 +94,9 @@ typedef enum {
 #define PHAROS_SEC_F_CCMP         (1u << 2) /* CCMP/GCMP offered pairwise   */
 #define PHAROS_SEC_F_AKM_8021X    (1u << 3) /* enterprise authentication    */
 #define PHAROS_SEC_F_AKM_OTHER    (1u << 4) /* an AKM the parser cannot name */
+#define PHAROS_SEC_F_CSA          (1u << 5) /* frame carries a CSA element    */
+#define PHAROS_SEC_F_IE_BAD       (1u << 6) /* malformed IE in element chain  */
+#define PHAROS_SEC_F_SAE_COMMIT   (1u << 7) /* auth frame: SAE commit (alg 3) */
 
 #define PHAROS_EV_SSID_MAX 32
 
@@ -172,6 +176,7 @@ typedef struct {
      * three or four that make a phone list the name. Zero for frames that are
      * not beacons or probe responses. */
     uint8_t ie_count;
+    uint8_t csa_channel;
     /* One byte longer than the longest legal SSID, so a full 32-character
      * name still fits WITH a terminator. Consumers read ssid_len, but the
      * console and the glass read the string, and a 32-byte buffer holding 32

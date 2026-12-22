@@ -58,6 +58,7 @@
 #include "pharos_twin.h"
 #include "pharos_lens_census.h"
 #include "pharos_radio.h"
+#include "pharos_ward11.h"
 #include "pharos_watch.h"
 
 static const char *TAG = "lens.ward";
@@ -69,6 +70,8 @@ EXT_RAM_BSS_ATTR static pharos_event_t s_slots[WARD_RING];
 static pharos_bus_t s_bus;
 EXT_RAM_BSS_ATTR static pw_engine_t s_engine;
 static pw_verdict_t s_verdict;
+EXT_RAM_BSS_ATTR static pw11_engine_t s_w11;
+static pw11_verdict_t s_w11_verdict;
 static SemaphoreHandle_t s_lock;
 
 /* Radios announcing the guarded network's NAME that are not the guarded
@@ -205,7 +208,9 @@ static bool ward_mount(void)
         s_lock = xSemaphoreCreateMutex();
     }
     pw_reset(&s_engine);
+    pw11_reset(&s_w11);
     memset(&s_verdict, 0, sizeof(s_verdict));
+    memset(&s_w11_verdict, 0, sizeof(s_w11_verdict));
     s_frames_mine = 0;
     s_frames_seen = 0;
     s_last_mine_us = 0;
@@ -400,6 +405,7 @@ static void ward_event(const pharos_event_t *ev)
         ward_note_group(&ev->u.dot11);
     }
     pw_observe(&s_engine, &ev->u.dot11, ev->t_us);
+    pw11_observe(&s_w11, &ev->u.dot11, ev->t_us);
 }
 
 static struct pharos_bus *ward_ingest(void) { return &s_bus; }
@@ -422,7 +428,9 @@ void pharos_lens_ward_guard(const uint8_t bssid[6], const char *ssid,
 
     /* A new target means the old evidence is about a different network. */
     pw_reset(&s_engine);
+    pw11_reset(&s_w11);
     memset(&s_verdict, 0, sizeof(s_verdict));
+    memset(&s_w11_verdict, 0, sizeof(s_w11_verdict));
     s_frames_mine = 0;
     s_last_mine_us = 0;
 
@@ -527,6 +535,7 @@ static void ward_tick(uint32_t dt_ms)
         .window_ms = 15000,
     };
     pw_evaluate(&s_engine, now, &ctx, &s_verdict);
+    pw11_evaluate(&s_w11, now, ctx.dwell_permil, &s_w11_verdict);
 
     /* AND ASK TWIN ABOUT THE GROUP WEARING THIS NAME.
      *
@@ -566,6 +575,7 @@ static void ward_select(void)
     if (s_have_target) {
         s_have_target = false;
         pw_reset(&s_engine);
+        pw11_reset(&s_w11);
         ESP_LOGI(TAG, "released; nothing under guard");
         (void)ward_retune();
     } else {
@@ -580,10 +590,12 @@ static bool k_ward_display(struct pharos_lens_display *o)
         return true;
     }
     pw_verdict_t v;
+    pw11_verdict_t w11;
     if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
         return false;
     }
     v = s_verdict;
+    w11 = s_w11_verdict;
     const bool have = s_have_target;
     const uint32_t mine = s_frames_mine;
     const uint32_t seen = s_frames_seen;
@@ -611,8 +623,13 @@ static bool k_ward_display(struct pharos_lens_display *o)
     const uint32_t quiet_s =
         last ? (uint32_t)((now - last) / 1000000ull) : 0u;
 
-    snprintf(o->big, sizeof(o->big), "%u", v.score);
-    snprintf(o->band, sizeof(o->band), "%s", pw_band_name(v.band));
+    const uint8_t top = w11.score > v.score ? w11.score : v.score;
+    snprintf(o->big, sizeof(o->big), "%u", top);
+    if (w11.score > v.score) {
+        snprintf(o->band, sizeof(o->band), "%s", pw11_band_name(w11.band));
+    } else {
+        snprintf(o->band, sizeof(o->band), "%s", pw_band_name(v.band));
+    }
     snprintf(o->detail, sizeof(o->detail), "%.14s  ch%u",
              ssid[0] ? ssid : "<hidden>", (unsigned)ch);
 
@@ -633,16 +650,20 @@ static bool k_ward_display(struct pharos_lens_display *o)
     } else {
         snprintf(o->why, sizeof(o->why), "%u frames of yours", (unsigned)mine);
     }
-    snprintf(o->advice, sizeof(o->advice), "%s", pw_band_advice(v.band));
+    if (w11.score > v.score) {
+        snprintf(o->advice, sizeof(o->advice), "%s", pw11_band_hint(w11.band));
+    } else {
+        snprintf(o->advice, sizeof(o->advice), "%s", pw_band_advice(v.band));
+    }
 
     o->families = v.families;
     o->fam_label[0] = "RATE";
     o->fam_label[1] = "SHAPE";
     o->fam_label[2] = "FORGE";
     o->fam_label[3] = "AFTER";
-    o->score = v.score;
-    o->raw_score = v.raw_score;
-    o->ceiling = v.ceiling;
+    o->score = top;
+    o->raw_score = v.raw_score > w11.score ? v.raw_score : w11.score;
+    o->ceiling = v.ceiling < w11.ceiling ? v.ceiling : w11.ceiling;
     o->has_score = true;
     /* This one IS a threat scale - it is the deauthentication engine, pointed
      * at one network - so the ring may read it off the score. */
@@ -653,10 +674,12 @@ static bool k_ward_display(struct pharos_lens_display *o)
 static bool k_ward_row(unsigned index, struct pharos_lens_row *out)
 {
     pw_verdict_t v;
+    pw11_verdict_t w11;
     if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
         return false;
     }
     v = s_verdict;
+    w11 = s_w11_verdict;
     const bool have = s_have_target;
     const uint32_t mine = s_frames_mine, seen = s_frames_seen;
     char ssid[33];
@@ -785,6 +808,44 @@ static bool k_ward_row(unsigned index, struct pharos_lens_row *out)
         out->tone = (why && why[0]) ? PHAROS_TONE_BAD : PHAROS_TONE_GOOD;
         return true;
     }
+    case 10:
+        snprintf(out->left, sizeof(out->left), "frame anomalies");
+        if (w11.score == 0) {
+            snprintf(out->right, sizeof(out->right), "none");
+            out->tone = PHAROS_TONE_GOOD;
+        } else {
+            snprintf(out->right, sizeof(out->right), "%s",
+                     pw11_band_name(w11.band));
+            out->tone = (w11.band >= PW11_BAND_SUSPICIOUS) ? PHAROS_TONE_BAD
+                                                           : PHAROS_TONE_WARN;
+        }
+        return true;
+    case 11:
+        snprintf(out->left, sizeof(out->left), "CSA spoof seen");
+        snprintf(out->right, sizeof(out->right), "%u",
+                 (unsigned)w11.csa_count);
+        out->tone = w11.csa_count ? PHAROS_TONE_BAD : PHAROS_TONE_GOOD;
+        return true;
+    case 12:
+        snprintf(out->left, sizeof(out->left), "malformed frames");
+        snprintf(out->right, sizeof(out->right), "%u",
+                 (unsigned)w11.malformed_count);
+        out->tone = w11.malformed_count ? PHAROS_TONE_BAD : PHAROS_TONE_GOOD;
+        return true;
+    case 13:
+        snprintf(out->left, sizeof(out->left), "auth burst (srcs)");
+        snprintf(out->right, sizeof(out->right), "%u",
+                 (unsigned)w11.auth_burst);
+        out->tone = (w11.auth_burst >= 8u) ? PHAROS_TONE_BAD
+                   : w11.auth_burst ? PHAROS_TONE_WARN : PHAROS_TONE_GOOD;
+        return true;
+    case 14:
+        snprintf(out->left, sizeof(out->left), "SAE brute-force");
+        snprintf(out->right, sizeof(out->right), "%u",
+                 (unsigned)w11.sae_commits);
+        out->tone = (w11.sae_commits >= 6u) ? PHAROS_TONE_BAD
+                   : w11.sae_commits ? PHAROS_TONE_WARN : PHAROS_TONE_GOOD;
+        return true;
     default:
         return false;
     }

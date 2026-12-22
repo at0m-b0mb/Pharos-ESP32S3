@@ -54,6 +54,7 @@ SRCS := \
   test_fix_names.c \
   test_fix_estate.c \
   test_fix_plumbing.c \
+  test_ward11.c \
   $(ROOT)/components/pharos_ui/pharos_theme.c \
   $(ROOT)/components/pharos_ui/pharos_style.c \
   $(ROOT)/components/pharos_ui/pharos_halo.c \
@@ -94,6 +95,7 @@ SRCS := \
   $(ROOT)/components/pharos_engine/pharos_squall.c \
   $(ROOT)/components/pharos_engine/pharos_twin.c \
   $(ROOT)/components/pharos_engine/pharos_vigil.c \
+  $(ROOT)/components/pharos_engine/pharos_ward11.c \
   $(ROOT)/components/pharos_engine/pharos_watch.c \
   $(ROOT)/components/pharos_ui/pharos_dial.c \
   $(ROOT)/components/pharos_radio/pharos_region.c \

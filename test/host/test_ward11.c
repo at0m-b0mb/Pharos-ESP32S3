@@ -1,0 +1,560 @@
+/* Pharos host tests — single-frame 802.11 anomaly detection (ward11).
+ *
+ * Every positive test has a matching NEGATIVE twin: a benign situation that
+ * would fool a naive detector. The negatives are the point.
+ *
+ *   CSA spoof     -> a legitimate AP doing a channel switch must NOT fire it
+ *   malformed IE  -> a beacon with a short but valid chain must NOT fire it
+ *   auth flood    -> three clients joining at once must NOT fire it
+ *   SAE commit    -> five WPA3 clients authenticating must NOT fire it
+ */
+#include <stdint.h>
+#include <string.h>
+
+#include "pharos_ward11.h"
+#include "pharos_dot11.h"
+#include "test_support.h"
+
+#define T0 100000000ull /* 100 s, comfortably past any epoch edge */
+
+static const uint8_t BCAST[6]   = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+static const uint8_t AP1[6]     = { 0x02, 0xAA, 0xBB, 0x00, 0x00, 0x01 };
+static const uint8_t ROGUE[6]   = { 0x02, 0xDE, 0xAD, 0x00, 0x00, 0x66 };
+
+static pharos_ev_dot11_t mk_beacon(const uint8_t bssid[6], uint8_t channel,
+                                   uint8_t rsn, int8_t rssi)
+{
+    pharos_ev_dot11_t f;
+    memset(&f, 0, sizeof(f));
+    f.type = PHAROS_FT_MGMT;
+    f.subtype = PHAROS_ST_BEACON;
+    memcpy(f.a1, BCAST, 6);
+    memcpy(f.a2, bssid, 6);
+    memcpy(f.a3, bssid, 6);
+    f.channel = channel;
+    f.ap_channel = channel;
+    f.rssi = rssi;
+    f.rsn_flags = rsn;
+    f.ie_count = 12;
+    memcpy(f.ssid, "testnet", 7);
+    f.ssid_len = 7;
+    return f;
+}
+
+static pharos_ev_dot11_t mk_auth(const uint8_t src[6], const uint8_t dst[6],
+                                 int8_t rssi)
+{
+    pharos_ev_dot11_t f;
+    memset(&f, 0, sizeof(f));
+    f.type = PHAROS_FT_MGMT;
+    f.subtype = PHAROS_ST_AUTH;
+    memcpy(f.a1, dst, 6);
+    memcpy(f.a2, src, 6);
+    memcpy(f.a3, dst, 6);
+    f.channel = 6;
+    f.rssi = rssi;
+    return f;
+}
+
+static pharos_ev_dot11_t mk_sae_commit(const uint8_t src[6],
+                                       const uint8_t dst[6], int8_t rssi)
+{
+    pharos_ev_dot11_t f = mk_auth(src, dst, rssi);
+    f.sec_flags |= PHAROS_SEC_F_SAE_COMMIT;
+    return f;
+}
+
+static pharos_ev_dot11_t mk_csa_beacon(const uint8_t bssid[6],
+                                       uint8_t cur_chan, uint8_t new_chan,
+                                       uint8_t rsn, int8_t rssi)
+{
+    pharos_ev_dot11_t f = mk_beacon(bssid, cur_chan, rsn, rssi);
+    f.sec_flags |= PHAROS_SEC_F_CSA;
+    f.csa_channel = new_chan;
+    return f;
+}
+
+static pharos_ev_dot11_t mk_csa_action(const uint8_t src[6], uint8_t new_chan)
+{
+    pharos_ev_dot11_t f;
+    memset(&f, 0, sizeof(f));
+    f.type = PHAROS_FT_MGMT;
+    f.subtype = PHAROS_ST_ACTION;
+    memcpy(f.a1, BCAST, 6);
+    memcpy(f.a2, src, 6);
+    memcpy(f.a3, src, 6);
+    f.channel = 6;
+    f.rssi = -50;
+    f.sec_flags |= PHAROS_SEC_F_CSA;
+    f.csa_channel = new_chan;
+    return f;
+}
+
+static pharos_ev_dot11_t mk_malformed_beacon(const uint8_t bssid[6],
+                                             uint8_t channel)
+{
+    pharos_ev_dot11_t f = mk_beacon(bssid, channel, 0, -50);
+    f.sec_flags |= PHAROS_SEC_F_IE_BAD;
+    f.ie_count = 3;
+    return f;
+}
+
+static void feed_beacons(pw11_engine_t *e, const uint8_t bssid[6],
+                         uint8_t channel, uint8_t rsn, int n, uint64_t t0)
+{
+    for (int i = 0; i < n; i++) {
+        pharos_ev_dot11_t b = mk_beacon(bssid, channel, rsn, -50);
+        pw11_observe(e, &b, t0 + (uint64_t)i * 100000ull);
+    }
+}
+
+/* ======================================================================== */
+/*  Band names must never say "safe", "clear" or "secure".                  */
+/* ======================================================================== */
+
+static void test_ward11_band_names(void)
+{
+    banner("ward11: band names");
+    for (int i = 0; i <= (int)PW11_BAND_ATTACK_LIKELY; i++) {
+        const char *name = pw11_band_name((pw11_band_t)i);
+        CHECK(name != NULL, "band %d has a name", i);
+        CHECK_BAND_WORD(name);
+    }
+    for (int i = 0; i <= (int)PW11_BAND_ATTACK_LIKELY; i++) {
+        const char *hint = pw11_band_hint((pw11_band_t)i);
+        CHECK(hint != NULL, "band %d has a hint", i);
+        CHECK_BAND_WORD(hint);
+    }
+}
+
+/* ======================================================================== */
+/*  CSA spoof detection.                                                    */
+/* ======================================================================== */
+
+static void test_ward11_csa_from_unknown_ap(void)
+{
+    banner("ward11: CSA from unknown AP fires");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    pharos_ev_dot11_t f = mk_csa_beacon(ROGUE, 6, 11, 0, -50);
+    pw11_observe(&e, &f, T0);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0, 1000, &v);
+    CHECK(v.score >= 20, "CSA from unknown AP scores >= 20, got %u", v.score);
+    CHECK(v.families & PW11_FAM_CSA, "CSA family flagged");
+    CHECK(v.csa_count >= 1, "CSA count >= 1");
+}
+
+static void test_ward11_csa_bad_channel(void)
+{
+    banner("ward11: CSA to channel 0 fires");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    feed_beacons(&e, AP1, 6, PHAROS_RSN_F_PRESENT, 10, T0);
+
+    pharos_ev_dot11_t f = mk_csa_beacon(AP1, 6, 0, PHAROS_RSN_F_PRESENT, -50);
+    pw11_observe(&e, &f, T0 + 2000000ull);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 2000000ull, 1000, &v);
+    CHECK(v.score >= 20, "CSA to ch 0 scores >= 20, got %u", v.score);
+    CHECK(v.families & PW11_FAM_CSA, "CSA family flagged");
+}
+
+static void test_ward11_csa_action_frame(void)
+{
+    banner("ward11: CSA as Action frame from unknown source fires");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    pharos_ev_dot11_t f = mk_csa_action(ROGUE, 11);
+    pw11_observe(&e, &f, T0);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0, 1000, &v);
+    CHECK(v.score >= 20, "CSA Action from unknown fires, got %u", v.score);
+    CHECK(v.families & PW11_FAM_CSA, "CSA family flagged");
+}
+
+/* NEGATIVE: a legitimate AP that has been beaconing does a channel switch.
+ * This is ordinary network management and must NOT fire. */
+static void test_ward11_csa_legitimate(void)
+{
+    banner("ward11: legitimate CSA from established AP is quiet");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    feed_beacons(&e, AP1, 6, PHAROS_RSN_F_PRESENT, 20, T0);
+
+    pharos_ev_dot11_t f = mk_csa_beacon(AP1, 6, 11,
+                                        PHAROS_RSN_F_PRESENT, -50);
+    pw11_observe(&e, &f, T0 + 3000000ull);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 3000000ull, 1000, &v);
+    CHECK(v.score == 0, "legitimate CSA is quiet, got %u", v.score);
+    CHECK(v.band == PW11_BAND_QUIET, "band is QUIET");
+}
+
+/* ======================================================================== */
+/*  Malformed IE detection.                                                 */
+/* ======================================================================== */
+
+static void test_ward11_malformed_ie(void)
+{
+    banner("ward11: malformed IE fires");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    pharos_ev_dot11_t f = mk_malformed_beacon(ROGUE, 6);
+    pw11_observe(&e, &f, T0);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0, 1000, &v);
+    CHECK(v.score >= 20, "malformed IE scores >= 20, got %u", v.score);
+    CHECK(v.families & PW11_FAM_MALFORMED, "malformed family flagged");
+    CHECK(v.malformed_count >= 1, "malformed count >= 1");
+}
+
+static void test_ward11_multiple_malformed(void)
+{
+    banner("ward11: multiple malformed IEs escalate");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    for (int i = 0; i < 5; i++) {
+        pharos_ev_dot11_t f = mk_malformed_beacon(ROGUE, 6);
+        pw11_observe(&e, &f, T0 + (uint64_t)i * 100000ull);
+    }
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 500000ull, 1000, &v);
+    CHECK(v.c_malformed >= 40, "5 malformed frames escalate, got %u", v.c_malformed);
+}
+
+/* NEGATIVE: a beacon with a valid but short IE chain must not fire. */
+static void test_ward11_short_valid_beacon(void)
+{
+    banner("ward11: short but valid beacon is quiet");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    pharos_ev_dot11_t f = mk_beacon(AP1, 6, 0, -50);
+    f.ie_count = 4;
+    pw11_observe(&e, &f, T0);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0, 1000, &v);
+    CHECK(v.malformed_count == 0, "valid short beacon has 0 malformed");
+    CHECK(!(v.families & PW11_FAM_MALFORMED), "malformed family NOT flagged");
+}
+
+/* ======================================================================== */
+/*  Auth flood detection.                                                   */
+/* ======================================================================== */
+
+static void test_ward11_auth_flood(void)
+{
+    banner("ward11: auth flood from many sources fires");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    feed_beacons(&e, AP1, 6, PHAROS_RSN_F_PRESENT, 5, T0);
+
+    for (int i = 0; i < 20; i++) {
+        uint8_t src[6] = { 0x02, 0xCC, 0x00, 0x00, 0x00, (uint8_t)i };
+        pharos_ev_dot11_t f = mk_auth(src, AP1, -40);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 10000ull);
+    }
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 1200000ull, 1000, &v);
+    CHECK(v.score >= 20, "auth flood scores >= 20, got %u", v.score);
+    CHECK(v.families & PW11_FAM_AUTH, "auth family flagged");
+    CHECK(v.auth_burst >= 16, "auth burst >= 16, got %u", v.auth_burst);
+}
+
+static void test_ward11_auth_flood_escalation(void)
+{
+    banner("ward11: auth flood escalates with more sources");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    for (int i = 0; i < 8; i++) {
+        uint8_t src[6] = { 0x02, 0xCC, 0x00, 0x00, 0x00, (uint8_t)i };
+        pharos_ev_dot11_t f = mk_auth(src, AP1, -40);
+        pw11_observe(&e, &f, T0 + (uint64_t)i * 10000ull);
+    }
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 100000ull, 1000, &v);
+    CHECK(v.c_auth >= 15, "8 sources score >= 15, got %u", v.c_auth);
+
+    for (int i = 8; i < 20; i++) {
+        uint8_t src[6] = { 0x02, 0xCC, 0x00, 0x00, 0x00, (uint8_t)i };
+        pharos_ev_dot11_t f = mk_auth(src, AP1, -40);
+        pw11_observe(&e, &f, T0 + (uint64_t)i * 10000ull);
+    }
+
+    pw11_evaluate(&e, T0 + 200000ull, 1000, &v);
+    CHECK(v.c_auth >= 35, "20 sources escalate to >= 35, got %u", v.c_auth);
+}
+
+/* NEGATIVE: a handful of clients joining at once is ordinary. */
+static void test_ward11_auth_normal(void)
+{
+    banner("ward11: three clients joining is quiet");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    feed_beacons(&e, AP1, 6, PHAROS_RSN_F_PRESENT, 5, T0);
+
+    for (int i = 0; i < 3; i++) {
+        uint8_t src[6] = { 0x02, 0xCC, 0x00, 0x00, 0x00, (uint8_t)i };
+        pharos_ev_dot11_t f = mk_auth(src, AP1, -50);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 500000ull);
+    }
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 2500000ull, 1000, &v);
+    CHECK(v.c_auth == 0, "3 clients is not a flood, got %u", v.c_auth);
+    CHECK(v.band == PW11_BAND_QUIET, "band is QUIET");
+}
+
+/* ======================================================================== */
+/*  SAE brute-force detection.                                              */
+/* ======================================================================== */
+
+static void test_ward11_sae_brute(void)
+{
+    banner("ward11: SAE commit flood fires");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    feed_beacons(&e, AP1, 6,
+                 PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_SAE, 5, T0);
+
+    for (int i = 0; i < 20; i++) {
+        uint8_t src[6] = { 0x02, 0xDD, 0x00, 0x00, 0x00, (uint8_t)i };
+        pharos_ev_dot11_t f = mk_sae_commit(src, AP1, -40);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 10000ull);
+    }
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 1200000ull, 1000, &v);
+    CHECK(v.score >= 20, "SAE flood scores >= 20, got %u", v.score);
+    CHECK(v.families & PW11_FAM_SAE, "SAE family flagged");
+    CHECK(v.sae_commits >= 16, "sae_commits >= 16, got %u", v.sae_commits);
+}
+
+/* NEGATIVE: a few WPA3 clients authenticating is ordinary. */
+static void test_ward11_sae_normal(void)
+{
+    banner("ward11: five SAE commits is quiet");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    feed_beacons(&e, AP1, 6,
+                 PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_SAE, 5, T0);
+
+    for (int i = 0; i < 5; i++) {
+        uint8_t src[6] = { 0x02, 0xDD, 0x00, 0x00, 0x00, (uint8_t)i };
+        pharos_ev_dot11_t f = mk_sae_commit(src, AP1, -50);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 500000ull);
+    }
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 3500000ull, 1000, &v);
+    CHECK(v.c_sae == 0, "5 SAE commits is not a brute force, got %u", v.c_sae);
+    CHECK(v.band == PW11_BAND_QUIET, "band is QUIET");
+}
+
+/* ======================================================================== */
+/*  Corroboration: multiple families raise the ceiling.                     */
+/* ======================================================================== */
+
+static void test_ward11_corroboration(void)
+{
+    banner("ward11: two families reach higher than one alone");
+
+    /* One family alone, capped at PW11_CAP_ONE_FAMILY. */
+    pw11_engine_t e1;
+    pw11_reset(&e1);
+    for (int i = 0; i < 10; i++) {
+        pharos_ev_dot11_t f = mk_malformed_beacon(ROGUE, 6);
+        pw11_observe(&e1, &f, T0 + (uint64_t)i * 100000ull);
+    }
+    pw11_verdict_t v1;
+    pw11_evaluate(&e1, T0 + 1000000ull, 1000, &v1);
+
+    /* Two families. */
+    pw11_engine_t e2;
+    pw11_reset(&e2);
+    for (int i = 0; i < 10; i++) {
+        pharos_ev_dot11_t f = mk_malformed_beacon(ROGUE, 6);
+        pw11_observe(&e2, &f, T0 + (uint64_t)i * 100000ull);
+    }
+    pharos_ev_dot11_t csa = mk_csa_beacon(ROGUE, 6, 0, 0, -50);
+    pw11_observe(&e2, &csa, T0 + 1100000ull);
+
+    pw11_verdict_t v2;
+    pw11_evaluate(&e2, T0 + 1100000ull, 1000, &v2);
+
+    CHECK(v1.score <= PW11_CAP_ONE_FAMILY,
+          "one family capped at %u, got %u", PW11_CAP_ONE_FAMILY, v1.score);
+    CHECK(v2.score > v1.score,
+          "two families score higher: %u > %u", v2.score, v1.score);
+}
+
+/* ======================================================================== */
+/*  Ceiling model.                                                          */
+/* ======================================================================== */
+
+static void test_ward11_ceiling(void)
+{
+    banner("ward11: ceiling model");
+
+    CHECK_EQ(pw11_ceiling(1000), PW11_CEILING_MAX);
+    CHECK_EQ(pw11_ceiling(900), PW11_CEILING_MAX);
+    CHECK_EQ(pw11_ceiling(700), PW11_CEILING_HARD_EVIDENCE);
+    CHECK_EQ(pw11_ceiling(500), 60);
+    CHECK_EQ(pw11_ceiling(100), 60);
+    CHECK_EQ(pw11_ceiling(0), 60);
+
+    CHECK(PW11_CEILING_MAX < 100,
+          "ceiling never reaches 100 — honesty model");
+}
+
+/* ======================================================================== */
+/*  Reset clears all state.                                                 */
+/* ======================================================================== */
+
+static void test_ward11_reset(void)
+{
+    banner("ward11: reset clears state");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    for (int i = 0; i < 5; i++) {
+        pharos_ev_dot11_t f = mk_malformed_beacon(ROGUE, 6);
+        pw11_observe(&e, &f, T0 + (uint64_t)i * 100000ull);
+    }
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 500000ull, 1000, &v);
+    CHECK(v.score > 0, "pre-reset has findings");
+
+    pw11_reset(&e);
+    pw11_evaluate(&e, T0 + 1000000ull, 1000, &v);
+    CHECK(v.score == 0, "post-reset is clean");
+    CHECK(v.band == PW11_BAND_QUIET, "post-reset band is QUIET");
+}
+
+/* ======================================================================== */
+/*  802.11 parser: ie_well_formed.                                          */
+/* ======================================================================== */
+
+static void test_ward11_ie_well_formed(void)
+{
+    banner("ward11: IE well-formed checker");
+
+    /* A valid chain. */
+    const uint8_t good[] = {
+        0x00, 0x04, 'T', 'e', 's', 't',   /* SSID "Test"  */
+        0x01, 0x02, 0x82, 0x84,            /* supported rates */
+        0x03, 0x01, 0x06,                  /* DS parameter: ch 6 */
+    };
+    CHECK(pharos_dot11_ie_well_formed(good, sizeof(good), 0),
+          "valid chain is well formed");
+
+    /* An element that claims more than the frame holds. */
+    const uint8_t bad[] = {
+        0x00, 0x04, 'T', 'e', 's', 't',
+        0x01, 0x20, 0x82, 0x84,            /* claims 32 bytes, has 2 */
+    };
+    CHECK(!pharos_dot11_ie_well_formed(bad, sizeof(bad), 0),
+          "overlong element is detected");
+
+    /* Empty body. */
+    CHECK(pharos_dot11_ie_well_formed(NULL, 0, 0),
+          "NULL body is accepted (nothing to judge)");
+
+    /* Single element, exactly fills the frame. */
+    const uint8_t exact[] = { 0x03, 0x01, 0x06 };
+    CHECK(pharos_dot11_ie_well_formed(exact, sizeof(exact), 0),
+          "exact-fit element is well formed");
+
+    /* Beacon body: skip 12-byte fixed params. */
+    uint8_t beacon_body[20];
+    memset(beacon_body, 0, sizeof(beacon_body));
+    beacon_body[12] = 0x00; beacon_body[13] = 0x03;
+    memcpy(&beacon_body[14], "Hi!", 3);
+    beacon_body[17] = 0x03; beacon_body[18] = 0x01; beacon_body[19] = 0x06;
+    CHECK(pharos_dot11_ie_well_formed(beacon_body, sizeof(beacon_body), 12),
+          "beacon body with offset 12 is well formed");
+}
+
+/* ======================================================================== */
+/*  Combined: CSA + malformed from the same source.                         */
+/* ======================================================================== */
+
+static void test_ward11_combined_attack(void)
+{
+    banner("ward11: CSA + malformed from same source escalates");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    pharos_ev_dot11_t f = mk_csa_beacon(ROGUE, 6, 0, 0, -50);
+    f.sec_flags |= PHAROS_SEC_F_IE_BAD;
+    pw11_observe(&e, &f, T0);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0, 1000, &v);
+    CHECK(v.families & PW11_FAM_CSA, "CSA family present");
+    CHECK(v.families & PW11_FAM_MALFORMED, "malformed family present");
+    CHECK(v.score > PW11_CAP_ONE_FAMILY,
+          "two families exceed single-family cap: %u > %u",
+          v.score, PW11_CAP_ONE_FAMILY);
+}
+
+/* ======================================================================== */
+/*  Entry point.                                                            */
+/* ======================================================================== */
+
+void test_ward11(void)
+{
+    test_ward11_band_names();
+    test_ward11_ie_well_formed();
+    test_ward11_csa_from_unknown_ap();
+    test_ward11_csa_bad_channel();
+    test_ward11_csa_action_frame();
+    test_ward11_csa_legitimate();
+    test_ward11_malformed_ie();
+    test_ward11_multiple_malformed();
+    test_ward11_short_valid_beacon();
+    test_ward11_auth_flood();
+    test_ward11_auth_flood_escalation();
+    test_ward11_auth_normal();
+    test_ward11_sae_brute();
+    test_ward11_sae_normal();
+    test_ward11_corroboration();
+    test_ward11_ceiling();
+    test_ward11_reset();
+    test_ward11_combined_attack();
+}

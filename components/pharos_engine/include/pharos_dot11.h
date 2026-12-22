@@ -164,9 +164,12 @@ typedef struct {
  * data frame - so this is safe (and cheap) to call on anything. */
 bool pharos_dot11_eapol(const uint8_t *buf, size_t len, pharos_eapol_t *out);
 
+bool pharos_dot11_ie_well_formed(const uint8_t *body, size_t len, size_t start);
+
 #define PHAROS_IE_SSID 0
 #define PHAROS_IE_DS_PARAM 3
-#define PHAROS_IE_RSN 48
+#define PHAROS_IE_CSA  37
+#define PHAROS_IE_RSN  48
 
 #ifdef __cplusplus
 }

@@ -166,6 +166,22 @@ bool pharos_dot11_reason(const uint8_t *buf, size_t len, const pharos_ev_dot11_t
     return true;
 }
 
+bool pharos_dot11_ie_well_formed(const uint8_t *body, size_t len, size_t start)
+{
+    if (!body || len < start) {
+        return true;
+    }
+    size_t off = start;
+    while (off + 2u <= len) {
+        const uint8_t elen = body[off + 1];
+        if (off + 2u + elen > len) {
+            return false;
+        }
+        off += 2u + elen;
+    }
+    return true;
+}
+
 const uint8_t *pharos_dot11_find_ie(const uint8_t *body, size_t len, uint8_t id,
                                     uint8_t *out_len)
 {

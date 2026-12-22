@@ -685,6 +685,36 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
             if (pharos_dot11_has_vendor_ie(body, blen, 12u, k_msft, 0x04)) {
                 ev.u.dot11.rsn_flags |= PHAROS_RSN_F_WPS;
             }
+            {
+                uint8_t csa_len = 0;
+                const uint8_t *csa = pharos_dot11_find_ie_from(
+                    body, blen, 12u, PHAROS_IE_CSA, &csa_len);
+                if (csa && csa_len >= 3u) {
+                    ev.u.dot11.sec_flags |= PHAROS_SEC_F_CSA;
+                    ev.u.dot11.csa_channel = csa[1];
+                }
+            }
+            if (!pharos_dot11_ie_well_formed(body, blen, ie_off)) {
+                ev.u.dot11.sec_flags |= PHAROS_SEC_F_IE_BAD;
+            }
+        }
+
+        if (st == PHAROS_ST_ACTION && blen >= 7u &&
+            body[0] == 0u && body[1] == 4u &&
+            body[2] == PHAROS_IE_CSA && body[3] >= 3u) {
+            ev.u.dot11.sec_flags |= PHAROS_SEC_F_CSA;
+            ev.u.dot11.csa_channel = body[5];
+        }
+
+        if (st == PHAROS_ST_AUTH && blen >= 6u &&
+            !(ev.u.dot11.flags & PHAROS_DOT11_F_PROTECTED)) {
+            const uint16_t alg = (uint16_t)(body[0] | ((uint16_t)body[1] << 8));
+            const uint16_t trans = (uint16_t)(body[2] | ((uint16_t)body[3] << 8));
+            const uint16_t status = (uint16_t)(body[4] | ((uint16_t)body[5] << 8));
+            ev.u.dot11.reason_or_status = status;
+            if (alg == 3u && trans == 1u) {
+                ev.u.dot11.sec_flags |= PHAROS_SEC_F_SAE_COMMIT;
+            }
         }
     }
     /* Everything a detector will ever know about this frame's body has been
