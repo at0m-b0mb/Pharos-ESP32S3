@@ -62,9 +62,9 @@ for comp in pharos_ui pharos_core pharos_radio pharos_bsp; do
 done
 
 echo
-echo "[3] every main/*.c is in main/CMakeLists.txt"
-for f in main/*.c; do
-  b=$(basename "$f")
+echo "[3] every main/ source, in any folder, is in main/CMakeLists.txt"
+for f in $(find main -name '*.c' | sort); do
+  b=${f#main/}
   if grep -q "\"${b}\"" main/CMakeLists.txt; then
     ok "main/$b"
   else
