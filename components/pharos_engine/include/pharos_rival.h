@@ -658,6 +658,7 @@ typedef struct {
      * turn inherits are KEPT (a device it already knows is not new when it
      * is heard again) but none of them may be counted as churn it saw. */
     uint64_t pair_floor_us;
+    uint64_t active_us; /* wall clock: see prv_verdict_t::active_us */
 
     uint64_t first_us, last_us;
 } prv_state_t;
@@ -711,6 +712,11 @@ typedef struct {
     /* Of pair_models, the ones whose sender did what no accessory does:
      * the number the diversity test is made on. See PRV_SPAM_MODELS. */
     uint8_t pair_fakes;
+    /* When the windows last showed a tool being USED, on the wall clock; 0
+     * for never. A lead does not count: only what a turn has called, and
+     * what is overheard of it since. The ring ends an attack by this going
+     * quiet, and only an attack that has ended can begin again. */
+    uint64_t active_us;
 } prv_verdict_t;
 
 void prv_reset(prv_state_t *s);

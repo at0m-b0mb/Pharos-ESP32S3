@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "pharos_rival.h"
+#include "pharos_tower.h"
 #include "test_support.h"
 
 #define T0 1000000ull
@@ -1957,6 +1958,33 @@ typedef struct {
 } sim_out_t;
 
 #define SIM_DEV 96
+/* The ring, fed as the lens feeds it, and a second run of the same spam
+ * from g_sim_again_s to the end. Both off unless a test sets them. */
+static ptw_state_st *g_sim_ring;
+static unsigned g_sim_again_s;
+static unsigned g_sim_episodes, g_sim_second_ms;
+
+static void sim_ring(const prv_verdict_t *v, uint64_t t, uint64_t ts)
+{
+    if (!g_sim_ring) {
+        return;
+    }
+    const uint64_t began = g_sim_ring->w[0].ep_began_us;
+    if (v->band >= PRV_BAND_ACTIVE) {
+        ptw_hostile(g_sim_ring, "rf.rival", v->active_us);
+    }
+    ptw_report(g_sim_ring, "rf.rival",
+               v->band >= PRV_BAND_ACTIVE    ? PTW_ELEVATED
+               : v->band >= PRV_BAND_CAPABLE ? PTW_NOTED
+                                             : PTW_QUIET,
+               v->score, 100, t);
+    if (g_sim_ring->w[0].ep_began_us != began) {
+        if (++g_sim_episodes == 2u) {
+            g_sim_second_ms = (unsigned)(ts / 1000ull);
+        }
+    }
+}
+
 static void rival_sim(const sim_room_t *r, uint32_t seed, sim_out_t *o)
 {
     typedef struct { uint64_t next, leave; uint32_t period_us; int8_t rssi;
@@ -2046,8 +2074,12 @@ static void rival_sim(const sim_room_t *r, uint32_t seed, sim_out_t *o)
             }
         }
         const uint64_t ts = t - t0;
+        const bool again = g_sim_again_s && ts >= (uint64_t)g_sim_again_s * 1000000ull;
+        if (again && spam_next < t0 + (uint64_t)g_sim_again_s * 1000000ull) {
+            spam_next = t;
+        }
         if (r->spam_hz && ts >= (uint64_t)r->spam_from_s * 1000000ull &&
-            ts < (uint64_t)r->spam_to_s * 1000000ull && t >= spam_next) {
+            (again || ts < (uint64_t)r->spam_to_s * 1000000ull) && t >= spam_next) {
             if (sim_heard(t, own)) {
                 uint8_t alen;
                 uint8_t a[6] = { 0x02, 0x77, 0, (uint8_t)(spam_i >> 16),
@@ -2078,6 +2110,7 @@ static void rival_sim(const sim_room_t *r, uint32_t seed, sim_out_t *o)
                 prv_settle(&s, &shown, t, &v);
             }
             shown = v;
+            sim_ring(&v, t, ts);
             o->ticks++;
             if (v.notes & PRV_NOTE_LEAD) {
                 o->leads++;
@@ -2196,6 +2229,50 @@ static void test_rival_overheard_spam_gets_a_turn(void)
                   k[i].what, (unsigned)seed, o.grabs);
         }
     }
+}
+
+/* STOPPED, AND STARTED AGAIN. The second run was found by the engine and
+ * never said: the ring was not told when the spam was last heard, so the
+ * first run never ended there, and a second one as strong as the first
+ * changed nothing (reported from the device, 2026-12-22). */
+static void test_rival_a_second_run_is_a_second_attack(void)
+{
+    banner("rival: spam that stops and starts again is a second attack");
+    static const int kinds[] = { SIM_ROTATE_MODELS, SIM_ONE_MODEL };
+    for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+        for (uint32_t seed = 1; seed <= 3; seed++) {
+            static ptw_state_st ring;
+            ptw_reset(&ring, 5000);
+            ptw_arm(&ring, "rf.rival", "Rival");
+            g_sim_ring = &ring;
+            g_sim_episodes = g_sim_second_ms = 0;
+            sim_out_t o;
+
+            /* One long run is one attack, however often it is judged. */
+            const sim_room_t one = { 3, 250000, 0, 0, 20, kinds[k], 30, 230, 240,
+                                     true, false };
+            g_sim_again_s = 0;
+            rival_sim(&one, seed * 104729u, &o);
+            CHECK(g_sim_episodes == 1u, "kind %d #%u: one long run is one attack (%u)",
+                  kinds[k], (unsigned)seed, g_sim_episodes);
+
+            /* Thirty seconds on, ninety off, and on again. */
+            ptw_reset(&ring, 5000);
+            ptw_arm(&ring, "rf.rival", "Rival");
+            g_sim_episodes = g_sim_second_ms = 0;
+            const sim_room_t two = { 3, 250000, 0, 0, 20, kinds[k], 30, 60, 240,
+                                     true, false };
+            g_sim_again_s = 150;
+            rival_sim(&two, seed * 104729u, &o);
+            CHECK(g_sim_episodes == 2u, "kind %d #%u: two runs are two attacks (%u)",
+                  kinds[k], (unsigned)seed, g_sim_episodes);
+            CHECK(g_sim_second_ms >= 150000u && g_sim_second_ms <= 170000u,
+                  "kind %d #%u: the second is said %d ms after it began", kinds[k],
+                  (unsigned)seed, (int)g_sim_second_ms - 150000);
+        }
+    }
+    g_sim_ring = NULL;
+    g_sim_again_s = 0;
 }
 
 static void test_rival_a_lead_is_not_an_alarm(void)
@@ -2715,6 +2792,7 @@ void test_rival(void)
     test_rival_new_addresses_are_what_is_counted();
     test_rival_a_gap_in_hearing_is_not_the_end();
     test_rival_overheard_spam_gets_a_turn();
+    test_rival_a_second_run_is_a_second_attack();
     test_rival_a_lead_is_not_an_alarm();
     test_rival_a_room_is_not_churn_when_the_windows_start_empty();
     test_rival_lead_rules();

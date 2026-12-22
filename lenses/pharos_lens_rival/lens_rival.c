@@ -582,6 +582,12 @@ static bool k_rival_display(struct pharos_lens_display *o)
     o->alert = (v.band >= PRV_BAND_ACTIVE)  ? 2u
              : (v.band >= PRV_BAND_CAPABLE) ? 1u
                                             : 0u;
+    /* WHEN IT WAS LAST HEARD, so that the ring can end it. Without this the
+     * first spam attack stood until somebody cleared it, and a second one
+     * was the same finding, already told. */
+    if (v.band >= PRV_BAND_ACTIVE) {
+        o->hostile_us = v.active_us;
+    }
     /* A lead asks the ring for the radio (within its hand-over budget), so
      * this lens's own scan can judge it. Never set on its own turn: only an
      * alarm keeps the radio, and that is the ring's rule, not this one. */

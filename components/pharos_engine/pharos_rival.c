@@ -578,12 +578,9 @@ static prv_band_t band_of(uint8_t score)
     return PRV_BAND_QUIET;
 }
 
-void prv_settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
-                prv_verdict_t *v)
+static void settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
+                   prv_verdict_t *v)
 {
-    if (!s || !v || !s->turns) {
-        return;
-    }
     v->ask_turn = false;
     const bool raw = (v->families & PRV_FAM_ACTIVE) != 0;
     const uint16_t doing = PRV_NOTE_PAIR_SPAM | PRV_NOTE_SPAM | PRV_NOTE_COHERENT |
@@ -643,6 +640,22 @@ void prv_settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
     v->headline = prv_band_advice(v->band);
     v->ask_turn = (now_us >= s->turn_us) &&
                   (now_us - s->turn_us) >= s->lead_gap_us;
+}
+
+void prv_settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
+                prv_verdict_t *v)
+{
+    if (!s || !v || !s->turns) {
+        return;
+    }
+    /* What the windows themselves show, before a standing finding is
+     * carried over a moment with them empty: that is not hearing it. */
+    const bool raw = (v->families & PRV_FAM_ACTIVE) != 0;
+    settle(s, shown, now_us, v);
+    if (raw && v->band >= PRV_BAND_ACTIVE) { /* a lead is shown below this */
+        s->active_us = now_us;
+    }
+    v->active_us = s->active_us;
 }
 
 /* FNV-1a. Both spam tests answer only "how many DIFFERENT ones", never
