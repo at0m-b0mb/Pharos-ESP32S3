@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+**A fake-network flood that is over stays over.** The detector keeps the last
+128 names it heard, and a flood, or the drill that plays one, left it full of
+names heard once. From then until a restart, one new network was enough for
+"fake networks flooding" to come back as a possible attack. A name heard once
+or twice now stops counting two minutes after it was last heard. In a
+replayed quarter of an hour the false reading stood for 132 seconds before
+and none now.
+
 ## v4.8.0 - alive in every mood
 
 > [!NOTE]

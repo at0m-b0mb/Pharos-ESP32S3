@@ -463,11 +463,18 @@ void pf_evaluate(const pf_engine_t *e, const pf_context_t *ctx, pf_verdict_t *ou
     out->c_volume = (uint8_t)interp(out->new_per_min_x10, vx, vy, 6);
 
     /* --- EPHEMERAL: share of names heard once or twice ------------------ */
+    const uint64_t at = ctx->now_us ? ctx->now_us : e->last_us;
     unsigned ephemeral = 0, considered = 0;
     for (unsigned i = 0; i < e->n_ssids; i++) {
         if (!e->ssids[i].in_use) continue;
+        if (e->ssids[i].beacons <= 2) {
+            if (at > e->ssids[i].last_us &&
+                at - e->ssids[i].last_us > PF_EPHEMERAL_US) {
+                continue; /* it came and went too long ago to say anything */
+            }
+            ephemeral++;
+        }
         considered++;
-        if (e->ssids[i].beacons <= 2) ephemeral++;
     }
     out->ephemeral_permil = considered ? (uint16_t)((ephemeral * 1000u) / considered) : 0;
     /* Only meaningful once we have seen a few names; two ephemeral names out

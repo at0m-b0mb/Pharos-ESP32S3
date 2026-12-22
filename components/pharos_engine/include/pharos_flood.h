@@ -109,6 +109,14 @@ typedef enum {
  * curve. It is not a rate, so the short-window cap does not hold it down;
  * what it earns with the bare-beacon family tops out in SUSPICIOUS. */
 #define PF_LIVE_US 30000000ull
+
+/* How long a name heard once or twice goes on being evidence of churn. The
+ * table lets nothing go until it needs the room, so without this a flood was
+ * evidence against the next new name until the device was restarted. Longer
+ * than a slow flood needs to show itself, and no longer than a drill's
+ * findings stay marked as one (drill_tail_us). Counted from both sides of
+ * the share, so it can only lower it. */
+#define PF_EPHEMERAL_US 120000000ull
 #define PF_STANDING_NAMES 8u
 
 /* Floors on the rate's denominator. See the comment at the arithmetic in

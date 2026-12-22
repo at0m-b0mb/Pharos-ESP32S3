@@ -577,6 +577,61 @@ static void test_flood_hours_in_the_rotation_do_not_blunt_it(void)
  * made-up addresses used to see 32 of 700. Found by the drill, which is the
  * first fixture in this suite built the way such a tool actually builds a
  * frame. */
+/* A FLOOD THAT IS OVER IS NOT EVIDENCE OF THE NEXT ONE. The table keeps the
+ * last 128 names whatever their age, and a flood leaves it full of names
+ * heard once. From then until a restart, one new network on a made-up
+ * address (a phone's hotspot) was SUSPICIOUS: seen on the device four times
+ * in the ten minutes after the fake-network drill (2026-12-22). */
+static void test_flood_that_is_over_is_forgotten(void)
+{
+    banner("mirage: names heard once, and long ago, are not a flood now");
+    static pf_engine_t e;
+    pf_verdict_t v;
+    pf_context_t c = fctx(77);
+    pf_reset(&e);
+    pf_turn_begin(&e);
+    char name[24];
+    uint8_t b[6];
+    uint64_t t = 1000000ull;
+    unsigned peak = 0, after = 0, hotspots = 0;
+    for (unsigned s = 0; s < 900u; s++) { /* fifteen minutes, by the second */
+        if (s && s % 12u == 0u) {
+            pf_turn_begin(&e);
+        }
+        for (unsigned i = 0; i < 6u; i++) { /* the home, all along */
+            snprintf(name, sizeof name, "home-%u", i);
+            real_bssid(b, i % 3u, i);
+            pf_observe_ies(&e, b, name, (uint8_t)strlen(name), 14, t + i * 1000u);
+        }
+        if (s >= 60u && s < 80u) { /* the flood */
+            for (unsigned i = 0; i < 35u; i++) {
+                snprintf(name, sizeof name, "fake-%u-%u", s, i);
+                bssid_seq(b, s * 35u + i, true);
+                pf_observe_ies(&e, b, name, (uint8_t)strlen(name), 3,
+                               t + 10000u + i * 20000u);
+            }
+        }
+        if (s >= 240u && s % 60u == 0u) { /* somebody's phone, once */
+            snprintf(name, sizeof name, "phone-%u", s);
+            bssid_seq(b, 90000u + s * 300u, true);
+            pf_observe_ies(&e, b, name, (uint8_t)strlen(name), 14, t + 900000u);
+            hotspots++;
+        }
+        t += 1000000ull;
+        c.now_us = t;
+        pf_evaluate(&e, &c, &v);
+        if (s >= 60u && s < 80u && v.score > peak) {
+            peak = v.score;
+        }
+        if (s >= 240u && v.band >= PF_BAND_SUSPICIOUS) {
+            after++;
+        }
+    }
+    CHECK(peak >= 45u, "the flood itself is still a finding (%u)", peak);
+    CHECK(hotspots >= 10u, "and the room went on meeting new names (%u)", hotspots);
+    CHECK(after == 0, "three minutes later it is over: SUSPICIOUS for %u s of 660", after);
+}
+
 static void test_flood_random_prefixes_still_count_as_made_up(void)
 {
     banner("flood: a made-up address counts even when its prefix is new every time");
@@ -688,6 +743,7 @@ static void test_flood_listening_windows(void)
 
 void test_flood(void)
 {
+    test_flood_that_is_over_is_forgotten();
     test_flood_random_prefixes_still_count_as_made_up();
     test_flood_listening_windows();
     test_flood_a_rate_falls_as_the_span_grows();
