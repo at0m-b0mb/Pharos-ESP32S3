@@ -27,7 +27,7 @@ to its headphones, juggling, and a shooting star. It takes its time
 over all of it but an alarm. Thirty-six new pictures for each keeper. The website's film of the
 quiet room showed the wrong scene under some of its captions, and is put right.
 
-**Bluetooth spam is called in about four seconds, every time.** It took nine
+**Bluetooth spam is called sooner, whenever it begins.** It took nine
 to eighteen, or longer, depending on when it began. Between its own turns the
 detector hears a tenth of the air, and asked for the radio only when that
 tenth had passed the full test. It now asks on much less: a few addresses
