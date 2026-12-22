@@ -2586,7 +2586,7 @@ bool pharos_hud_create(void)
          * anyway, which is the work the ring exists to save.
          *
          * Not every dot is named - fourteen names do not fit on a 466 px
-         * circle at any radius, which is what pd_ring_capacity() measures.
+         * circle at any radius.
          * The caller names the ones that matter (whichever holds the radio,
          * whatever has something to report, worst first) and the rest stay
          * bare. An instrument does not number every tick. */

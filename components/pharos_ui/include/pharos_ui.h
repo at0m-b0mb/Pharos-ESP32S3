@@ -139,7 +139,6 @@ uint32_t pharos_ui_rx_stack_min(void);
  * stop() ends it and clears what it left. */
 bool pharos_ui_drill_start(unsigned scenario);
 void pharos_ui_drill_stop(void);
-bool pharos_ui_drill_running(void);
 
 #ifdef __cplusplus
 }

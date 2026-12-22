@@ -87,11 +87,6 @@ uint32_t pharos_bus_dropped(const pharos_bus_t *bus)
     return bus ? bus->dropped : 0;
 }
 
-uint32_t pharos_bus_accepted(const pharos_bus_t *bus)
-{
-    return bus ? bus->accepted : 0;
-}
-
 uint16_t pharos_bus_yield_permil(const pharos_bus_t *bus)
 {
     if (!bus) {

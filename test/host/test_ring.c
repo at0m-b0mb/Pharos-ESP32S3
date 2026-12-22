@@ -318,7 +318,7 @@ static void test_ring_names_the_default_set(void)
 
     /* NOT ALL ELEVEN, AND THE OLD NUMBER HID THAT.
      *
-     * This asserted pd_ring_capacity >= 8 and passed, because capacity was
+     * This asserted a capacity of 8 or more and passed, because capacity was
      * computed without the dot-clearance rule the renderer gates on. With
      * that rule applied the honest figures are: capacity 4 - the worst
      * position, which is the side of the ring, where a seven-character name

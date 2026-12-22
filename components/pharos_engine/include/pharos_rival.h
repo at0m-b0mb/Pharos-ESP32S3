@@ -823,10 +823,6 @@ void prv_observe_beacon_ex(prv_state_t *s, const uint8_t bssid[6],
                            const char *ssid, uint8_t ssid_len, bool whisper,
                            bool open_network, int8_t rssi, uint64_t t_us);
 
-/* Kept as the plain-SSID form for callers with nothing else to offer. */
-void prv_observe_ssid(prv_state_t *s, const uint8_t bssid[6], const char *ssid,
-                      uint8_t ssid_len, int8_t rssi, uint64_t t_us);
-
 /* Is this the Pwnagotchi advertisement source address? */
 bool prv_is_pwnagotchi_addr(const uint8_t addr[6]);
 
@@ -869,9 +865,6 @@ bool prv_is_omg_ssid(const char *ssid, uint8_t len);
  * cadence it was actually heard at. Between PRV_STALE_MIN_US and
  * PRV_STALE_US. One rule, so the count and the list cannot disagree. */
 uint64_t prv_expiry_us(const prv_device_t *d);
-
-/* True when `d` has been silent past its own window at `now_us`. */
-bool prv_is_stale(const prv_device_t *d, uint64_t now_us);
 
 /* Advance the listening clock by dt_us. The lens calls this only while the
  * receiver is actually on this lens' band; see PRV_SILENCE_MULTIPLE. */

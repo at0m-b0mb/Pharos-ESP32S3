@@ -90,7 +90,7 @@ static void paint_home(void)
 
     /* WHICH DOTS GET A NAME.
      *
-     * The dial holds twelve labels (pd_ring_capacity), and fourteen watches
+     * The dial holds twelve labels, and fourteen watches
      * were being drawn anyway - the two that did not fit went through the
      * headline. Rather than shrink the text until nothing is readable, the
      * ring names what matters and leaves the rest as dots:

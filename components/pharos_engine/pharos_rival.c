@@ -1401,14 +1401,6 @@ static bool stale_on_listen(const prv_device_t *d, uint64_t listen_now)
     return (listen_now - d->last_listen_us) > prv_expiry_us(d);
 }
 
-bool prv_is_stale(const prv_device_t *d, uint64_t now_us)
-{
-    if (!d || !now_us || now_us <= d->last_us) {
-        return false;
-    }
-    return (now_us - d->last_us) > prv_expiry_us(d);
-}
-
 bool prv_is_pwnagotchi_addr(const uint8_t addr[6])
 {
     static const uint8_t k_pwn[6] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xDE, 0xAD };
@@ -1509,12 +1501,6 @@ void prv_observe_beacon_on(prv_state_t *s, const uint8_t bssid[6],
             snprintf(d->name, sizeof(d->name), "%s", tmp);
         }
     }
-}
-
-void prv_observe_ssid(prv_state_t *s, const uint8_t bssid[6], const char *ssid,
-                      uint8_t ssid_len, int8_t rssi, uint64_t t_us)
-{
-    prv_observe_beacon(s, bssid, ssid, ssid_len, false, rssi, t_us);
 }
 
 /* ---- scoring --------------------------------------------------------- */

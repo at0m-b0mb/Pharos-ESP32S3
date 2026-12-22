@@ -154,7 +154,7 @@ struct pharos_hud_home {
     uint8_t score[PHAROS_HUD_HOME_MAX];
     /* WHICH DOTS GET A NAME.
      *
-     * Fourteen names do not fit on this dial - pd_ring_capacity() says twelve,
+     * Fourteen names do not fit on this dial: twelve do,
      * and the two that would not fit were being drawn through the headline.
      * So the caller decides which are worth naming (whichever holds the radio,
      * anything with something to report, and whatever is selected) and the

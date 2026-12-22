@@ -914,16 +914,6 @@ bool pharos_lens_census_at(unsigned index, pc_ap_t *ap, pc_verdict_t *verdict)
     return ok;
 }
 
-unsigned pharos_lens_census_count(void)
-{
-    if (!s_lock || xSemaphoreTake(s_lock, 0) != pdTRUE) {
-        return 0;
-    }
-    const unsigned n = s_n_aps;
-    xSemaphoreGive(s_lock);
-    return n;
-}
-
 /* Aegis: Twin speaks for the IMPERSONATE stage. Census itself reports nothing -
  * grading how strong the neighbours' Wi-Fi is says nothing about whether an
  * attack is under way, and feeding it in would be noise. */

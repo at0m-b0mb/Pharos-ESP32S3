@@ -46,7 +46,6 @@ bool pharos_bus_pop(pharos_bus_t *bus, pharos_event_t *out);
 
 uint32_t pharos_bus_pending(const pharos_bus_t *bus);
 uint32_t pharos_bus_dropped(const pharos_bus_t *bus);
-uint32_t pharos_bus_accepted(const pharos_bus_t *bus);
 
 /* Fraction of offered events that made it through, per mille. A detector
  * multiplies its observed rates by 1000/this to estimate true rates, and

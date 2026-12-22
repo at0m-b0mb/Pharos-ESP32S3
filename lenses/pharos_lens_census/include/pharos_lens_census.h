@@ -25,9 +25,6 @@ extern "C" {
  * must never block behind the analytics core. */
 bool pharos_lens_census_at(unsigned index, pc_ap_t *ap, pc_verdict_t *verdict);
 
-/* How many are currently in the table. */
-unsigned pharos_lens_census_count(void);
-
 #ifdef __cplusplus
 }
 #endif

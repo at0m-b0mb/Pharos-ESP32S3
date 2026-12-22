@@ -43,8 +43,6 @@ typedef uint32_t pharos_caps_t;
  * forces the redaction policy on any log the lens writes. */
 #define PHAROS_CAP_SENSITIVE   (PHAROS_CAP_WIFI_RX | PHAROS_CAP_BLE_SCAN | PHAROS_CAP_MIC)
 
-const char *pharos_caps_name(pharos_caps_t single_bit);
-
 /* Renders e.g. "wifi.rx chan storage.w" into buf. Returns buf. */
 char *pharos_caps_describe(pharos_caps_t caps, char *buf, unsigned buflen);
 

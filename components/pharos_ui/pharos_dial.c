@@ -332,10 +332,9 @@ bool pd_ring_fits(const pd_ring_t *r, unsigned n, int16_t label_w,
         float ax0, ay0, ax1, ay1;
         ring_label_box(r, i, n, label_w, label_h, &ax0, &ay0, &ax1, &ay1);
 
-        /* The dot rule belongs here too. pd_ring_capacity() is defined in
-         * terms of this function and is what decides how many names the home
-         * face switches ON - so without it, capacity promised more labels than
-         * the renderer would agree to draw, and the difference came out as
+        /* The dot rule belongs here too. How many names the home face
+         * switches ON was once decided by this function - so without it, more
+         * labels were promised than the renderer would agree to draw, and the difference came out as
          * bare dots rather than as a smaller, honest number. */
         if (!box_clears_dot(r, i, n, ax0, ay0, ax1, ay1)) {
             return false;
@@ -473,22 +472,6 @@ unsigned pd_ring_places(unsigned n, int16_t label_w, int16_t label_h,
         }
     }
     return k;
-}
-
-unsigned pd_ring_capacity(int16_t label_w, int16_t label_h, int16_t gap)
-{
-    /* Defined in terms of pd_ring_fits, so the capacity and the checker can
-     * never disagree about what fits. */
-    unsigned best = 0;
-    for (unsigned n = 1; n <= 24u; n++) {
-        pd_ring_t r;
-        pd_ring_layout(n, label_w, label_h, gap, &r);
-        if (!pd_ring_fits(&r, n, label_w, label_h, gap)) {
-            break;
-        }
-        best = n;
-    }
-    return best;
 }
 
 void pd_ring_layout(unsigned n, int16_t label_w, int16_t label_h, int16_t gap,

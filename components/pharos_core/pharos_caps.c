@@ -19,16 +19,6 @@ static const struct {
     { PHAROS_CAP_UPLINK,    "uplink"    },
 };
 
-const char *pharos_caps_name(pharos_caps_t single_bit)
-{
-    for (unsigned i = 0; i < sizeof(k_names) / sizeof(k_names[0]); i++) {
-        if (k_names[i].bit == single_bit) {
-            return k_names[i].name;
-        }
-    }
-    return "?";
-}
-
 char *pharos_caps_describe(pharos_caps_t caps, char *buf, unsigned buflen)
 {
     if (!buf || buflen == 0) {

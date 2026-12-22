@@ -188,8 +188,6 @@ static uint64_t s_drill_clear_us;  /* a stop asked for: clear at this time */
 static uint64_t s_drill_carry_us;  /* an earlier drill's clear, put off by a new one */
 static void drill_clear_now(void);
 
-bool pharos_ui_drill_running(void) { return s_drill_on; }
-
 /* WHAT EACH WATCH SAID WAS UNDER ATTACK, captured the tick its reading
  * crossed ELEVATED so the latch note that follows can name it. */
 static struct {
