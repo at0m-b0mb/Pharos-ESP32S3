@@ -15,7 +15,7 @@ This page is written from the source, not from the plan. [CHANGELOG.md](../CHANG
 | Area | What there is |
 |---|---|
 | Transmit fence | Four mechanisms. The source is audited on every commit and the linked image is audited in CI (`tools/check_tx_fence.sh build/pharos.elf`). |
-| Radio | 2.4 GHz promiscuous receive. The receive callback reads the header and the elements a detector needs (name, security, WPS, channel, the sign-in handshake's message number) into one fixed-size event. A passive Bluetooth Low Energy observer runs in the background for 10 ms in every 100. Both are measured on the board; the figures are in `pharos_radio.h`. |
+| Radio | 2.4 GHz promiscuous receive. The receive callback reads the header and the elements a detector needs (name, security, WPS, channel, the sign-in handshake's message number) into one fixed-size event. A passive Bluetooth Low Energy observer runs in the background for 10 ms in every 87. Both are measured on the board; the figures are in `pharos_radio.h`. |
 | The watchtower | Sixteen detectors take five-second turns on the one receiver. Nine are armed at first boot. The choice and each detector's cadence are saved. |
 | Always-on listening | Every frame is handed to each armed detector that asked for that kind of frame, whichever one holds the radio, and those detectors are judged four times a second. A detector that overhears something may ask for the radio out of turn, on a budget. |
 | Detectors | Watch, Twin, Mirage, Karma, Harvest, Rival, Roster, Census, Vigil, Ward, Probe, Squall, Whisper, Sentinel, Spectrum and Footprint on the ring; Locate, Aegis, Survey, System and Ring as pages. |
@@ -27,7 +27,7 @@ This page is written from the source, not from the plan. [CHANGELOG.md](../CHANG
 | Serial console | A receive-only REPL over USB: status, lens control, `drill`, `air`, `devices`, `screen dump` and the rest. |
 | Tests | The host suite (`make -C test/host` prints the count), two seeded fuzz harnesses under ASan and UBSan, and a CI firmware build on two ESP-IDF versions. |
 
-Everything in this table is in v4.7.2. [CHANGELOG.md](../CHANGELOG.md) says which release brought each part.
+Everything in this table is in v4.8.0. [CHANGELOG.md](../CHANGELOG.md) says which release brought each part.
 
 ## Built, not connected
 

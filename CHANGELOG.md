@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v4.8.0 - alive in every mood
+
+> [!NOTE]
+> **Coming from v4.7.2, or anything since v4.4.0, no erase is needed.** The
+> partition table has not changed.
 
 **Finding your way takes fewer rules.** Press and hold goes home from any
 page in one go; from a few pages down it used to take several. While you
@@ -19,9 +23,39 @@ searches through it, one eye enormous. Wary looks overhead and shivers. An
 alarm waves its arms and shows an exclamation mark, the lamp's flare
 unchanged at twice a second. Asleep it breathes, nods, and blows a bubble at
 its nose; the all-clear sways. The quiet room has three more scenes: a dance
-to its headphones, juggling, and a shooting star. Thirty-six new pictures
-for each keeper, and one redrawn. The website's film of the
+to its headphones, juggling, and a shooting star. It takes its time
+over all of it but an alarm. Thirty-six new pictures for each keeper. The website's film of the
 quiet room showed the wrong scene under some of its captions, and is put right.
+
+**Bluetooth spam is called in about four seconds, every time.** It took nine
+to eighteen, or longer, depending on when it began. Between its own turns the
+detector hears a tenth of the air, and asked for the radio only when that
+tenth had passed the full test. It now asks on much less: a few addresses
+nobody has heard, at one signal level, or one address changing what it claims
+to be. Asking shows nothing and says nothing; only a full turn of listening
+can still call an attack. The background scan also opened every 100 ms, in
+step with tools that send every 20, 50 or 100, and could miss them for many
+seconds; it now opens every 87. On the board the pairing-spam drill, started
+between turns, was called after 9.1 and 11.7 s by v4.7.2 and after 4.1, 4.7
+and 3.9 s by this. In simulated crowds the false alarms are as few as before.
+A burst of a few packets, or of two or three seconds, is still usually missed.
+
+**Five Wi-Fi attacks a single frame can show.** The Ward check now counts
+channel-switch notices that no access point it knows would send, frames whose
+fields do not add up, bursts of sign-in requests from many addresses, bursts
+of WPA3 sign-ins at one access point, and a known network that turns weaker
+than it was. Each is scored alone and capped: one kind by itself is never
+more than a hint, and two are never more than a suspicion. They are lines
+among the check's numbers.
+
+**The keeper moves smoothly.** Its frames were chosen by the page's repaint,
+every 105 to 130 ms and never even, so a run of 100 ms pictures dropped some
+and held others; the lantern, all body and no arms, showed it most. It now
+has a clock of its own, looked at fifty times a second. A picture that leans
+or crouches differently from the last glides there about its foot. The
+juggling, the shooting star, the magnifying glass and the bubble have
+halfway pictures, eighteen more for each keeper. The README's films are
+twenty-five frames a second in full colour, where they were ten in 128.
 
 **The tour is done, not read.** Each step asks for a gesture and moves on
 when you make it. A press that is not the one asked for does nothing, and
@@ -90,15 +124,10 @@ moth comes to the lamp and circles it six times. It blows soap bubbles and
 laughs when one bursts. It sneezes, twice. The lighthouse signals with a
 flag in each hand; the lantern, which has no arms, looks about and smiles
 instead. The beam it sweeps passes through nine bearings where it had five.
-A scene begins about every 17 seconds where it was every 25, and a round of
-them is now ten scenes in a little under three minutes. The
-pictures are new Blender renders, 31 for the lighthouse and 27 for the
-lantern, and take 0.71 MB of flash: the image is 5.17 MB of its 7 MB. None
-of them changes the colour of the lamp, which is still the verdict, and a
-scene plays only while the room is quiet. Measured on the board over a full
-round with the lighthouse, at the earlier pace of one every 25 seconds: the glass is redrawn 46 times a second whether a
-scene is playing or not, the slowest redraw took 17 ms, none of 2,250 paints
-was missed, and the radio dropped nothing.
+A scene begins about every 17 seconds where it was every 25, and with the
+three above a round of them is thirteen scenes in a little over three and a
+half minutes. The image is 6.24 MB of its 7 MB. None of the pictures change the colour of the lamp, which is still the verdict, and a
+scene plays only while the room is quiet.
 
 ## v4.7.2 - once a tap
 
