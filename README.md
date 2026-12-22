@@ -49,7 +49,7 @@ The board is the Waveshare ESP32-S3-Touch-AMOLED-1.75C; [docs/HARDWARE.md](docs/
 ## Meet the keeper
 
 <p align="center">
-  <img src="assets/branding/keeper_alive.gif" width="300" alt="The keeper's day: quiet, listening, tea, reading, radar, then worth a look, a real finding, act on this, all clear">
+  <img src="assets/branding/keeper_alive.gif" width="300" alt="The keeper's day: quiet, listening, tea, sweeping the beam, reading, radar, dancing, juggling, then worth a look, a real finding, act on this, all clear, not watching">
   &nbsp;&nbsp;
   <img src="assets/branding/pharos_tour.gif" width="300" alt="A tour of the device, photographed off the glass">
 </p>
