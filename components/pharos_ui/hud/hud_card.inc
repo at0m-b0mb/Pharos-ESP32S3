@@ -1,0 +1,133 @@
+/* Pharos HUD - hud_card.inc
+ *
+ * THE CARD: one finding, said properly - the page an alert opens on.
+ *
+ * Part of pharos_hud.c, which includes this file: the face is one
+ * translation unit split by topic, so every helper here is static and
+ * shares the widgets in hud_state.inc. See hud/README.md for the map. */
+
+/* ---- CARD ------------------------------------------------------------- */
+
+void pharos_hud_card(const struct pharos_hud_card *c)
+{
+    if (!s_built || !c) return;
+    page_show(PAGE_CARD);
+    toast_tick();
+    aura_set(c->rgb);
+
+    const ph_mood_t m = (c->mood < PH_MOOD_N) ? (ph_mood_t)c->mood : PH_MOOD_CALM;
+    keeper_mood(s_c_keeper, PH_KEEPER_VIEW_CARD, PAGE_CARD, m);
+    set_line_fit(s_c_kicker, PH_CARD_KICKER_Y, PS_TYPE_LABEL, PS_TYPE_MICRO,
+                 c->kicker ? c->kicker : "");
+    set_fg(s_c_kicker, c->rgb);
+    {
+        unsigned len = 0;
+        while (c->kicker && c->kicker[len]) len++;
+        const int w = ps_text_w(PS_TYPE_LABEL, len) + 28;
+        if (lv_obj_get_width(s_c_pill) != w) {
+            lv_obj_set_width(s_c_pill, w);
+            lv_obj_align(s_c_pill, LV_ALIGN_CENTER, 0, PH_CARD_KICKER_Y);
+        }
+        set_bg(s_c_pill, ps_tint(c->rgb, 22));
+    }
+    set_line_scroll(s_c_title, PH_CARD_TITLE_Y, PS_TYPE_TITLE, PS_TYPE_LABEL,
+                    c->title ? c->title : "");
+    /* This line is the device's own words, except when it is "on <network>,
+     * channel 6": a name is drawn as it was heard, and a network called
+     * "Bob's - 5G" is not ours to give a better apostrophe. The page that
+     * composed the line knows which it is. */
+    if (c->when_heard) {
+        set_line_fit(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                     c->when ? c->when : "");
+    } else {
+        set_line_fit_ours(s_c_when, PH_CARD_WHEN_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                          c->when ? c->when : "");
+    }
+
+    /* MORE TO SAY THAN FOUR LINES HOLD: THE TEXT TURNS ITS OWN PAGE.
+     *
+     * The engines write advice up to 256 characters and the card has room
+     * for about a hundred. The rest used to be cut with a dot, and the page
+     * that held the whole of it was a second screen nobody knew was there.
+     * The block now wraps the whole sentence and shows it four lines at a
+     * time, seven seconds a page - long enough to read a full page twice -
+     * with "..." closing a page that has another behind it. */
+    static char lines[CARD_PAGES * CARD_LINES][CARD_CAP + 4];
+    const unsigned n = ps_wrap_even(c->explain ? c->explain : "", CARD_CAP,
+                                    &lines[0][0], CARD_PAGES * CARD_LINES,
+                                    (unsigned)sizeof lines[0]);
+    const unsigned pages = n ? (n + CARD_LINES - 1u) / CARD_LINES : 1u;
+    /* The pages share the lines evenly. Five lines used to turn as four and
+     * one, and the second page was "manage it." alone on the glass, which
+     * reads as a broken screen; three and two reads as a sentence. */
+    const unsigned per = n ? (n + pages - 1u) / pages : CARD_LINES;
+    const unsigned page = (pages > 1u)
+        ? (unsigned)((lv_tick_get() / CARD_PAGE_MS) % pages) : 0u;
+    for (unsigned i = 0; i < CARD_LINES; i++) {
+        const unsigned at = page * per + i;
+        if (i >= per || at >= n) {
+            set_text(s_c_line[i], "");
+            continue;
+        }
+        if (i == per - 1u && page + 1u < pages) {
+            /* A page that ends on a full stop and has another behind it
+             * was drawn "radio...." - the sentence's own stop and then the
+             * mark for more. The mark replaces the stop. */
+            char more[CARD_CAP + 8];
+            size_t ln = strlen(lines[at]);
+            while (ln && (lines[at][ln - 1] == '.' || lines[at][ln - 1] == ' ')) ln--;
+            snprintf(more, sizeof more, "%.*s\xE2\x80\xA6", (int)ln, lines[at]);
+            set_text(s_c_line[i], more);
+        } else {
+            set_text(s_c_line[i], lines[at]);
+        }
+    }
+    const bool act = c->action && c->action[0];
+    set_line_fit_ours(s_c_hint, PH_CARD_HINT_Y, PS_TYPE_MICRO, PS_TYPE_MICRO,
+                      (!act && c->hint) ? c->hint : "");
+    show(s_c_act, act);
+    show(s_c_act_txt, act);
+    show(s_zone_act, act);
+    if (act) {
+        set_text(s_c_act_txt, c->action);
+        set_bg(s_c_act, C_ACCENT);
+    }
+
+    /* THE THING ITSELF, at the keeper's side: a camera, glasses, a drone, a
+     * tag, hacking hardware - the Blender prop when the kind has one, else
+     * the stroke glyph, drawn by the live face's identity renderer with the
+     * same anchoring (see that note). Never both. */
+    const lv_image_dsc_t *prop = pharos_prop_image((ph_prop_t)c->prop);
+    if (prop) {
+        if (c->prop != s_c_prop_kind) {
+            s_c_prop_kind = c->prop;
+            lv_image_set_src(s_c_prop, prop);
+        }
+        show(s_c_prop, true);
+    } else {
+        show(s_c_prop, false);
+    }
+    const ph_glyph_t *g = prop ? NULL : (const ph_glyph_t *)c->glyph;
+    for (unsigned i = 0; i < PH_GLYPH_MAX; i++) {
+        int16_t x0, y0, x1, y1;
+        if (!g || !ph_glyph_stroke(g, i, 98, (int16_t)(PH_CARD_KEEPER_Y + 30),
+                                   PH_GLYPH_SIZE + 10, &x0, &y0, &x1, &y1)) {
+            show(s_c_glyph[i], false);
+            continue;
+        }
+        const int16_t ax = (int16_t)(x0 < x1 ? x0 : x1);
+        const int16_t ay = (int16_t)(y0 < y1 ? y0 : y1);
+        const int16_t bw = (int16_t)(x0 < x1 ? x1 - x0 : x0 - x1);
+        const int16_t bh = (int16_t)(y0 < y1 ? y1 - y0 : y0 - y1);
+        s_c_glyph_pts[i][0].x = x0 - ax;
+        s_c_glyph_pts[i][0].y = y0 - ay;
+        s_c_glyph_pts[i][1].x = x1 - ax;
+        s_c_glyph_pts[i][1].y = y1 - ay;
+        lv_line_set_points(s_c_glyph[i], s_c_glyph_pts[i], 2);
+        lv_obj_set_style_line_color(s_c_glyph[i], lv_color_hex(c->rgb), 0);
+        lv_obj_set_size(s_c_glyph[i], (int16_t)(bw + 1), (int16_t)(bh + 1));
+        lv_obj_align(s_c_glyph[i], LV_ALIGN_CENTER,
+                     (int16_t)(ax + bw / 2), (int16_t)(ay + bh / 2));
+        show(s_c_glyph[i], true);
+    }
+}

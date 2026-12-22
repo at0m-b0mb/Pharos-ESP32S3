@@ -28,7 +28,8 @@ What stays in `pharos_ui.c`: the includes, `paint()` (which page to draw),
 - A new page: its painter in the matching `ui_page_*.inc`, one line in
   `paint()`, its gestures in `nav_apply()` in `ui_nav.inc`.
 - A new shared variable: `ui_state.inc`, with a sentence saying why.
-- Anything that draws LVGL widgets: not here - that is `../pharos_hud.c`.
+- Anything that draws LVGL widgets: not here - that is `../hud/`
+  (see its README).
   This layer decides *what* to say; the HUD decides how it looks.
 - Words and pictures for a detector's page: the `k_checks` table in
   `../pharos_halo.c` (host-tested to fit the page).
