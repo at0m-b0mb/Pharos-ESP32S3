@@ -258,8 +258,8 @@ typedef enum {
  * at one signal level in six - and every one of those numbers was measured
  * with this lens holding the radio and its own scan running (30 ms in every
  * 60). Rival now also overhears Bluetooth while other detectors hold the
- * radio, through an observer that listens 10 ms in every 100: a fifth as
- * much. Counted against the same wall-clock windows, a flood has to be five
+ * radio, through an observer that listens 10 ms in every 100 (87 since
+ * v4.8.0): a fifth as much. Counted against the same wall-clock windows, a flood has to be five
  * times faster to be called - twenty rotating pairing payloads a second,
  * which is what the common tools send, lands four in the window instead of
  * twenty and was scored QUIET.
@@ -334,6 +334,24 @@ typedef enum {
 #define PRV_SUSTAIN_GRACE_US  2000000ull /* heard time, not wall time */
 #define PRV_LEAD_GAP_US      30000000ull
 #define PRV_LEAD_GAP_MAX_US 600000000ull
+
+/* ---- ASKING SOONER THAN A LEAD CAN ------------------------------------
+ *
+ * A lead is the full test passed on overheard evidence, and through a tenth
+ * of the air that takes long: nine to eighteen seconds on the board, for
+ * an attack a turn then recognised in two. But asking costs a five-second
+ * look and nothing else, so it does not need the evidence an alarm does.
+ *
+ * A HINT is a few addresses nobody has heard before, within a few seconds,
+ * most of them at one signal level; or one address changing what it claims to be. It
+ * is not shown, scored or called anything. It asks for the turn, and the
+ * turn judges as it always did. A hint that comes to nothing makes the next
+ * one wait, on a clock of its own: a crowd that wears hints out has not
+ * made a real lead wait a second longer. */
+#define PRV_HINT_ADDRS      4
+#define PRV_HINT_WINDOW_US  5000000ull /* wall time */
+#define PRV_HINT_GAP_US   180000000ull /* after a wrong one; doubles */
+#define PRV_HINT_SLOTS     12
 
 /* A CHURNED ADDRESS IS ONE THAT WAS DROPPED, NOT ONE THAT IS NEW.
  *
@@ -659,6 +677,14 @@ typedef struct {
      * is heard again) but none of them may be counted as churn it saw. */
     uint64_t pair_floor_us;
     uint64_t active_us; /* wall clock: see prv_verdict_t::active_us */
+
+    /* See PRV_HINT_ADDRS. All on the wall clock. */
+    uint64_t hint_t[PRV_HINT_SLOTS];
+    int8_t hint_rssi[PRV_HINT_SLOTS];
+    uint8_t hint_i;
+    bool turn_hinted;     /* this turn was asked for by a hint only   */
+    uint64_t hint_us;     /* when a hint was last in view             */
+    uint64_t hint_gap_us; /* how long after a turn before the next    */
 
     uint64_t first_us, last_us;
 } prv_state_t;

@@ -75,7 +75,7 @@ On a detector's own page a rising score also chimes: one soft note at 40, two ri
 
 There is one Wi-Fi receiver. Armed detectors take five-second turns on it, some every lap and some every second, third or fourth lap. Between turns an armed detector still **overhears**: every frame the radio receives is handed to each armed detector that asked for that kind of frame. What is overheard on a channel the radio was only passing through is thin, so several detectors treat it as a lead and ask for the radio before judging. Those requests are limited to one every 15 seconds and three a minute. A detector at ALARM may keep the radio for up to four turns.
 
-Bluetooth is heard in the background for 10 ms in every 100 while a Wi-Fi detector holds the radio, and at full rate when a Bluetooth detector has its turn.
+Bluetooth is heard in the background for 10 ms in every 87 while a Wi-Fi detector holds the radio, and at full rate when a Bluetooth detector has its turn.
 
 ## 2. The detectors
 

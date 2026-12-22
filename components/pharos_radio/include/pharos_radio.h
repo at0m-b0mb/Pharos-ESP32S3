@@ -114,7 +114,7 @@ void pharos_radio_ble_scan_stop(void);
  *
  *     Bluetooth off                     100 %
  *     background 10 ms in every 200      95 %
- *     background 10 ms in every 100      90 %   <- the default
+ *     background 10 ms in every 100      90 %   (the default until v4.8.0; now 10 in 87)
  *     background 20 ms in every 100      82 %   (75 % over 72 minutes)
  *     a lens's own scan, 30 in 60        44-57 %
  *
@@ -124,7 +124,13 @@ void pharos_radio_ble_scan_stop(void);
  * this duty, where "is it following me" is a question about minutes).
  * `listen duty <window> <interval>` changes it on the bench. */
 #define PHAROS_BLE_BG_WINDOW_MS 10u
-#define PHAROS_BLE_BG_ITVL_MS  100u
+/* NOT A ROUND NUMBER, ON PURPOSE. Pairing-spam tools send every 20, 50 or
+ * 100 ms, and a scan opened every 100 ms falls into step with them: heard
+ * every time or not at all, for as long as the two take to drift apart. On
+ * the board twelve seconds of a flood went by unheard. Played against such a
+ * tool from a random start (test_rival), half the attacks at ten a second
+ * were called in 10 s and the slowest took 57; at 87 ms, 6 s and 9. */
+#define PHAROS_BLE_BG_ITVL_MS   87u
 bool pharos_radio_ble_background(bool on);
 bool pharos_radio_ble_background_on(void);
 /* The ring the pump drains; NULL until the observer has first been asked for. */

@@ -1930,11 +1930,11 @@ static uint32_t sim_rnd(void)
     return g_sim_lcg >> 8;
 }
 
-/* The lens's own scan: 30 ms in every 60. The background: 10 in every 100. */
+/* The lens's own scan: 30 ms in every 60. The background: 10 in every 87. */
 static bool sim_heard(uint64_t t_us, bool own_scan)
 {
     return own_scan ? (t_us % 60000ull) < 30000ull
-                    : (t_us % 100000ull) < 10000ull;
+                    : (t_us % 87000ull) < 10000ull;
 }
 
 enum { SIM_ROTATE_MODELS, SIM_ONE_ADDRESS, SIM_ONE_MODEL, SIM_NAMES };
@@ -2011,10 +2011,14 @@ static void rival_sim(const sim_room_t *r, uint32_t seed, sim_out_t *o)
     bool on_turn = false, was_alarm = false;
     uint64_t turn_end = 0, next_regular = t0 + 20000000ull;
     uint64_t grab_at = 0, last_grab = 0, flow_next = t0;
-    uint64_t spam_next = t0 + (uint64_t)r->spam_from_s * 1000000ull;
+    /* From any instant: an attack that began on the second began just as the
+     * scan opened, and was called sooner than any real one. */
+    uint64_t spam_next = t0 + (uint64_t)r->spam_from_s * 1000000ull +
+                         (seed * 2654435761u) % 100000u;
     unsigned spam_i = 0;
     if (r->lens) {
         prv_turn_end(&s, t0, 200); /* boot: overhearing, a fifth of a scan */
+        prv_new_room(&s, t0);      /* as the lens does when it is armed    */
     }
     const uint64_t end = t0 + (uint64_t)r->secs * 1000000ull;
     for (uint64_t t = t0; t < end; t += 1000ull) {
@@ -2102,7 +2106,7 @@ static void rival_sim(const sim_room_t *r, uint32_t seed, sim_out_t *o)
                 }
             }
             spam_i++;
-            spam_next += 1000000u / r->spam_hz + sim_rnd() % 3000u;
+            spam_next += 1000000u / r->spam_hz + sim_rnd() % 10000u;
         }
         if ((t % 250000ull) == 0) { /* judged four times a second */
             prv_evaluate(&s, t, &v);
@@ -2273,6 +2277,75 @@ static void test_rival_a_second_run_is_a_second_attack(void)
     }
     g_sim_ring = NULL;
     g_sim_again_s = 0;
+}
+
+/* HOW SOON, AND HOW SHORT A BURST. Reported from the device, 2026-12-22: an
+ * attack was started and took a while to be said. Asked for only by a full
+ * lead and through a scan opened every 100 ms, half of the attacks at ten a
+ * second took 13 s and one in ten took 36. A hint asks first; the turn still
+ * judges. A three-second burst is still missed more often than not: it can
+ * be over before the turn has heard enough of it, and that is said here
+ * rather than hidden. */
+static void test_rival_a_hint_asks_sooner(void)
+{
+    banner("rival: spam is called within seconds, and most five-second bursts are caught");
+    static const struct { unsigned hz, secs, by_ms, in_time, caught; } k[] = {
+        { 20, 60, 7000, 36, 40 }, { 10, 60, 10000, 36, 40 },
+        { 20, 5, 7000, 24, 24 },  { 20, 3, 6000, 5, 5 },
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+        unsigned in_time = 0, caught = 0;
+        for (uint32_t seed = 1; seed <= 40; seed++) {
+            const unsigned from = 30u + seed; /* anywhere in the lap */
+            const sim_room_t r = { 3, 250000, 0, 0, k[i].hz, SIM_ROTATE_MODELS, from,
+                                   from + k[i].secs, from + k[i].secs + 10u, true, false };
+            sim_out_t o;
+            rival_sim(&r, seed * 104729u, &o);
+            CHECK(!o.first_alarm_ms || o.first_alarm_ms >= from * 1000u,
+                  "nothing is said before it begins");
+            if (o.first_alarm_ms) {
+                caught++;
+                in_time += (o.first_alarm_ms <= from * 1000u + k[i].by_ms) ? 1u : 0u;
+            }
+        }
+        CHECK(in_time >= k[i].in_time, "%u/s for %u s: %u of 40 called within %u ms",
+              k[i].hz, k[i].secs, in_time, k[i].by_ms);
+        CHECK(caught >= k[i].caught, "%u/s for %u s: %u of 40 caught", k[i].hz,
+              k[i].secs, caught);
+    }
+
+    /* A hint is not shown, and one that was wrong waits. */
+    static prv_state_t s;
+    prv_verdict_t v;
+    uint8_t alen = 0, a[6] = { 0x02, 0, 0, 0, 0, 0 };
+    const uint8_t *p = apple_pair(0x0B, &alen);
+    prv_reset(&s);
+    uint64_t t = T0;
+    prv_turn_end(&s, t, 200);
+    for (unsigned round = 0; round < 3u; round++) {
+        for (unsigned i = 0; i < PRV_HINT_ADDRS; i++) {
+            a[4] = (uint8_t)round;
+            a[5] = (uint8_t)i;
+            prv_observe_ble_adv(&s, a, NULL, p, alen, -45, t + i * 300000ull);
+        }
+        t += 2000000ull;
+        prv_evaluate(&s, t, &v);
+        prv_settle(&s, NULL, t, &v);
+        CHECK(v.band == PRV_BAND_QUIET && v.score == 0 && !(v.notes & PRV_NOTE_LEAD),
+              "a hint shows nothing");
+        CHECK(v.ask_turn == (round != 1u), "round %u: asks %d", round, (int)v.ask_turn);
+        if (v.ask_turn) { /* a whole turn, and nothing in it */
+            prv_turn_begin(&s, t + 500000ull);
+            t += 5500000ull;
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, NULL, t, &v);
+            CHECK(!v.ask_turn && v.band == PRV_BAND_QUIET, "and the turn finds nothing");
+            prv_turn_end(&s, t, 200);
+            t += 30000000ull; /* too soon to ask again */
+        } else {
+            t += PRV_HINT_GAP_US;
+        }
+    }
 }
 
 static void test_rival_a_lead_is_not_an_alarm(void)
@@ -2792,6 +2865,7 @@ void test_rival(void)
     test_rival_new_addresses_are_what_is_counted();
     test_rival_a_gap_in_hearing_is_not_the_end();
     test_rival_overheard_spam_gets_a_turn();
+    test_rival_a_hint_asks_sooner();
     test_rival_a_second_run_is_a_second_attack();
     test_rival_a_lead_is_not_an_alarm();
     test_rival_a_room_is_not_churn_when_the_windows_start_empty();

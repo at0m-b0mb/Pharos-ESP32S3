@@ -533,6 +533,9 @@ void prv_turn_begin(prv_state_t *s, uint64_t now_us)
 
     s->turn_led = !s->confirmed && s->lead_us && now_us >= s->lead_us &&
                   (now_us - s->lead_us) < 2000000ull;
+    s->turn_hinted = !s->confirmed && s->hint_us && now_us >= s->hint_us &&
+                     (now_us - s->hint_us) < 2000000ull;
+    memset(s->hint_t, 0, sizeof(s->hint_t));
     s->turns = true;
     s->on_turn = true;
     s->turn_saw = false;
@@ -549,7 +552,13 @@ void prv_turn_end(prv_state_t *s, uint64_t now_us, uint16_t permil_after)
                            (now_us - s->turn_us) >= PRV_SPAM_WINDOW_US;
         if (s->turn_saw) {
             s->lead_gap_us = 0;
+            s->hint_gap_us = 0;
         } else {
+            if (s->turn_hinted) {
+                const uint64_t g = s->hint_gap_us * 2ull;
+                s->hint_gap_us = !g ? PRV_HINT_GAP_US
+                               : (g > PRV_LEAD_GAP_MAX_US) ? PRV_LEAD_GAP_MAX_US : g;
+            }
             if (whole) {
                 /* It listened for a whole window with its own scan and did
                  * not see it. Whatever was standing, is not. */
@@ -566,6 +575,7 @@ void prv_turn_end(prv_state_t *s, uint64_t now_us, uint16_t permil_after)
     s->turns = true;
     s->on_turn = false;
     s->turn_led = false;
+    s->turn_hinted = false;
     s->turn_us = now_us;
     prv_hearing(s, permil_after, now_us);
 }
@@ -576,6 +586,30 @@ static prv_band_t band_of(uint8_t score)
     if (score >= 40) return PRV_BAND_CAPABLE;
     if (score >= 20) return PRV_BAND_NOTED;
     return PRV_BAND_QUIET;
+}
+
+/* Enough of them, lately, and most of them from one place? The share is the
+ * flood test's own (PRV_COHERE_SHARE), and it is what a crowd fails: its
+ * strangers are at every distance at once. See PRV_HINT_ADDRS. */
+static bool hinted(const prv_state_t *s, uint64_t now_us)
+{
+    int8_t r[PRV_HINT_SLOTS];
+    unsigned n = 0, best = 0;
+    for (unsigned i = 0; i < PRV_HINT_SLOTS; i++) {
+        if (s->hint_t[i] && now_us >= s->hint_t[i] &&
+            now_us - s->hint_t[i] < PRV_HINT_WINDOW_US) {
+            r[n++] = s->hint_rssi[i];
+        }
+    }
+    for (unsigned i = 0; i < n; i++) {
+        unsigned k = 0;
+        for (unsigned j = 0; j < n; j++) {
+            const int d = (int)r[j] - (int)r[i];
+            k += (d >= 0 && d < PRV_COHERE_DB) ? 1u : 0u;
+        }
+        best = k > best ? k : best;
+    }
+    return best >= PRV_HINT_ADDRS && best * 100u >= n * PRV_COHERE_SHARE;
 }
 
 static void settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
@@ -656,6 +690,20 @@ void prv_settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
         s->active_us = now_us;
     }
     v->active_us = s->active_us;
+    if (!s->on_turn && !s->confirmed && hinted(s, now_us)) {
+        if (!s->hint_us || now_us < s->hint_us ||
+            now_us - s->hint_us > PRV_LEAD_GAP_MAX_US) {
+            s->hint_gap_us = 0; /* the first in a long while */
+        }
+        s->hint_us = now_us;
+        /* Nor while a lead is waiting: a room that has fooled the full test
+         * says nothing by failing a smaller one. */
+        const uint64_t gap = s->hint_gap_us > s->lead_gap_us ? s->hint_gap_us
+                                                             : s->lead_gap_us;
+        if (now_us >= s->turn_us && now_us - s->turn_us >= gap) {
+            v->ask_turn = true;
+        }
+    }
 }
 
 /* FNV-1a. Both spam tests answer only "how many DIFFERENT ones", never
@@ -888,6 +936,16 @@ static unsigned cohere_peak(const prv_state_t *s, uint64_t now_us,
     return best;
 }
 
+/* One more thing no settled room does, while only overhearing. */
+static void hint_note(prv_state_t *s, int8_t rssi, uint64_t t_us)
+{
+    if (s->turns && !s->on_turn) {
+        s->hint_t[s->hint_i] = t_us;
+        s->hint_rssi[s->hint_i] = rssi;
+        s->hint_i = (uint8_t)((s->hint_i + 1u) % PRV_HINT_SLOTS);
+    }
+}
+
 void prv_observe_ble_adv(prv_state_t *s, const uint8_t addr[6], const char *name,
                          const uint8_t *adv, uint8_t adv_len, int8_t rssi,
                          uint64_t t_us)
@@ -926,6 +984,7 @@ void prv_observe_ble_adv_from(prv_state_t *s, const uint8_t addr[6],
     if (!known_before(s, addr_hash(addr), h_us) &&
         !(s->new_room_until_us && h_us < s->new_room_until_us)) {
         s->adv_distinct[s->adv_slot]++;
+        hint_note(s, rssi, t_us);
     }
     s->adv_slot_sec[s->adv_slot] = sec; /* so a stale slot can be told apart */
 
@@ -964,6 +1023,7 @@ void prv_observe_ble_adv_from(prv_state_t *s, const uint8_t addr[6],
                             h_us - s->pair_addr_us[k] <= PRV_SPAM_WINDOW_US) {
                             switched = true;
                             was = s->pair_addr_code[k];
+                            hint_note(s, rssi, t_us);
                         }
                         s->pair_addr_code[k] = code;
                         /* The running rate is kept only from the lens's own

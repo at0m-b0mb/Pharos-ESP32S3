@@ -442,13 +442,13 @@ void test_range_karma(void)
  *
  * The generator produces every advertisement that was "sent"; a scanner hears
  * the ones that land in its window. Played in full it must be called outright.
- * Played through the background observer's window (10 ms in every 100) it
+ * Played through the background observer's window (10 ms in every 87) it
  * must NOT be called from what was overheard - that is only a lead - and it
  * must be called once the watch is given its turn, which is the whole design
  * (see pharos_rival.h). */
 static bool pair_gate(uint64_t t_us, bool own_scan)
 {
-    return own_scan ? pr_scan_hears(t_us, 30, 60) : pr_scan_hears(t_us, 10, 100);
+    return own_scan ? pr_scan_hears(t_us, 30, 60) : pr_scan_hears(t_us, 10, 87);
 }
 
 void test_range_pair_spam(void)
@@ -537,10 +537,9 @@ void test_range_pair_spam(void)
      * drill on the device seeds itself from the clock.
      *
      * HOW LONG A LEAD TAKES IS LUCK, AND THE BOUNDS SAY SO. A window of 10 ms
-     * in every 100 and a spammer near 50 ms drift through each other slowly:
-     * for seconds at a time every other prompt is heard, then for seconds
-     * none. Measured over 200 drills: half have a lead in 6 s, four in five
-     * in 12 s, all but one in 24 s. So: every drill must get there well
+     * in every 100 and a spammer near 50 ms drifted through each other slowly,
+     * and half of 200 drills took 6 s to a lead. The window opens every 87 ms
+     * now, and a hint asks before a lead can. So: every drill must get there well
      * inside the storm, and most must get there quickly. */
     unsigned quick = 0;
     for (uint32_t seed = 1; seed <= 12u; seed++) {
@@ -582,7 +581,7 @@ void test_range_pair_spam(void)
             prv_settle(&s, &shown, t, &v);
             shown = v;
             const bool active = v.band == PRV_BAND_ACTIVE;
-            if ((v.notes & PRV_NOTE_LEAD) && !lead) {
+            if (v.ask_turn && !lead) { /* by a hint, or by a full lead */
                 lead = true;
                 lead_us = t;
             }
@@ -597,18 +596,18 @@ void test_range_pair_spam(void)
             }
         }
     }
-    CHECK(lead, "overheard, the storm raises a lead");
+    CHECK(lead, "overheard, the storm asks for a turn");
     CHECK(lead_us >= t_storm && lead_us - t_storm <= 30000000ull,
           "well inside the storm (%u ms)", (unsigned)((lead_us - t_storm) / 1000ull));
-    quick += (lead_us - t_storm <= 12000000ull) ? 1u : 0u;
+    quick += (lead_us - t_storm <= 6000000ull) ? 1u : 0u;
     CHECK(!alarm_overheard, "a lead alone never alarms");
     CHECK(alarm_us && alarm_on_turn, "the alarm comes on the watch's own turn");
     CHECK(alarm_us >= lead_us && alarm_us - lead_us <= 5000000ull,
-          "within five seconds of the lead: one hand-over and a count (%u ms)",
+          "within five seconds of asking: one hand-over and a count (%u ms)",
           (unsigned)((alarm_us - lead_us) / 1000ull));
     CHECK(sustained, "and what is overheard afterwards keeps it up between turns");
     }
-    CHECK(quick >= 7u, "most drills have their lead inside twelve seconds (%u of 12)", quick);
+    CHECK(quick >= 7u, "most drills have asked inside six seconds (%u of 12)", quick);
 }
 
 /* THE TWO HANDSHAKE DRILLS, PLAYED THE WAY THE DEVICE PLAYS THEM.
