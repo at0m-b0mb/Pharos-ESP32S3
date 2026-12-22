@@ -1091,6 +1091,7 @@ static void stand_apply(lv_obj_t *o, const keeper_stand_t *st)
 static void float_cb(void *obj, int32_t v)
 {
     if (s_fx_off & PHAROS_HUD_FX_FLOAT) v = 0;
+    else if (pharos_hud_holding()) return; /* see there */
     keeper_stand_t *st = stand_of((lv_obj_t *)obj);
     if (!st) {
         if (lv_obj_get_style_translate_y((lv_obj_t *)obj, LV_PART_MAIN) == v) return;
@@ -1781,6 +1782,162 @@ static void log_touch(const char *what, unsigned tag)
  * actions - leave the page, then immediately act on whatever it landed on. */
 static bool s_long_fired;
 
+/* THE HOLD COUNTS WHERE IT CAN BE SEEN. See ph_hold_head() in pharos_halo.h.
+ * Drawn only where a hold does something: not on home, which is already
+ * home, and in the tour only on the steps that answer one. */
+static lv_obj_t *s_hold; /* one pane over the glass, drawn on by hand */
+static bool s_g_hold; /* the tour's step on the glass answers a hold */
+
+static bool hold_means_something(void)
+{
+    switch (s_current) {
+    case PAGE_HOME:
+    case PAGE_SPLASH:
+    case PAGE_BARS:
+        return false;
+    case PAGE_GUIDE:
+        return s_g_hold;
+    default:
+        return true;
+    }
+}
+
+#define HUD_LONG_PRESS_MS 800
+static int32_t s_hold_v; /* where the glass is; see ph_hold_head() */
+static volatile uint32_t s_hold_since; /* tick it was first drawn at; 0, not */
+
+/* WHILE THE COMETS CLIMB, THE PAGE STANDS STILL. A page repainting under
+ * them - the keeper's next frame unpacked, a line of text - took the glass
+ * for 70 ms at a time, and that is the stall the eye finds. It is asked by
+ * the clock and never for longer than a hold can last, so nothing that goes
+ * wrong here can leave a page that has stopped. */
+bool pharos_hud_holding(void)
+{
+    const uint32_t since = s_hold_since;
+    return since != 0u && lv_tick_elaps(since) < HUD_LONG_PRESS_MS;
+}
+
+static void hold_disc(lv_layer_t *layer, unsigned side, ph_hold_dot_t d)
+{
+    if (!d.px || !d.opa) return;
+    const pr_point_t at = pr_polar(PH_HOLD_R, ph_hold_bearing(side, d.up));
+    const int32_t r = d.px / 2;
+    const lv_area_t a = { at.x - r, at.y - r, at.x + r - 1, at.y + r - 1 };
+    const lv_area_t *c = &layer->_clip_area;
+    if (a.x2 < c->x1 || a.x1 > c->x2 || a.y2 < c->y1 || a.y1 > c->y2) return;
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.radius = LV_RADIUS_CIRCLE;
+    dsc.bg_color = lv_color_mix(lv_color_white(), lv_color_hex(C_ACCENT), d.white);
+    dsc.bg_opa = d.opa;
+    lv_draw_rect(layer, &dsc, &a);
+}
+
+static void hold_paint(lv_event_t *e)
+{
+    if (s_hold_v <= 0) return;
+    lv_layer_t *layer = lv_event_get_layer(e);
+    for (unsigned side = 0; side < 2; side++) {
+        for (unsigned k = 0; k < PH_HOLD_SIDE; k++) {
+            hold_disc(layer, side, ph_hold_rest(k, (int)s_hold_v));
+        }
+        ph_hold_dot_t halo = ph_hold_bead(0, (int)s_hold_v);
+        halo.px = PH_HOLD_HALO_PX;
+        halo.opa = (uint8_t)(halo.opa / 3u);
+        halo.white = 0;
+        hold_disc(layer, side, halo);
+        for (unsigned j = PH_HOLD_BEADS; j-- > 0;) { /* the head on top */
+            hold_disc(layer, side, ph_hold_bead(j, (int)s_hold_v));
+        }
+    }
+}
+
+/* Repaint the rim between two heights, in short stretches: the box round a
+ * long one is mostly page. */
+static void hold_dirty(float lo, float hi)
+{
+    const float step = 12.0f;
+    const int32_t m = PH_HOLD_HALO_PX / 2 + 2;
+    if (lo < 0.0f) lo = 0.0f;
+    if (hi > PH_HOLD_SPAN_DEG) hi = PH_HOLD_SPAN_DEG;
+    for (unsigned side = 0; side < 2; side++) {
+        for (float a = lo; a <= hi; a += step) {
+            const float b = (a + step < hi) ? a + step : hi;
+            const pr_point_t p = pr_polar(PH_HOLD_R, ph_hold_bearing(side, a));
+            const pr_point_t q = pr_polar(PH_HOLD_R, ph_hold_bearing(side, b));
+            const lv_area_t box = { LV_MIN(p.x, q.x) - m, LV_MIN(p.y, q.y) - m,
+                                    LV_MAX(p.x, q.x) + m, LV_MAX(p.y, q.y) + m };
+            lv_obj_invalidate_area(s_hold, &box);
+        }
+    }
+}
+
+static void hold_draw_cb(void *o, int32_t v)
+{
+    (void)o;
+    if (!s_hold) return;
+    if (v > 0 && !hold_means_something()) v = 0; /* the page went home under it */
+    if (v == s_hold_v) return;
+    /* How evenly it was drawn, said once it is there: the only way to know
+     * whether it is smooth without somebody's eye on the glass. */
+    static uint32_t s_n, s_worst, s_t, s_t0;
+    const uint32_t t = lv_tick_get();
+    if (s_hold_v <= 0) {
+        s_n = 0; s_worst = 0; s_t0 = t;
+        if (s_toast) show(s_toast, false); /* it sits where the comets start */
+    } else if (t - s_t > s_worst) {
+        s_worst = t - s_t;
+    }
+    s_n++;
+    s_t = t;
+    if (v == PH_HOLD_FULL) {
+        ESP_LOGI(TAG, "hold: %u frames in %u ms, longest %u ms", (unsigned)s_n,
+                 (unsigned)(t - s_t0), (unsigned)s_worst);
+    }
+    if (v > 0 && s_hold_v <= 0) s_hold_since = t;
+    if (v <= 0) s_hold_since = 0;
+    const float was = ph_hold_head((int)s_hold_v), now = ph_hold_head((int)v);
+    s_hold_v = v;
+    if (v <= 0) hold_dirty(0.0f, was);
+    else        hold_dirty(LV_MIN(was, now) - PH_HOLD_TAIL_DEG, LV_MAX(was, now));
+}
+
+static void hold_play(int32_t to, uint32_t delay, uint32_t ms, lv_anim_path_cb_t path)
+{
+    lv_anim_delete(s_hold, hold_draw_cb);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_hold);
+    lv_anim_set_exec_cb(&a, hold_draw_cb);
+    lv_anim_set_values(&a, s_hold_v, to);
+    lv_anim_set_delay(&a, delay);
+    lv_anim_set_duration(&a, ms);
+    lv_anim_set_path_cb(&a, path);
+    lv_anim_start(&a);
+}
+
+/* Let go before the end: they fall back the way they came. */
+static void hold_cancel(void)
+{
+    if (!s_hold) return;
+    if (s_hold_v <= 0) {
+        lv_anim_delete(s_hold, hold_draw_cb); /* it had not begun */
+        return;
+    }
+    hold_play(0, 0, 80u + (uint32_t)s_hold_v * PH_HOLD_BACK_MS / PH_HOLD_FULL,
+              lv_anim_path_ease_in);
+}
+
+/* The hold fired: the page is about to change, and the ring goes with it. */
+static void hold_finish(void)
+{
+    if (!s_hold) return;
+    lv_anim_delete(s_hold, hold_draw_cb);
+    hold_draw_cb(NULL, 0);
+}
+
+static void hold_begin(void);
+
 /* The pressed look, for whichever control the finger is actually on. Only
  * the START pill has a drawn body to light; everywhere else the zone is
  * invisible and there is nothing to show, which is correct - a quadrant of
@@ -1841,6 +1998,10 @@ static void rows_unpress(void)
 
 static void press_event(lv_event_t *e)
 {
+    /* A hold whose release never came (the finger was swiped away, or the
+     * page changed under it) must not eat this press. */
+    s_long_fired = false;
+    hold_begin();
     if (s_b_go && !lv_obj_has_flag(s_b_go, LV_OBJ_FLAG_HIDDEN)) {
         lv_obj_set_style_bg_opa(s_b_go, 180, 0);
     }
@@ -1865,6 +2026,7 @@ static void press_event(lv_event_t *e)
 static void release_event(lv_event_t *e)
 {
     (void)e;
+    hold_cancel();
     if (s_b_go) {
         lv_obj_set_style_bg_opa(s_b_go, LV_OPA_COVER, 0);
     }
@@ -1875,6 +2037,7 @@ static void long_event(lv_event_t *e)
 {
     (void)e;
     s_long_fired = true;
+    hold_finish();
     log_touch("hold", (unsigned)PHAROS_NAV_HOME);
     if (s_nav_cb) s_nav_cb(PHAROS_NAV_HOME);
 }
@@ -1918,7 +2081,13 @@ static void nav_event(lv_event_t *e)
     }
     /* A tap that landed on bare glass outside every zone: only the dot test
      * above applies, nothing else means anything there. */
-    if (which == HUD_NAV_DOTS_ONLY) return;
+    if (which == HUD_NAV_DOTS_ONLY) {
+        /* ...except on a card, whose keeper stands higher than the middle
+         * zone reaches. The hint says "tap me", and a tap on its head was
+         * a tap on nothing. */
+        if (s_current == PAGE_CARD) s_nav_cb(PHAROS_NAV_SELECT);
+        return;
+    }
     s_nav_cb((pharos_nav_t)which);
 }
 
@@ -1944,6 +2113,7 @@ static void gesture_event(lv_event_t *e)
     /* A swipe that began on a row lit it. It is not a press on that row any
      * more, and the page under the finger is about to be another one. */
     rows_unpress();
+    hold_cancel();
     s_nav_cb(n);
     /* Without this the release after a swipe ALSO lands as a tap on
      * whichever zone the finger lifted from: one gesture, two actions. */
@@ -2017,7 +2187,36 @@ static void zones_mode(bool detail)
  *
  * 800 ms is long enough that holding is clearly deliberate and short enough
  * that nobody waits for it. */
-#define HUD_LONG_PRESS_MS 800
+
+static void hold_begin(void)
+{
+    if (!s_hold || !hold_means_something()) return;
+    if (s_hold_v) hold_draw_cb(NULL, 0); /* the last one, still falling */
+    hold_play(PH_HOLD_FULL, PH_HOLD_QUIET_MS, HUD_LONG_PRESS_MS - PH_HOLD_QUIET_MS,
+              lv_anim_path_linear);
+}
+
+/* For the bench: a press cannot be made from the console, and the ring has
+ * to be looked at. A height stays there; below zero plays a hold let go at
+ * the last moment. Not on home, where a finger does not draw it either. */
+void pharos_hud_hold_show(int v)
+{
+    if (!s_hold) return;
+    hold_finish();
+    if (v >= 0) {
+        hold_draw_cb(NULL, v > PH_HOLD_FULL ? PH_HOLD_FULL : v);
+        return;
+    }
+    if (!hold_means_something()) return;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_hold);
+    lv_anim_set_exec_cb(&a, hold_draw_cb);
+    lv_anim_set_values(&a, 0, PH_HOLD_FULL);
+    lv_anim_set_duration(&a, HUD_LONG_PRESS_MS - PH_HOLD_QUIET_MS);
+    lv_anim_set_reverse_duration(&a, 80u + PH_HOLD_BACK_MS);
+    lv_anim_start(&a);
+}
 
 static void long_press_time_apply(void)
 {
@@ -2145,6 +2344,11 @@ bool pharos_hud_create(void)
     lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(scr, nav_event, LV_EVENT_CLICKED,
                         (void *)(uintptr_t)HUD_NAV_DOTS_ONLY);
+    /* "Hold anywhere" includes the glass between the zones. */
+    lv_obj_add_event_cb(scr, press_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(scr, release_event, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(scr, release_event, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(scr, long_event, LV_EVENT_LONG_PRESSED, NULL);
 
     /* THE ONE THING ON THE GLASS THAT NEVER STOPS MOVING.
      *
@@ -2668,6 +2872,14 @@ bool pharos_hud_create(void)
         }
     }
 
+    /* ---- the hold ring: over every page, hidden until a press lasts ---- */
+    /* Never hidden: showing or hiding it would repaint all of the glass. */
+    s_hold = mk_box(scr);
+    lv_obj_set_size(s_hold, 2 * PR_CX, 2 * PR_CX);
+    lv_obj_align(s_hold, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_remove_flag(s_hold, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_hold, hold_paint, LV_EVENT_DRAW_MAIN, NULL);
+
     cold_end();
     /* ---- toast ---- */
     s_toast = mk_label(scr, PS_TYPE_LABEL, PS_VOID, 0, 150, "");
@@ -2754,6 +2966,12 @@ void pharos_hud_rebuild(void)
      * flag was cleared by one copy and acted on by the next. */
     lv_obj_remove_event_cb(scr, gesture_event);
     lv_obj_remove_event_cb(scr, nav_event);
+    lv_obj_remove_event_cb(scr, press_event);
+    while (lv_obj_remove_event_cb(scr, release_event)) { }
+    lv_obj_remove_event_cb(scr, long_event);
+    if (s_hold) lv_anim_delete(s_hold, hold_draw_cb);
+    s_hold = NULL;
+    s_hold_v = 0;
     lv_obj_clean(scr);
     /* The keepers went with it; so does where each was standing. */
     memset(s_stand, 0, sizeof(s_stand));
@@ -3490,9 +3708,9 @@ void pharos_hud_card(const struct pharos_hud_card *c)
      * time, seven seconds a page - long enough to read a full page twice -
      * with "..." closing a page that has another behind it. */
     static char lines[CARD_PAGES * CARD_LINES][CARD_CAP + 4];
-    const unsigned n = ps_wrap(c->explain ? c->explain : "", CARD_CAP,
-                               &lines[0][0], CARD_PAGES * CARD_LINES,
-                               (unsigned)sizeof lines[0]);
+    const unsigned n = ps_wrap_even(c->explain ? c->explain : "", CARD_CAP,
+                                    &lines[0][0], CARD_PAGES * CARD_LINES,
+                                    (unsigned)sizeof lines[0]);
     const unsigned pages = n ? (n + CARD_LINES - 1u) / CARD_LINES : 1u;
     /* The pages share the lines evenly. Five lines used to turn as four and
      * one, and the second page was "manage it." alone on the glass, which
@@ -3749,6 +3967,32 @@ static void g_sweep_sides(int dy)
     lv_anim_start(&a);
 }
 
+static void g_y_cb(void *o, int32_t v)
+{
+    lv_obj_set_y((lv_obj_t *)o, v);
+}
+
+/* A pull: down, and down again. It never travels back up, because the
+ * gesture does not. */
+static void g_pull_down(void)
+{
+    lv_anim_delete(s_g_finger, NULL);
+    lv_obj_align(s_g_finger, LV_ALIGN_CENTER, 0, -80);
+    lv_obj_set_size(s_g_finger, 54, 54);
+    lv_obj_set_style_bg_opa(s_g_finger, 170, 0);
+
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_g_finger);
+    lv_anim_set_exec_cb(&a, g_y_cb);
+    lv_anim_set_values(&a, -80, 60);
+    lv_anim_set_duration(&a, 900);
+    lv_anim_set_repeat_delay(&a, 500);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
 static void g_hide_all(void)
 {
     show(s_g_ghost, false);
@@ -3774,6 +4018,7 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
     if (!s_built || !g) return;
     page_show(PAGE_GUIDE);
     toast_tick();
+    s_g_hold = (g->step == 0u) || (g->teaches == (uint8_t)PH_TOUR_HOLD);
 
     set_text_fit(s_g_title, PS_TYPE_TITLE, PS_Y_GUIDE_TITLE, g->title);
     /* The keeper narrates the steps with no demonstration of their own. */
@@ -3824,9 +4069,8 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
 
     switch (g->anim) {
     case PHAROS_GUIDE_ANIM_SIDES:
-        /* 110x200 at dx=-140: the corners land at r=219, inside the
-         * 224 safe radius. A 150x250 zone outline did not. */
-        g_ghost(110, 200, -140, 0);
+        /* No outline: it marked an edge to tap, and this step teaches a
+         * swipe, which starts anywhere. */
         show(s_g_finger, true);
         g_sweep_sides(0);
         break;
@@ -3835,6 +4079,11 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
         g_ghost(190, 190, 0, 0);
         show(s_g_finger, true);
         g_pulse_at(0, 0, 44, 96, 700);
+        break;
+
+    case PHAROS_GUIDE_ANIM_PULL:
+        show(s_g_finger, true);
+        g_pull_down();
         break;
 
     case PHAROS_GUIDE_ANIM_BOTTOM:
@@ -3853,9 +4102,11 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
 
     case PHAROS_GUIDE_ANIM_VERDICT: {
         static const char *k_meaning[4] = {
-            "nothing to do",
-            "worth knowing",
-            "one real finding",
+            /* The four words the front page uses, so the key names what the
+             * reader is about to see. */
+            "all quiet",
+            "worth a look",
+            "take care",
             "act on this",
         };
         for (unsigned i = 0; i < 4; i++) {
@@ -3919,6 +4170,7 @@ bool pharos_hud_present(void) { return false; }
 void pharos_hud_set_nav_cb(pharos_hud_nav_cb_t cb) { (void)cb; }
 void pharos_hud_set_row_cb(pharos_hud_row_cb_t cb) { (void)cb; }
 void pharos_hud_set_home_cb(pharos_hud_home_cb_t cb) { (void)cb; }
+bool pharos_hud_holding(void) { return false; }
 void pharos_hud_toast(const char *msg) { (void)msg; }
 void pharos_hud_tick(void) {}
 void pharos_hud_home(const struct pharos_hud_home *h) { (void)h; }
@@ -3929,6 +4181,7 @@ void pharos_hud_browse(const char *name, const char *summary, const char *team,
     (void)name; (void)summary; (void)team; (void)index; (void)total; (void)rgb;
 }
 void pharos_hud_fx_off(uint32_t mask) { (void)mask; }
+void pharos_hud_hold_show(int v) { (void)v; }
 void pharos_hud_splash(const char *version, bool fence_clean)
 {
     (void)version; (void)fence_clean;

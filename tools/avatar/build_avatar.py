@@ -106,7 +106,7 @@ MOODS = {
     "sleepy_z1": (None,   0.0,    0.0,      "shut",    "flat",   "none",   -7.0, False),
     "sleepy_z2": (None,   0.0,    0.0,      "shut",    "flat",   "none",   -7.0, False),
     "wary_b":  (PS_HIGH,  2.8,    0.20,     "look_l",  "wobble", "worried", 0.0, False),
-    "curious_b": (PS_WARN, 2.4,   0.14,     "look",    "flat",   "curious", 5.0, True),
+    "curious_b": (PS_WARN, 2.5,   0.15,     "up_r",    "flat",   "curious", -4.0, True),
     # The boot splash opens on this: lamp out, eyes shut, about to wake.
     "wake":    (None,     0.0,    0.0,      "content", "smile",  "none",    0.0, False),
     # DETECTOR FAMILIES, for the drawer's cards: the keeper with the kit of
@@ -305,6 +305,94 @@ BUBBLES = {"bub_1": ((0,), None), "bub_2": ((1,), None), "bub_3": ((2, 0), None)
            "bub_6": ((3, 1), 5)}
 # The lantern has no arms, so it has no flags: tools/avatar/to_lvgl.py gives
 # it frames it already has for these.
+# WORTH A LOOK. The face most rooms settle on, and it had two poses. Now it
+# looks: about, at its own question mark, and through a magnifying glass.
+# Yellow lamp, every one: these are frames of "curious".
+MOODS.update({
+    #             lamp      lamp_w  glow  eyes       mouth     brows      tilt  cheeks
+    "cur_l":     (PS_WARN,  2.4,   0.14, "look_l",  "flat",   "curious", -4.0, True),
+    "cur_r":     (PS_WARN,  2.4,   0.14, "look_r",  "flat",   "curious",  4.0, True),
+    "cur_blink": (PS_WARN,  2.4,   0.14, "content", "flat",   "none",     5.0, True),
+    "cur_q1":    (PS_WARN,  2.5,   0.15, "up_r",    "flat",   "curious", -2.0, True),
+    "cur_q3":    (PS_WARN,  2.6,   0.16, "up_r",    "o",      "curious", -5.0, True),
+    "search_1":  (PS_WARN,  2.4,   0.14, "down_r",  "flat",   "none",     0.0, True),
+    "search_2":  (PS_WARN,  2.4,   0.14, "look_r",  "flat",   "none",     1.0, True),
+    "search_3":  (PS_WARN,  2.8,   0.17, "mag_r",   "o",      "none",     3.0, True),
+    "search_4":  (PS_WARN,  2.8,   0.17, "mag_l",   "o",      "none",    -3.0, True),
+})
+PROPS.update({
+    "cur_q1": "question_lo", "cur_q3": "question_tip",
+    "search_1": "lens_1", "search_2": "lens_2",
+    "search_3": "lens_3", "search_4": "lens_3",
+})
+# MORE LIFE IN EVERY MOOD, the calm one and the ones nobody wants to see.
+MOODS.update({
+    #             lamp      lamp_w  glow  eyes       mouth     brows      tilt  cheeks
+    # Wary: a look overhead, a shiver, and one hard blink.
+    "wary_up":   (PS_HIGH,  3.0,   0.22, "look_up", "wobble", "worried",  0.0, False),
+    "wary_sh1":  (PS_HIGH,  2.8,   0.20, "wide",    "wobble", "worried",  2.0, False),
+    "wary_sh2":  (PS_HIGH,  2.8,   0.20, "wide",    "wobble", "worried", -2.0, False),
+    "wary_blink": (PS_HIGH, 2.8,   0.20, "content", "wobble", "worried",  0.0, False),
+    # Alarm: it waves its arms, and says it with a mark.
+    "alarm_l":   (PS_BAD,   3.4,   0.55, "wide",    "o",      "alarm",   -4.0, False),
+    "alarm_r":   (PS_BAD,   3.4,   0.55, "wide",    "o",      "alarm",    4.0, False),
+    "alarm_ex":  (PS_BAD,   3.4,   0.55, "wide",    "o",      "alarm",    0.0, False),
+    "alarm_ex2": (PS_BAD,   3.4,   0.55, "wide",    "o",      "alarm",   -3.0, False),
+    # Asleep: it breathes, nods, and a bubble comes and goes at its nose.
+    "sleepy_out": (None,    0.0,   0.0,  "shut",    "flat",   "none",    -7.0, False),
+    "sleepy_nod": (None,    0.0,   0.0,  "shut",    "flat",   "none",   -7.0, False),
+    "snore_1":   (None,     0.0,   0.0,  "shut",    "flat",   "none",    -7.0, False),
+    "snore_2":   (None,     0.0,   0.0,  "shut",    "flat",   "none",    -7.0, False),
+    "snore_3":   (None,     0.0,   0.0,  "shut",    "o",      "none",    -7.0, False),
+    # The cheer sways.
+    "cheer_l":   (PS_GOOD,  3.0,   0.16, "happy",   "grin",   "none",    -3.0, True),
+    "cheer_r":   (PS_GOOD,  3.0,   0.16, "happy",   "grin",   "none",     3.0, True),
+    # A dance, to its own headphones.
+    "dance_1":   (PS_GOOD,  2.8,   0.14, "happy",   "smile",  "none",     3.0, True),
+    "dance_2":   (PS_GOOD,  2.8,   0.14, "content", "smile",  "none",     0.0, True),
+    "dance_3":   (PS_GOOD,  2.8,   0.14, "happy",   "smile",  "none",    -3.0, True),
+    "dance_4":   (PS_GOOD,  2.8,   0.14, "happy",   "grin",   "none",     0.0, True),
+    # Juggling: three balls, one ring of them round the face.
+    "juggle_1":  (PS_GOOD,  2.4,   0.10, "up_r",    "smile",  "none",     0.0, True),
+    "juggle_2":  (PS_GOOD,  2.4,   0.10, "look_up", "smile",  "none",     0.0, True),
+    "juggle_3":  (PS_GOOD,  2.4,   0.10, "up_l",    "smile",  "none",     0.0, True),
+    "juggle_4":  (PS_GOOD,  2.4,   0.10, "look_up", "smile",  "none",     0.0, True),
+    # A shooting star, and the eyes go with it.
+    "star_1":    (PS_GOOD,  2.4,   0.10, "up_r",    "smile",  "none",     0.0, True),
+    "star_2":    (PS_GOOD,  2.4,   0.10, "look_up", "smile",  "none",     0.0, True),
+    "star_3":    (PS_GOOD,  2.4,   0.10, "up_l",    "smile",  "none",     0.0, True),
+    "star_4":    (PS_GOOD,  2.4,   0.10, "look_l",  "grin",   "none",     0.0, True),
+})
+PROPS.update({
+    "alarm_ex": "bang", "alarm_ex2": "bang_big",
+    "sleepy_out": "z_one", "sleepy_nod": "z_two",
+    "snore_1": "snore_s", "snore_2": "snore_m", "snore_3": "snore_l",
+    "cheer_l": "confetti_1", "cheer_r": "confetti_2",
+    "dance_1": "phones_note_a", "dance_2": "phones",
+    "dance_3": "phones_note_b", "dance_4": "phones",
+    "juggle_1": "balls_0", "juggle_2": "balls_1",
+    "juggle_3": "balls_2", "juggle_4": "balls_3",
+    "star_1": "star_a", "star_2": "star_b", "star_3": "star_c", "star_4": "star_d",
+})
+XFORM.update({
+    "sleepy_out": (1.0, 0.965), "snore_3": (1.0, 0.97), "sleepy_nod": (1.0, 0.92),
+    "dance_2": (1.0, 0.94), "dance_4": (1.0, 0.94),
+    "alarm_l": (1.0, 0.98), "alarm_r": (1.0, 0.98),
+})
+# A bubble at the nose of something asleep, and how big it has got.
+SNORE = {"snore_s": 0.09, "snore_m": 0.15, "snore_l": 0.21}
+# Twelve steps round, three balls four apart, so four frames go round for ever.
+BALLS = {"balls_%d" % i: i for i in range(4)}
+# The star: where its head is, over the roof from right to left.
+STARS = {"star_a": (0.74, 2.36), "star_b": (0.30, 2.30), "star_c": (-0.34, 2.16),
+         "star_d": (-0.76, 1.94)}
+
+# The magnifying glass: its middle, and how far its handle's end is from it.
+# Laid out on the globe, like the face; over the keeper's eye at the last.
+LENS_AT = {"lens_1": ((0.56, 0.74), (0.05, -0.40)),
+           "lens_2": ((0.56, 0.98), (0.12, -0.43)),
+           "lens_3": ((0.38, 1.30), (0.20, -0.42))}
+
 V2_ONLY = {"flag_a", "flag_b", "flag_c", "flag_d"}
 
 # The frames the sprite crop is computed from. Scene props must fit inside
@@ -631,17 +719,21 @@ def build_face(coll, mood):
     PEN = 0.034           # one pen weight for every drawn line
 
     if eyes in ("open", "look", "wide", "look_l", "look_r", "look_up", "down",
-                "down_l", "down_r", "up_l", "up_r", "look_hl", "look_hr"):
+                "down_l", "down_r", "up_l", "up_r", "look_hl", "look_hr",
+                "mag_l", "mag_r"):
         k = 1.22 if eyes == "wide" else 1.0
         dx = {"look": 0.05, "look_l": -0.09, "look_r": 0.09,
               "down_l": -0.065, "down_r": 0.065,
               "up_l": -0.07, "up_r": 0.07,
-              "look_hl": -0.045, "look_hr": 0.045}.get(eyes, 0.0)
+              "look_hl": -0.045, "look_hr": 0.045,
+              "mag_l": -0.045, "mag_r": 0.035}.get(eyes, 0.0)
         dz = {"look": 0.02, "look_up": 0.085, "down": -0.08,
               "down_l": -0.08, "down_r": -0.08,
               "up_l": 0.075, "up_r": 0.075}.get(eyes, 0.0)
         for side in (-1, 1):
             x = side * EX + dx
+            if eyes.startswith("mag"):   # one eye huge behind the glass
+                k = 1.55 if side == 1 else 0.85
             e = uv_sphere("eye", (0, 0, 0), (0.135 * k, 0.07, 0.175 * k), ink,
                           coll)
             on_glass(e, x, EZ + dz, 0.0)
@@ -734,6 +826,40 @@ def build_face(coll, mood):
         for side in (-1, 1):
             c = uv_sphere("cheek", (0, 0, 0), (0.12, 0.02, 0.06), blush, coll, 32, 16)
             on_glass(c, side * 0.60, 1.08, -0.005)
+
+
+def magnifier(coll, c, grip, R):
+    """A magnifying glass facing the camera: rim round c, handle to grip."""
+    brass = principled("lens_brass", BRASS, metallic=1.0, rough=0.3)
+    wood = principled("lens_wood", "#7A2E2A", rough=0.45, coat=0.6)
+    rim = torus("lens_rim", 0, R, R * 0.13, brass, coll, sy=1.0)
+    rim.location = tuple(c)
+    rim.rotation_euler = (math.radians(90), 0, 0)
+    # The glass: a breath of sky over what is behind it, never a cover.
+    m = emissive("lens_glass", "#BFE6FF", 1.0)
+    nt = m.node_tree
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    mix.inputs[0].default_value = 0.07
+    em = next(n for n in nt.nodes if n.type == "EMISSION")
+    out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+    nt.links.new(nt.nodes.new("ShaderNodeBsdfTransparent").outputs[0], mix.inputs[1])
+    nt.links.new(em.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs[0])
+    bpy.ops.mesh.primitive_circle_add(vertices=64, radius=R, fill_type="NGON",
+                                      location=tuple(c), rotation=(math.radians(90), 0, 0))
+    g = bpy.context.active_object
+    g.data.materials.append(m)
+    link(g, coll)
+    d = (grip - c).normalized()
+    a, b = c + d * R, grip + d * R * 0.2
+    bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=R * 0.19,
+                                        depth=(b - a).length, location=tuple((a + b) / 2))
+    h = bpy.context.active_object
+    h.rotation_mode = "QUATERNION"
+    h.rotation_quaternion = d.to_track_quat("Z", "Y")
+    h.data.materials.append(wood)
+    smooth(h, subdiv=0)
+    link(h, coll)
 
 
 def build_props(coll, mood):
@@ -946,13 +1072,57 @@ def build_props(coll, mood):
             q.scale = (1.0, rnd.uniform(0.4, 1.0), 1.0)
             q.data.materials.append(mats[i % len(mats)])
             link(q, coll)
-    elif kind in ("z_one", "z_two", "z_three", "question"):
+    elif kind in SNORE:
+        rad = SNORE[kind]
+        c = Vector((0.10 + rad * 0.8, -1.02 - rad * 0.5, 1.13 - rad * 0.2))
+        uv_sphere("bubble", tuple(c), (rad,) * 3, soap(), coll, 64, 32)
+        uv_sphere("glint", (c.x - 0.4 * rad, c.y - 0.8 * rad, c.z + 0.42 * rad),
+                  (0.2 * rad, 0.05 * rad, 0.12 * rad),
+                  emissive("glint", "#FFFFFF", 3.0), coll, 16, 8)
+    elif kind in BALLS:
+        # Three the same, or the ring would only close every twelve frames.
+        ball = principled("ball", "#5FA8FF", rough=0.3, coat=1.0, emit="#5FA8FF", emit_w=0.35)
+        for b in range(3):
+            a = math.radians(90 + 30 * BALLS[kind] + 120 * b)
+            uv_sphere("ball", (0.70 * math.cos(a), -1.16, 1.24 + 0.62 * math.sin(a)),
+                      (0.125,) * 3, ball, coll, 40, 20)
+    elif kind in STARS:
+        x, z = STARS[kind]
+        white = emissive("star", "#EAF6FF", 4.0)
+        for k in range(5):          # five points, as two crossed blades and a heart
+            a = math.radians(90 + 72 * k)
+            bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=0.045, radius2=0.0,
+                                            depth=0.17)
+            c = bpy.context.active_object
+            c.location = (x + 0.085 * math.cos(a), -1.0, z + 0.085 * math.sin(a))
+            c.rotation_euler = (0, math.pi / 2 - a, 0)
+            c.data.materials.append(white)
+            link(c, coll)
+        uv_sphere("star", (x, -1.0, z), (0.06,) * 3, white, coll, 24, 12)
+        for k in range(7):          # the trail, back the way it came
+            t = (k + 1) / 7
+            tx, tz = x + 0.42 * t, z + (0.02 + 0.10 * (0.74 - x)) * t
+            if tx > 0.86:
+                break
+            uv_sphere("trail", (tx, -0.98, tz), (0.045 * (1 - t) + 0.008,) * 3,
+                      emissive("trail", "#8CC8FF", 2.6 * (1 - t) + 0.4), coll, 16, 8)
+    elif kind in LENS_AT:
+        (x, z), (hx, hz) = LENS_AT[kind]
+        magnifier(coll, Vector((x, -1.12, z)), Vector((x + hx, -1.12, z + hz)), 0.29)
+    elif kind in ("z_one", "z_two", "z_three", "question", "question_lo",
+                  "question_tip", "bang", "bang_big"):
         glyphs = {"z_one": [("z", 0.55, 2.15, 0.24)],
                   "z_two": [("z", 0.55, 2.15, 0.20), ("Z", 0.80, 2.42, 0.28)],
                   # The first has drifted off; the second is going.
                   "z_three": [("Z", 0.84, 2.50, 0.24), ("z", 0.60, 2.24, 0.16)],
-                  "question": [("?", 0.92, 2.25, 0.5)]}[kind]
-        col = "#E8E2D6" if kind != "question" else PS_WARN
+                  "question_lo": [("?", 0.70, 2.16, 0.28)],
+                  "question_tip": [("?", 0.74, 2.30, 0.46)],
+                  # Inside the sprite's edge, which cut this in half for a month.
+                  "question": [("?", 0.74, 2.24, 0.42)],
+                  "bang": [("!", 0.72, 2.20, 0.40)],
+                  "bang_big": [("!", 0.74, 2.28, 0.54)]}[kind]
+        col = PS_WARN if kind.startswith("question") else \
+            PS_BAD if kind.startswith("bang") else "#E8E2D6"
         m = emissive("glyph", col, 1.4)
         for (ch, x, z, size) in glyphs:
             cu = bpy.data.curves.new("glyph", "FONT")
@@ -962,7 +1132,8 @@ def build_props(coll, mood):
             cu.align_x = "CENTER"
             o = bpy.data.objects.new("glyph", cu)
             o.location = (x, -1.0, z)
-            o.rotation_euler = (math.radians(90), 0, 0)
+            tip = {"question_lo": -10, "question_tip": 14, "bang_big": 8}.get(kind, 0)
+            o.rotation_euler = (math.radians(90), math.radians(tip), 0)
             o.data.materials.append(m)
             coll.objects.link(o)
     elif kind == "wifi":
@@ -1438,6 +1609,19 @@ POSES = {
     # The hands coming up before a sneeze, and thrown out by it.
     "ah":       ((36, 52), (36, 52)),
     "choo":     ((62, 46), (62, 46)),
+    # The magnifying glass on its way up to the eye.
+    "lens_lo":  ((36, 66), (22, 8)),
+    "lens_mid": ((38, 92), (22, 8)),
+    "lens_up":  ((40, 116), (22, 8)),
+    # One arm over the other, and back.
+    "alarm_ru": ((134, 35), (96, 30)),
+    "alarm_lu": ((96, 30), (134, 35)),
+    "dance_r":  ((112, 30), (40, 40)),
+    "dance_m":  ((62, 46), (62, 46)),
+    "dance_l":  ((40, 40), (112, 30)),
+    "toss_r":   ((58, 62), (44, 40)),
+    "toss_m":   ((50, 50), (50, 50)),
+    "toss_l":   ((44, 40), (58, 62)),
 }
 POSE_OF = {
     "happy": "wave", "sparkle": "wave", "curious": "point", "curious_b": "point",
@@ -1455,6 +1639,19 @@ POSE_OF = {
     "sneeze_1": "ah", "sneeze_2": "choo",
     "flag_a": "flag_low", "flag_b": "flag_ru", "flag_c": "flag_lu",
     "flag_d": "flag_up",
+    "cur_l": "rest", "cur_r": "rest", "cur_blink": "point",
+    "cur_q1": "rise_1", "cur_q3": "wave_lo",
+    "search_1": "lens_lo", "search_2": "lens_mid",
+    "search_3": "lens_up", "search_4": "lens_up",
+    "wary_up": "fidget_b", "wary_sh1": "ah", "wary_sh2": "fidget", "wary_blink": "ah",
+    "alarm_l": "alarm_lu", "alarm_r": "alarm_ru", "alarm_ex": "flinch",
+    "alarm_ex2": "crouch",
+    "sleepy_out": "limp", "sleepy_nod": "limp",
+    "snore_1": "limp", "snore_2": "limp", "snore_3": "limp",
+    "cheer_l": "cheer", "cheer_r": "cheer",
+    "dance_1": "dance_r", "dance_2": "dance_m", "dance_3": "dance_l", "dance_4": "dance_m",
+    "juggle_1": "toss_r", "juggle_2": "toss_m", "juggle_3": "toss_l", "juggle_4": "toss_m",
+    "star_1": "rise_1", "star_2": "rise_2", "star_3": "rise_1",
 }
 
 
@@ -1629,9 +1826,10 @@ def _onto_head(tmp, coll):
 HEAD_PROPS = {"phones", "phones_note_a", "phones_note_b", "beam_l", "beam_r",
               "beam_fl", "beam_f", "beam_fr", "sparkle", "sparkle_2",
               "z_one", "z_two", "z_three",
-              "question", "wifi", "dish", "trumpet", "orbit", "propeller",
+              "question", "question_lo", "question_tip", "bang", "bang_big", "wifi", "dish", "trumpet", "orbit", "propeller",
               "mortarboard", "gear", "puff",
-              "beam_l2", "beam_fl2", "beam_fr2", "beam_r2"} | set(MOTH_AT) | set(BUBBLES)
+              "beam_l2", "beam_fl2", "beam_fr2", "beam_r2"} | set(MOTH_AT) | set(BUBBLES) \
+             | set(SNORE) | set(BALLS) | set(STARS)
 FOOT_PROPS = {"radar_small", "radar_big", "radar_0", "radar_fade",
               "confetti_1", "confetti_2", "confetti_3"} | set(SHIP_AT)
 
@@ -1650,6 +1848,13 @@ def build_props_v2(coll, mood):
         _onto_head(tmp, coll)
         return
     # Held props.
+    if kind in LENS_AT:
+        # Where the globe's lens would be on this head, held by the hand.
+        (x, z), _ = LENS_AT[kind]
+        h = HANDS[1]
+        magnifier(coll, Vector((x * S2, -1.06, ZC2 + (z - ZC) * S2)),
+                  Vector((h.x, min(h.y, -0.80) - 0.10, h.z)), 0.29 * S2)
+        return
     if kind in ("tea_up", "tea_down", "tea_mid"):
         h = HANDS.get(1)
         cup_m = principled("cup", IVORY, rough=0.3, coat=0.8)

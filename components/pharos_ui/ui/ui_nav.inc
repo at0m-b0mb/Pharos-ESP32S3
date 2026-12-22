@@ -325,6 +325,73 @@ static void check_open_more(const pharos_lens_t *live)
     s_view = VIEW_DETAIL;
 }
 
+/* BACK, ONE STEP, from any page below a place. */
+static void step_back(void)
+{
+    const pharos_lens_t *live = pharos_lens_active();
+    switch (s_view) {
+    case VIEW_OPENED:
+        s_view = VIEW_DETAIL;
+        s_detail_page = s_opened_row / PHAROS_HUD_ROWS; /* where it was */
+        s_detail_cursor = s_opened_row;
+        return;
+    case VIEW_DETAIL:
+        s_who_page = 0;
+        s_view = (live && ph_check_of(live->id)) ? VIEW_ADVICE : VIEW_LIVE;
+        return;
+    case VIEW_ADVICE:
+        s_view = VIEW_LIVE;
+        return;
+    case VIEW_TECH:
+        s_view = VIEW_ITEM;
+        return;
+    case VIEW_STORY:
+        go_stop(0, 1);
+        return;
+    default:
+        return;
+    }
+}
+
+/* The page being read, and how many there are, for the pages that turn
+ * here. False for a page that does not: its rows are counted as they are
+ * painted, or it has only the one. */
+static bool page_turn(int by)
+{
+    unsigned *at = NULL;
+    unsigned n = 0;
+    switch (s_view) {
+    case VIEW_STORY: {
+        int16_t idx[STORY_MAX];
+        at = &s_story_page;
+        n = story_shown(idx, STORY_MAX);
+        break;
+    }
+    case VIEW_TECH:
+        if (s_item < 0 || (unsigned)s_item >= s_sight.n) return false;
+        at = &s_who_page;
+        n = item_facts(&s_sight.it[s_item], s_item, (uint64_t)esp_timer_get_time());
+        break;
+    case VIEW_FAMILY:
+        at = &s_fam_page;
+        n = fam_count(s_fam);
+        break;
+    case VIEW_DETAIL:
+    case VIEW_OPENED:
+        /* Clamped by the paint, which is what counts a detector's rows. */
+        if (by < 0 && !s_detail_page) return false;
+        s_detail_page += (by < 0) ? -1 : 1;
+        s_detail_cursor = s_detail_page * PHAROS_HUD_ROWS;
+        return true;
+    default:
+        return false;
+    }
+    const unsigned pages = n ? (n + PHAROS_HUD_ROWS - 1u) / PHAROS_HUD_ROWS : 1u;
+    if (by < 0 ? *at == 0u : *at + 1u >= pages) return false;
+    *at += (by < 0) ? -1 : 1;
+    return true;
+}
+
 static void nav_apply(void)
 {
     const int want = s_nav_pending;
@@ -336,12 +403,39 @@ static void nav_apply(void)
      * edges for themselves, where only the swipe moves along the row. */
     bool swipe = false;
     pharos_nav_t nav = (pharos_nav_t)want;
-    if (nav == PHAROS_NAV_SWIPE_NEXT) { nav = PHAROS_NAV_NEXT; swipe = true; }
-    if (nav == PHAROS_NAV_SWIPE_PREV) { nav = PHAROS_NAV_PREV; swipe = true; }
     if (guide_nav(nav)) {
         return;
     }
+    if (nav == PHAROS_NAV_SWIPE_NEXT) { nav = PHAROS_NAV_NEXT; swipe = true; }
+    if (nav == PHAROS_NAV_SWIPE_PREV) { nav = PHAROS_NAV_PREV; swipe = true; }
     if (!s_order_n) {
+        return;
+    }
+
+    /* A HOLD IS HOME, FROM EVERY PAGE, IN ONE.
+     *
+     * The device says "hold anywhere to come home" and it was only true of
+     * some of it: from a check it went to the place's sheet, from the rows
+     * one page back, from a card to wherever the card had interrupted. Four
+     * holds from an opened row. Back is a swipe now (step_back), so the hold
+     * can mean the one thing it says.
+     *
+     * What was laid over home itself is only taken off it: going home
+     * properly also starts the ring, and a ring somebody paused is not
+     * restarted by closing the settings. */
+    if (nav == PHAROS_NAV_HOME && s_view != VIEW_HOME) {
+        const bool over_home =
+            (s_view == VIEW_QUICK && s_quick_back == VIEW_HOME) ||
+            (s_view == VIEW_AWAY && s_away_back == VIEW_HOME) ||
+            ((s_view == VIEW_ALERT || s_view == VIEW_ITEM || s_view == VIEW_TECH) &&
+             s_card_back == VIEW_HOME);
+        if (over_home) {
+            s_item = -1;
+            s_view = VIEW_HOME;
+        } else {
+            go_home();
+        }
+        ESP_LOGI(TAG, "held: home");
         return;
     }
 
@@ -361,15 +455,47 @@ static void nav_apply(void)
     /* UNDER A CHECK, VERTICAL MEANS "MORE OF THIS": swipe up goes one step
      * in (who and what, then the numbers), swipe down comes one step back
      * out. The settings sheet pulls down from everywhere else. */
-    if (nav == PHAROS_NAV_PULL_DOWN && s_view == VIEW_ADVICE) {
-        s_view = VIEW_LIVE;
+    if (s_view == VIEW_ADVICE && (nav == PHAROS_NAV_PULL_DOWN ||
+                                  (nav == PHAROS_NAV_PREV && swipe))) {
+        if (s_who_page) {
+            s_who_page--;
+        } else {
+            step_back();
+        }
         return;
     }
-    if (nav == PHAROS_NAV_PULL_DOWN && s_view == VIEW_DETAIL) {
-        const pharos_lens_t *live = pharos_lens_active();
-        s_who_page = 0;
-        s_view = (live && ph_check_of(live->id)) ? VIEW_ADVICE : VIEW_LIVE;
-        return;
+    /* A LIST TURNS UNDER THE FINGER. Up for what is below and down for what
+     * is above, as every list does; sideways does the same. Down or right
+     * from the first page is back, one step - which is what the hint on
+     * these pages had been promising of the swipe right. */
+    if (s_view == VIEW_DETAIL || s_view == VIEW_OPENED || s_view == VIEW_TECH ||
+        s_view == VIEW_STORY) {
+        if (nav == PHAROS_NAV_PUSH_UP || (nav == PHAROS_NAV_NEXT && swipe)) {
+            (void)page_turn(1);
+            return;
+        }
+        if (nav == PHAROS_NAV_PULL_DOWN || (nav == PHAROS_NAV_PREV && swipe)) {
+            if (!page_turn(-1)) {
+                step_back();
+            }
+            return;
+        }
+    }
+    /* A place's sheet turns the same way, but sideways is another place,
+     * and down from its first page is still the settings. */
+    if (s_view == VIEW_FAMILY &&
+        (nav == PHAROS_NAV_PUSH_UP || nav == PHAROS_NAV_PULL_DOWN)) {
+        if (page_turn(nav == PHAROS_NAV_PUSH_UP ? 1 : -1)) {
+            paint_family();
+            return;
+        }
+        if (nav == PHAROS_NAV_PUSH_UP) {
+            return;
+        }
+    }
+    /* A finding's card has more behind it too. */
+    if (s_view == VIEW_ITEM && nav == PHAROS_NAV_PUSH_UP) {
+        nav = PHAROS_NAV_DETAIL;
     }
     if (nav == PHAROS_NAV_PUSH_UP &&
         (s_view == VIEW_LIVE || s_view == VIEW_ADVICE)) {
@@ -391,8 +517,8 @@ static void nav_apply(void)
         case PHAROS_NAV_SELECT:
         case PHAROS_NAV_DETAIL:
         case PHAROS_NAV_NEXT:
-            if (nav == PHAROS_NAV_NEXT && swipe) {
-                return; /* nothing lies to the right of a detail page */
+            if (nav == PHAROS_NAV_NEXT && swipe && s_who_page + 1u >= pages) {
+                return; /* nothing lies to the right of the last page */
             }
             if (s_who_page + 1u < pages) {
                 s_who_page++;
@@ -472,7 +598,18 @@ static void nav_apply(void)
                 s_view = VIEW_TECH;
                 return;
             }
-            /* No frame clock for this watch: the old way - the story. */
+            /* No frame clock for this watch. Once nothing is hot the tap
+             * clears it here, where the finding is explained; it could only
+             * be cleared from home, by a tap that did not say so. */
+            if (card_clears(now)) {
+                findings_acknowledge("cleared");
+                if (s_tower_on) {
+                    go_home();
+                } else {
+                    close_card();
+                }
+                return;
+            }
         }
         if (nav == PHAROS_NAV_DETAIL || nav == PHAROS_NAV_SELECT) {
             if (s_view == VIEW_ITEM) {
@@ -561,6 +698,18 @@ static void nav_apply(void)
             return;
         }
     }
+    /* OUT OF A CHECK, LEFT IS THE SHEET IT WAS OPENED FROM, on the page it
+     * was opened from. It used to be the place before that one. */
+    if (nav == PHAROS_NAV_PREV && s_view == VIEW_LIVE && s_stop > 0 &&
+        (unsigned)s_stop < UI_MODE_N && k_modes[s_stop].members) {
+        lens_halt();
+        s_tower_on = true;
+        s_browse_tools = false;
+        s_fam = (unsigned)s_stop;
+        s_view = VIEW_FAMILY;
+        paint_family();
+        return;
+    }
     if ((nav == PHAROS_NAV_NEXT || nav == PHAROS_NAV_PREV) &&
         (s_view == VIEW_HOME || s_view == VIEW_FAMILY ||
          (s_view == VIEW_LIVE && s_stop != -2) ||
@@ -614,28 +763,28 @@ static void nav_apply(void)
     if (s_view == VIEW_HOME) {
         switch (nav) {
         case PHAROS_NAV_SELECT: {
-            /* A press in the middle of the ring, with something remembered,
-             * means "I have seen it". Only a person can clear a latched
-             * finding - time passing is not somebody having looked. */
-            const uint64_t now = (uint64_t)esp_timer_get_time();
-            ptw_summary_t ack;
-            ptw_summarise(&s_tower, now, &ack);
-            const bool pending = ack.latched_index >= 0 ||
-                                 psg_unacked(&s_sight, PCAT_ATTACK, PH_FILTER_DEFAULT);
-            /* Refused only while something is still hot (hostile frames
-             * arriving, or a watch with no frame clock live above
-             * ELEVATED): a reading that merely has not aged out yet is not
-             * an attack in progress, and it used to hold the clear hostage
-             * for a lap. */
-            if (pending && !tower_still_hot(now)) {
-                findings_acknowledge("acknowledged");
-                return;
-            }
-            /* A paused ring: the middle starts it again, which is what the
-             * keeper's own line says to do. */
+            /* THE TAP DOES WHAT THE LINE UNDER THE WORD SAYS.
+             *
+             * It cleared whatever was remembered as soon as nothing was hot,
+             * under a line that still read "stay off Wi-Fi here": the first
+             * tap of somebody asking what had happened threw the answer
+             * away. Now it clears only while the line offers to. With an
+             * attack nobody has answered it opens that attack's card. */
             if (!s_tower_on) {
                 s_tower_on = true;
                 return;
+            }
+            if (s_home_clears) {
+                s_home_clears = false;
+                findings_acknowledge("cleared");
+                return;
+            }
+            {
+                const psg_item_t *worst = psg_worst(&s_sight, PH_FILTER_DEFAULT);
+                if (worst && worst->cat == PCAT_ATTACK && !worst->acked) {
+                    open_card((int)(worst - s_sight.it), VIEW_HOME);
+                    return;
+                }
             }
             /* Otherwise the middle - the keeper - is "tell me everything". */
             s_story_page = 0;
@@ -750,8 +899,7 @@ static void nav_apply(void)
         break;
     case PHAROS_NAV_SELECT: {
         if (s_view == VIEW_OPENED) {
-            s_view = VIEW_DETAIL; /* close it again */
-            s_detail_page = 0;
+            step_back(); /* close it again, on the page it was opened from */
             return;
         }
         if (s_view == VIEW_DETAIL) {
@@ -857,28 +1005,6 @@ static void nav_apply(void)
     }
     case PHAROS_NAV_HOME:
     default:
-        if (s_view == VIEW_OPENED) {
-            s_view = VIEW_DETAIL;
-            s_detail_page = 0;
-            return;
-        }
-        if (s_view == VIEW_DETAIL) {
-            s_view = VIEW_LIVE; /* one step back, not all the way out */
-            return;
-        }
-        /* TOOLS IS A DRAWER, SO BACK CLOSES THE DRAWER FIRST.
-         *
-         * Somebody who stepped into the full detector list to look at one
-         * thing meant to come back to the five choices, not to be thrown out
-         * to the ring - and being thrown out is how a list you went into
-         * deliberately starts feeling like somewhere you got lost. */
-        /* Back climbs one level: a member opened from a family returns to
-         * the family page, not all the way home. */
-        if (s_view == VIEW_LIVE && s_stop > 0 && (unsigned)s_stop < UI_MODE_N &&
-            k_modes[s_stop].members) {
-            go_stop(s_stop, 1);
-            return;
-        }
         /* The drawer is one of the five places now, so a hold out of it
          * goes home like a hold out of any other. */
         s_browse_tools = false;

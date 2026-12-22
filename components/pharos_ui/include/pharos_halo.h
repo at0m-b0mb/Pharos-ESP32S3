@@ -197,6 +197,7 @@ typedef enum {
     PH_PROP_HARVEST,  /* a padlock and its key being lifted              */
     PH_PROP_CHANGED,  /* an access point with a warning triangle         */
     PH_PROP_WHISPER,  /* a speaker and a tone nobody hears               */
+    PH_PROP_SPAM,     /* Bluetooth spam: a phone buried in popups        */
     /* One per check that finds no one thing - a grade, a guard, a list, a
      * load, a direction - so its page has a picture too (see k_checks).
      * None is an attack: ph_prop_of never returns these and
@@ -225,6 +226,16 @@ ph_prop_t ph_prop_of(unsigned cat, const char *name);
  * disagree. NULL for a kind with no instruction of its own - the caller
  * keeps the general one. Each is asserted to fit four lines of 26. */
 const char *ph_attack_advice(ph_prop_t kind);
+
+/* MAY THIS ATTACK INTERRUPT: its card to the front, the screen woken, the
+ * speaker sounded? One its watch is sure of may. Bluetooth spam may too,
+ * though it is only ever graded possible (it is popups, not a break-in):
+ * the owner asked for it, and the detector files it only after its own scan
+ * has confirmed what was overheard. `src` is the watch that filed it. */
+bool ph_attack_interrupts(int conf, const char *src);
+
+/* What the card says once an attack has stopped. */
+const char *ph_attack_stopped(const char *src);
 
 /* THE ATTACK'S NAME, WITH ITS VICTIM. "Deauth: Home-WiFi ch6" when the
  * watch knows the network under attack, "Deauth: unnamed net ch6" when it
@@ -840,6 +851,44 @@ typedef enum {
     PH_MOOD_FLAG_B,    /* ...one up, one down                                 */
     PH_MOOD_FLAG_C,    /* ...the other way                                    */
     PH_MOOD_FLAG_D,    /* ...both up                                          */
+    /* LIFE IN EVERY MOOD, not only the quiet one. Each carries the level of
+     * the mood it is a frame of, like every other in-between. */
+    PH_MOOD_CUR_L,    /* curious, looking left */
+    PH_MOOD_CUR_R,    /* ...and right */
+    PH_MOOD_CUR_BLINK, /* ...a blink */
+    PH_MOOD_CUR_Q1,   /* the question mark popping up */
+    PH_MOOD_CUR_Q3,   /* ...and at the top of its bob */
+    PH_MOOD_SEARCH_1, /* a magnifying glass, held low */
+    PH_MOOD_SEARCH_2, /* ...on its way up */
+    PH_MOOD_SEARCH_3, /* ...at the eye, which is huge */
+    PH_MOOD_SEARCH_4, /* ...and searching the other way */
+    PH_MOOD_WARY_UP,  /* wary, a look overhead */
+    PH_MOOD_WARY_SH1, /* ...a shiver */
+    PH_MOOD_WARY_SH2, /* ...the other way */
+    PH_MOOD_WARY_BLINK, /* ...a hard blink */
+    PH_MOOD_ALARM_L,  /* alarm, waving one arm over the other */
+    PH_MOOD_ALARM_R,  /* ...and back */
+    PH_MOOD_ALARM_EX, /* alarm, with an exclamation mark */
+    PH_MOOD_ALARM_EX2, /* ...a bigger one */
+    PH_MOOD_SLEEPY_OUT, /* asleep, breathing out */
+    PH_MOOD_SLEEPY_NOD, /* ...the head going */
+    PH_MOOD_SNORE_1,  /* ...a bubble at the nose */
+    PH_MOOD_SNORE_2,  /* ...growing */
+    PH_MOOD_SNORE_3,  /* ...grown */
+    PH_MOOD_CHEER_L,  /* the cheer, swaying */
+    PH_MOOD_CHEER_R,  /* ...and back */
+    PH_MOOD_DANCE_1,  /* calm scene: dancing */
+    PH_MOOD_DANCE_2,  /* ...down */
+    PH_MOOD_DANCE_3,  /* ...the other way */
+    PH_MOOD_DANCE_4,  /* ...and down again */
+    PH_MOOD_JUGGLE_1, /* calm scene: juggling three balls */
+    PH_MOOD_JUGGLE_2,
+    PH_MOOD_JUGGLE_3,
+    PH_MOOD_JUGGLE_4,
+    PH_MOOD_STAR_1,   /* calm scene: a shooting star */
+    PH_MOOD_STAR_2,   /* ...over the lamp */
+    PH_MOOD_STAR_3,
+    PH_MOOD_STAR_4,   /* ...and away */
     PH_MOOD_N,
 } ph_mood_t;
 
@@ -1317,6 +1366,79 @@ const char *ph_item_explain(int cat, int conf);
 
 /* "1 attack", "3 cameras" - a count in words, into buf. */
 void ph_cat_count(int cat, unsigned n, char *buf, unsigned cap);
+
+/* ---- the hold, counting ----------------------------------------------
+ *
+ * A press becomes a hold after 800 ms, and nothing on the glass said it was
+ * counting: a hold let go at 700 did nothing and looked ignored. Now two
+ * comets leave the foot of the rim, one up each side, laying a row of small
+ * lights behind them, and reach the top as the hold fires. Let go early and
+ * they fall back the way they came.
+ *
+ * It is never drawn on home: there is nowhere to go back to from there, and
+ * a ring filling round the keeper promised something (the owner, 2026-12-22).
+ *
+ * IT IS DRAWN, NOT BUILT. As forty-odd widgets it ran at twenty to thirty
+ * frames a second with stalls of 0.2 s: each one that changed was an area or
+ * two of its own, LVGL keeps 32, and past that it redraws the whole glass.
+ * Now everything that moves is within PH_HOLD_TAIL_DEG of a head, so a frame
+ * repaints one short stretch of rim a side.
+ *
+ * `v` runs from 0, nothing, to PH_HOLD_FULL, there. */
+#define PH_HOLD_SIDE     21u  /* resting lights up each side */
+#define PH_HOLD_R       213   /* from the middle of the glass */
+#define PH_HOLD_BEADS    10u  /* what a comet is made of, head first */
+#define PH_HOLD_HALO_PX  20   /* the soft light round a head */
+#define PH_HOLD_TAIL_DEG 24.0f
+#define PH_HOLD_SPAN_DEG 112.0f /* how far each comet climbs */
+#define PH_HOLD_QUIET_MS 200u /* a tap never flickers */
+#define PH_HOLD_FULL    1000
+#define PH_HOLD_BACK_MS  260u /* all the way back down; less for less */
+
+typedef struct {
+    float up;      /* degrees up from the foot of the rim */
+    uint8_t px;    /* across; 0 is not drawn */
+    uint8_t opa;
+    uint8_t white; /* from the accent towards white */
+} ph_hold_dot_t;
+
+/* How far up the heads are, in degrees. */
+float ph_hold_head(int v);
+/* Resting light k, and bead j of the comet (0 is the head). */
+ph_hold_dot_t ph_hold_rest(unsigned k, int v);
+ph_hold_dot_t ph_hold_bead(unsigned j, int v);
+/* Degrees up from the foot as a bearing, clockwise from twelve. Side 0 is
+ * the right. It keeps off the battery's arc and home's clock. */
+float ph_hold_bearing(unsigned side, float up);
+
+/* ---- the tour ---------------------------------------------------------
+ *
+ * A step that teaches a gesture is finished by that gesture. Anything that
+ * is not an answer leaves the step where it is; the right edge always goes
+ * on and the left edge back, so nobody is ever held on a step, and a stray
+ * tap no longer ends the tour for good. */
+typedef enum {
+    PH_TOUR_TAP = 0, /* the middle            */
+    PH_TOUR_SIDE,    /* a swipe, either way   */
+    PH_TOUR_HOLD,    /* a press that is held  */
+    PH_TOUR_PULL,    /* a swipe down          */
+    PH_TOUR_ON,      /* the right edge        */
+    PH_TOUR_BACK,    /* the left edge         */
+    PH_TOUR_OTHER,
+} ph_tour_do_t;
+/* The words of each step. Here and not beside the page, so that the host
+ * suite holds every line to the glass it is drawn on: "I'll tell you at
+ * once." shipped as "I'll tell you at." in every release that had it. */
+#define PH_TOUR_STEPS 8u
+typedef struct {
+    const char *title, *line1, *line2, *hint;
+    ph_tour_do_t teaches;
+} ph_tour_step_t;
+const ph_tour_step_t *ph_tour_step(unsigned step);
+/* The step to show next: `n` when the tour is over. `forward` says which way
+ * a sideways swipe went, for the steps that are not about swiping. */
+unsigned ph_tour_next(unsigned step, unsigned n, ph_tour_do_t teaches,
+                      ph_tour_do_t did, bool forward);
 
 #ifdef __cplusplus
 }

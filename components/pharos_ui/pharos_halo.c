@@ -408,6 +408,7 @@ ph_prop_t ph_prop_of(unsigned cat, const char *name)
          * noted before the change is still an entry. */
         if (has_word(name, "tracking tone", "Whisper") ||
             has_word(name, "inaudible", "Inaudible")) return PH_PROP_WHISPER;
+        if (has_word(name, "Bluetooth", "bluetooth")) return PH_PROP_SPAM;
         if (has_word(name, "radio", "Radio"))       return PH_PROP_TOOLBOX;
         return PH_PROP_ATTACK;
     case 4:  /* PCAT_TOOL */
@@ -1187,14 +1188,50 @@ uint8_t ph_mood_level(ph_mood_t m)
     case PH_MOOD_FLAG_A:
     case PH_MOOD_FLAG_B:
     case PH_MOOD_FLAG_C:
-    case PH_MOOD_FLAG_D: return 0u;
+    case PH_MOOD_FLAG_D:
+    case PH_MOOD_CHEER_L:
+    case PH_MOOD_CHEER_R:
+    case PH_MOOD_DANCE_1:
+    case PH_MOOD_DANCE_2:
+    case PH_MOOD_DANCE_3:
+    case PH_MOOD_DANCE_4:
+    case PH_MOOD_JUGGLE_1:
+    case PH_MOOD_JUGGLE_2:
+    case PH_MOOD_JUGGLE_3:
+    case PH_MOOD_JUGGLE_4:
+    case PH_MOOD_STAR_1:
+    case PH_MOOD_STAR_2:
+    case PH_MOOD_STAR_3:
+    case PH_MOOD_STAR_4: return 0u;
+    case PH_MOOD_CUR_L:
+    case PH_MOOD_CUR_R:
+    case PH_MOOD_CUR_BLINK:
+    case PH_MOOD_CUR_Q1:
+    case PH_MOOD_CUR_Q3:
+    case PH_MOOD_SEARCH_1:
+    case PH_MOOD_SEARCH_2:
+    case PH_MOOD_SEARCH_3:
+    case PH_MOOD_SEARCH_4:
     case PH_MOOD_CURIOUS_B: return 1u;
+    case PH_MOOD_WARY_UP:
+    case PH_MOOD_WARY_SH1:
+    case PH_MOOD_WARY_SH2:
+    case PH_MOOD_WARY_BLINK:
+    case PH_MOOD_SLEEPY_OUT:
+    case PH_MOOD_SLEEPY_NOD:
+    case PH_MOOD_SNORE_1:
+    case PH_MOOD_SNORE_2:
+    case PH_MOOD_SNORE_3:
     case PH_MOOD_WARY_B:
     case PH_MOOD_WARY_C:
     case PH_MOOD_SLEEPY_Z1:
     case PH_MOOD_SLEEPY_Z2:
     case PH_MOOD_SLEEPY_Z3:
     case PH_MOOD_YAWN: return 2u;
+    case PH_MOOD_ALARM_L:
+    case PH_MOOD_ALARM_R:
+    case PH_MOOD_ALARM_EX:
+    case PH_MOOD_ALARM_EX2:
     case PH_MOOD_ALARM_IN:
     case PH_MOOD_ALARM_MID: return 3u;
     default:              return 0u;
@@ -1262,25 +1299,72 @@ static const ph_step_t k_run_hello[] = {
     { PH_MOOD_WAVE_C, 150 },    { PH_MOOD_HAPPY, 150 },
 };
 /* THE ALARM: the lamp goes up to its flare and comes down again, twice a
- * second. Flared for 150 ms of every 500: urgent, not strobing. */
+ * second. Flared for 150 ms of every 500: urgent, not strobing. Between
+ * the flares it waves its arms, and says it with a mark. */
 static const ph_step_t k_run_alarm[] = {
-    { PH_MOOD_ALARM_FLASH, 150 }, { PH_MOOD_ALARM_MID, 100 },
-    { PH_MOOD_ALARM, 150 },       { PH_MOOD_ALARM_MID, 100 },
+    { PH_MOOD_ALARM_FLASH, 150 }, { PH_MOOD_ALARM_MID, 100 }, { PH_MOOD_ALARM, 150 },
+    { PH_MOOD_ALARM_MID, 100 }, { PH_MOOD_ALARM_FLASH, 150 }, { PH_MOOD_ALARM_MID, 100 },
+    { PH_MOOD_ALARM, 150 }, { PH_MOOD_ALARM_MID, 100 }, { PH_MOOD_ALARM_FLASH, 150 },
+    { PH_MOOD_ALARM_MID, 100 }, { PH_MOOD_ALARM_L, 150 }, { PH_MOOD_ALARM_R, 100 },
+    { PH_MOOD_ALARM_FLASH, 150 }, { PH_MOOD_ALARM_MID, 100 }, { PH_MOOD_ALARM_R, 150 },
+    { PH_MOOD_ALARM_L, 100 }, { PH_MOOD_ALARM_FLASH, 150 }, { PH_MOOD_ALARM_MID, 100 },
+    { PH_MOOD_ALARM_EX, 150 }, { PH_MOOD_ALARM_EX2, 100 }, { PH_MOOD_ALARM_FLASH, 150 },
+    { PH_MOOD_ALARM_MID, 100 }, { PH_MOOD_ALARM_EX2, 150 }, { PH_MOOD_ALARM_EX, 100 },
 };
-/* RELIEF: a crouch, and the arms go up. */
+/* RELIEF: a crouch, the arms go up, and it sways. */
 static const ph_step_t k_run_cheer[] = {
-    { PH_MOOD_CHEER_DN, 160 }, { PH_MOOD_CHEER_A, 340 }, { PH_MOOD_CHEER_B, 400 },
+    { PH_MOOD_CHEER_DN, 160 }, { PH_MOOD_CHEER_A, 240 }, { PH_MOOD_CHEER_L, 200 },
+    { PH_MOOD_CHEER_B, 200 }, { PH_MOOD_CHEER_R, 200 }, { PH_MOOD_CHEER_A, 200 },
+    { PH_MOOD_CHEER_L, 200 }, { PH_MOOD_CHEER_B, 200 }, { PH_MOOD_CHEER_R, 200 },
 };
-/* WARY: a look one way, back to you, a look the other. */
+/* WARY: a look one way, back to you, the other, overhead; then a shiver. */
 static const ph_step_t k_run_wary[] = {
-    { PH_MOOD_WARY_B, 450 }, { PH_MOOD_WARY, 750 },
-    { PH_MOOD_WARY_C, 450 }, { PH_MOOD_WARY, 750 },
+    { PH_MOOD_WARY_B, 450 }, { PH_MOOD_WARY, 500 }, { PH_MOOD_WARY_C, 450 },
+    { PH_MOOD_WARY, 350 }, { PH_MOOD_WARY_BLINK, 150 }, { PH_MOOD_WARY, 400 },
+    { PH_MOOD_WARY_UP, 600 }, { PH_MOOD_WARY, 250 }, { PH_MOOD_WARY_SH1, 100 },
+    { PH_MOOD_WARY_SH2, 100 }, { PH_MOOD_WARY_SH1, 100 }, { PH_MOOD_WARY_SH2, 100 },
+    { PH_MOOD_WARY_SH1, 100 }, { PH_MOOD_WARY, 650 },
 };
+/* ASLEEP: it breathes, a bubble grows and shrinks at its nose, it nods. */
 static const ph_step_t k_run_sleepy[] = {
-    { PH_MOOD_SLEEPY, 800 },    { PH_MOOD_SLEEPY_Z1, 800 },
-    { PH_MOOD_SLEEPY_Z2, 800 }, { PH_MOOD_SLEEPY_Z3, 800 },
+    { PH_MOOD_SLEEPY, 600 }, { PH_MOOD_SLEEPY_Z1, 500 }, { PH_MOOD_SLEEPY_OUT, 500 },
+    { PH_MOOD_SLEEPY_Z2, 500 }, { PH_MOOD_SLEEPY_Z3, 500 }, { PH_MOOD_SLEEPY, 300 },
+    { PH_MOOD_SNORE_1, 250 }, { PH_MOOD_SNORE_2, 300 }, { PH_MOOD_SNORE_3, 700 },
+    { PH_MOOD_SNORE_2, 300 }, { PH_MOOD_SNORE_3, 700 }, { PH_MOOD_SNORE_2, 250 },
+    { PH_MOOD_SNORE_1, 200 }, { PH_MOOD_SLEEPY, 400 }, { PH_MOOD_SLEEPY_NOD, 800 },
+    { PH_MOOD_SLEEPY_OUT, 400 },
+};
+/* WORTH A LOOK: it wonders, looks about, and gets out a magnifying glass.
+ * The face most rooms settle on, so it has the longest run of them. */
+static const ph_step_t k_run_curious[] = {
+    { PH_MOOD_CUR_Q1, 150 }, { PH_MOOD_CURIOUS_B, 150 }, { PH_MOOD_CUR_Q3, 300 },
+    { PH_MOOD_CURIOUS_B, 150 }, { PH_MOOD_CUR_Q3, 300 }, { PH_MOOD_CURIOUS_B, 150 },
+    { PH_MOOD_CUR_Q1, 150 }, { PH_MOOD_CURIOUS, 500 }, { PH_MOOD_CUR_BLINK, 150 },
+    { PH_MOOD_CURIOUS, 250 }, { PH_MOOD_CUR_L, 600 }, { PH_MOOD_CURIOUS, 200 },
+    { PH_MOOD_CUR_R, 600 }, { PH_MOOD_CURIOUS, 300 }, { PH_MOOD_SEARCH_1, 250 },
+    { PH_MOOD_SEARCH_2, 200 }, { PH_MOOD_SEARCH_3, 700 }, { PH_MOOD_SEARCH_4, 700 },
+    { PH_MOOD_SEARCH_3, 500 }, { PH_MOOD_SEARCH_4, 500 }, { PH_MOOD_SEARCH_2, 200 },
+    { PH_MOOD_SEARCH_1, 250 }, { PH_MOOD_CUR_BLINK, 150 }, { PH_MOOD_CURIOUS, 600 },
 };
 /* THE IDLE SCENES. */
+/* Dancing to its headphones: 0.7 s a bar, twelve to a scene. */
+static const ph_step_t k_run_dance[] = {
+    { PH_MOOD_DANCE_1, 250 }, { PH_MOOD_DANCE_2, 100 }, { PH_MOOD_DANCE_3, 250 },
+    { PH_MOOD_DANCE_4, 100 },
+};
+/* Three balls going round: 0.4 s to where the next one was, for ever. */
+static const ph_step_t k_run_juggle[] = {
+    { PH_MOOD_JUGGLE_1, 100 }, { PH_MOOD_JUGGLE_2, 100 }, { PH_MOOD_JUGGLE_3, 100 },
+    { PH_MOOD_JUGGLE_4, 100 },
+};
+/* A shooting star, twice, watched across. 4.2 s, two to a scene. */
+static const ph_step_t k_run_star[] = {
+    { PH_MOOD_LOOK_R, 600 }, { PH_MOOD_STAR_1, 150 }, { PH_MOOD_STAR_2, 150 },
+    { PH_MOOD_STAR_3, 150 }, { PH_MOOD_STAR_4, 200 }, { PH_MOOD_LOOK_L, 500 },
+    { PH_MOOD_CALM, 600 }, { PH_MOOD_LOOK_UP, 450 }, { PH_MOOD_STAR_1, 150 },
+    { PH_MOOD_STAR_2, 150 }, { PH_MOOD_STAR_3, 150 }, { PH_MOOD_STAR_4, 200 },
+    { PH_MOOD_SPARKLE, 250 }, { PH_MOOD_SPARKLE_B, 250 }, { PH_MOOD_SPARKLE, 250 },
+};
 static const ph_step_t k_run_listen[] = {
     /* Nodding along, and now and then the eyes open to see who is there.
      * 2.8 s, three to a scene: a run has to divide the 8.4 s a scene lasts,
@@ -1393,7 +1477,7 @@ ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
     case PH_MOOD_CHEER_A:
         return RUN_AT(k_run_cheer, t_ms);
     case PH_MOOD_CURIOUS:
-        return ((t_ms % 2400u) < 1200u) ? PH_MOOD_CURIOUS_B : PH_MOOD_CURIOUS;
+        return RUN_AT(k_run_curious, t_ms);
     case PH_MOOD_WARY:
         /* Eyes darting: a glance away, then back to you. */
         return RUN_AT(k_run_wary, t_ms);
@@ -1404,11 +1488,12 @@ ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
     default:
         return m;
     }
-    /* IDLE SCENES, in a 252 s cycle of sixty 4.2 s periods: about every
-     * twenty-five seconds the keeper does one small thing on its own -
-     * listens on headphones, watches a ship go by, sips tea, follows a moth
-     * round its lamp, sweeps its beam, blows bubbles, reads, sneezes, sends
-     * a radar pulse, signals with flags - and otherwise sits with the
+    /* IDLE SCENES, in a 218 s cycle of fifty-two 4.2 s periods: about every
+     * eight seconds the keeper does one small thing on its own - listens
+     * on headphones, watches a ship go by, sips tea, follows a moth round
+     * its lamp, sweeps its beam, blows bubbles, reads, sneezes, sends a
+     * radar pulse, signals with flags, dances, juggles, sees a shooting
+     * star - and otherwise sits with the
      * ordinary calm face, blinking and glancing round. Only ever while
      * calm: a keeper reading a book while something is wrong would be the
      * face disagreeing with the word.
@@ -1417,14 +1502,11 @@ ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
      * the cup starts low and the page turns near the end whichever scene
      * the clock lands on. */
     {
-        const uint32_t cyc = (t_ms / 4200u) % 60u;
-        const uint32_t odd = (cyc % 6u == 3u) ? 0u : 4200u;
+        const uint32_t cyc = (t_ms / 4200u) % 52u;
+        const uint32_t odd = (cyc % 4u == 2u) ? 0u : 4200u;
         const uint32_t in = (t_ms % 4200u) + odd;
-        /* A scene starts every sixth period, at 3, 9, 15 ... 57, and the
-         * newer ones take turns with the older, so the first of them is on
-         * the glass forty seconds after it is switched on. */
-        if (cyc % 6u == 3u || cyc % 6u == 4u) {
-            switch (cyc / 6u) {
+        if (cyc % 4u == 2u || cyc % 4u == 3u) {
+            switch (cyc / 4u) {
             case 0u: return RUN_AT(k_run_listen, in);
             case 1u: return RUN_AT(k_run_ship, in);
             case 2u: return RUN_AT(k_run_tea, in);
@@ -1434,7 +1516,10 @@ ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
             case 6u: return RUN_AT(k_run_read, in);
             case 7u: return RUN_AT(k_run_sneeze, in);
             case 8u: return RUN_AT(k_run_radar, in);
-            default: return RUN_AT(k_run_flags, in);
+            case 9u: return RUN_AT(k_run_flags, in);
+            case 10u: return RUN_AT(k_run_dance, in);
+            case 11u: return RUN_AT(k_run_juggle, in);
+            default: return RUN_AT(k_run_star, in);
             }
         }
     }
@@ -1456,9 +1541,12 @@ ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
     if ((k % 3u) == 2u && ph >= 300u + shut && ph < 300u + shut + half) {
         return PH_MOOD_BLINK_HALF;
     }
-    /* Every fourth period, look round the room: left, back, right, back.
-     * Kept clear of the blinks so the eyes never close mid-glance. */
-    if ((k % 4u) == 1u) {
+    /* Every other period, look round the room: left, back, right, back.
+     * Every eighth period, look up instead — the beam is overhead. Kept
+     * clear of the blinks so the eyes never close mid-glance. */
+    if ((k % 8u) == 3u) {
+        if (ph >= 1400u && ph < 2200u) return PH_MOOD_LOOK_UP;
+    } else if ((k % 2u) == 1u) {
         if (ph >= 1200u && ph < 1900u) return PH_MOOD_LOOK_L;
         if (ph >= 2300u && ph < 3000u) return PH_MOOD_LOOK_R;
     }
@@ -1479,6 +1567,18 @@ ph_mood_t ph_mood_play(ph_mood_t m, uint32_t t_ms, uint32_t since_ms)
         break;
     case PH_MOOD_SLEEPY:
         if (since_ms < PH_MOOD_ENTRY_MS) return PH_MOOD_YAWN;
+        break;
+    case PH_MOOD_WARY:
+        /* Eyes dart one way before they start scanning. */
+        if (since_ms < 160u) return PH_MOOD_WARY_B;
+        break;
+    case PH_MOOD_CURIOUS:
+        /* The question mark appears before the head tilts. */
+        if (since_ms < 180u) return PH_MOOD_CUR_Q1;
+        break;
+    case PH_MOOD_CHEER_A:
+        /* A crouch before the arms go up. */
+        if (since_ms < 160u) return PH_MOOD_CHEER_DN;
         break;
     default:
         break;
@@ -1515,7 +1615,7 @@ const char *ph_todo_for(int cat)
     case PCAT_TRACKER: return "check bags and coat";
     case PCAT_CAMERA:  return "you may be recorded";
     case PCAT_DRONE:   return "a drone is overhead";
-    case PCAT_TOOL:    return "someone has hack gear";
+    case PCAT_TOOL:    return "keep your phone locked";
     case PCAT_LEAK:    return "a phone is oversharing";
     default:           return "worth a closer look";
     }
@@ -1866,6 +1966,10 @@ const char *ph_todo_for_find(int cat, const char *name)
         switch (ph_prop_of((unsigned)cat, name)) {
         case PH_PROP_WHISPER: return "close apps that listen";
         case PH_PROP_CHANGED: return "check what has changed";
+        case PH_PROP_SPAM: return "turn Bluetooth off";
+        case PH_PROP_TOOLBOX:
+            if (cat == PCAT_ATTACK) return "turn Bluetooth off";
+            break;
         default: break;
         }
     }
@@ -1986,6 +2090,9 @@ const char *ph_attack_advice(ph_prop_t kind)
     case PH_PROP_WHISPER:
         return "A tone you cannot hear is playing, the kind used to track "
                "phones. Close apps using the mic.";
+    case PH_PROP_SPAM:
+        return "Phones here are being sent fake Bluetooth popups. Turn "
+               "Bluetooth off and accept nothing.";
     case PH_PROP_TOOLBOX:
         return "Hacking hardware is active nearby. Take care what you join "
                "or pair with.";
@@ -2161,6 +2268,42 @@ const char *ph_mood_name(ph_mood_t m)
         [PH_MOOD_FLAG_B] = "flag_b",
         [PH_MOOD_FLAG_C] = "flag_c",
         [PH_MOOD_FLAG_D] = "flag_d",
+        [PH_MOOD_CUR_L] = "cur_l",
+        [PH_MOOD_CUR_R] = "cur_r",
+        [PH_MOOD_CUR_BLINK] = "cur_blink",
+        [PH_MOOD_CUR_Q1] = "cur_q1",
+        [PH_MOOD_CUR_Q3] = "cur_q3",
+        [PH_MOOD_SEARCH_1] = "search_1",
+        [PH_MOOD_SEARCH_2] = "search_2",
+        [PH_MOOD_SEARCH_3] = "search_3",
+        [PH_MOOD_SEARCH_4] = "search_4",
+        [PH_MOOD_WARY_UP] = "wary_up",
+        [PH_MOOD_WARY_SH1] = "wary_sh1",
+        [PH_MOOD_WARY_SH2] = "wary_sh2",
+        [PH_MOOD_WARY_BLINK] = "wary_blink",
+        [PH_MOOD_ALARM_L] = "alarm_l",
+        [PH_MOOD_ALARM_R] = "alarm_r",
+        [PH_MOOD_ALARM_EX] = "alarm_ex",
+        [PH_MOOD_ALARM_EX2] = "alarm_ex2",
+        [PH_MOOD_SLEEPY_OUT] = "sleepy_out",
+        [PH_MOOD_SLEEPY_NOD] = "sleepy_nod",
+        [PH_MOOD_SNORE_1] = "snore_1",
+        [PH_MOOD_SNORE_2] = "snore_2",
+        [PH_MOOD_SNORE_3] = "snore_3",
+        [PH_MOOD_CHEER_L] = "cheer_l",
+        [PH_MOOD_CHEER_R] = "cheer_r",
+        [PH_MOOD_DANCE_1] = "dance_1",
+        [PH_MOOD_DANCE_2] = "dance_2",
+        [PH_MOOD_DANCE_3] = "dance_3",
+        [PH_MOOD_DANCE_4] = "dance_4",
+        [PH_MOOD_JUGGLE_1] = "juggle_1",
+        [PH_MOOD_JUGGLE_2] = "juggle_2",
+        [PH_MOOD_JUGGLE_3] = "juggle_3",
+        [PH_MOOD_JUGGLE_4] = "juggle_4",
+        [PH_MOOD_STAR_1] = "star_1",
+        [PH_MOOD_STAR_2] = "star_2",
+        [PH_MOOD_STAR_3] = "star_3",
+        [PH_MOOD_STAR_4] = "star_4",
     };
     return ((unsigned)m < PH_MOOD_N) ? k_name[m] : "?";
 }
@@ -2177,4 +2320,121 @@ int ph_mood_hop(ph_mood_t prev, ph_mood_t now)
         return 5;
     }
     return 0;
+}
+
+#define HOLD_FOOT 154.0f
+
+static float mix(float a, float b, float t)
+{
+    return a + (b - a) * (t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t);
+}
+
+static uint8_t even(float px)
+{
+    return (uint8_t)(2u * (unsigned)(px / 2.0f + 0.5f)); /* centred on a pixel */
+}
+
+float ph_hold_head(int v)
+{
+    const float t = mix(0.0f, 1.0f, (float)v / (float)PH_HOLD_FULL);
+    /* Away gently, then a steady climb: a light gathering way. */
+    return PH_HOLD_SPAN_DEG * t * (0.75f + 0.25f * t);
+}
+
+ph_hold_dot_t ph_hold_rest(unsigned k, int v)
+{
+    const float up = PH_HOLD_SPAN_DEG * (float)k / (float)(PH_HOLD_SIDE - 1u);
+    ph_hold_dot_t o = { up, 0, 0, 0 };
+    /* It comes up out of the comet's tail and is settled by its end. */
+    const float t = (ph_hold_head(v) - up) / PH_HOLD_TAIL_DEG;
+    if (k >= PH_HOLD_SIDE || v <= 0 || t <= 0.0f) {
+        return o;
+    }
+    o.px = 6u;
+    o.opa = (uint8_t)mix(0.0f, 190.0f, t);
+    return o;
+}
+
+ph_hold_dot_t ph_hold_bead(unsigned j, int v)
+{
+    const float t = (float)j / (float)PH_HOLD_BEADS;
+    ph_hold_dot_t o = { ph_hold_head(v) - 0.9f * PH_HOLD_TAIL_DEG * t, 0, 0, 0 };
+    if (j >= PH_HOLD_BEADS || v <= 0 || o.up < 0.0f) {
+        return o;
+    }
+    const float in = (float)v / 90.0f; /* lit as it sets off, not switched on */
+    o.px = even(mix(12.0f, 4.0f, t));
+    o.opa = (uint8_t)mix(0.0f, mix(255.0f, 40.0f, t), in);
+    o.white = (uint8_t)mix(255.0f, 0.0f, t * 1.25f);
+    return o;
+}
+
+float ph_hold_bearing(unsigned side, float up)
+{
+    return side == 0u ? HOLD_FOOT - up : 360.0f - HOLD_FOOT + up;
+}
+
+const ph_tour_step_t *ph_tour_step(unsigned step)
+{
+    static const ph_tour_step_t k_step[PH_TOUR_STEPS] = {
+        { "Hello", "I'm your keeper.", "I only ever listen.",
+          "tap, or hold to skip", PH_TOUR_TAP },
+        { "Look around", "Swipe left or right", "to change places.",
+          "try it now", PH_TOUR_SIDE },
+        { "Ask me", "Tap me in the middle", "to see what I found.",
+          "try it now", PH_TOUR_TAP },
+        { "Come home", "Press and hold", "to come back to me.",
+          "hold to fill the ring", PH_TOUR_HOLD },
+        { "Settings", "Swipe down for sound,", "light and sleep.",
+          "try it now", PH_TOUR_PULL },
+        { "Colours", "My lamp and words", "use these four.",
+          "tap to go on", PH_TOUR_TAP },
+        { "Attacks", "If I see an attack,", "I'll warn you fast.",
+          "tap to go on", PH_TOUR_TAP },
+        { "Ready", "Nothing here sends.", "Tap me to begin.",
+          "tap me", PH_TOUR_TAP },
+    };
+    return &k_step[step < PH_TOUR_STEPS ? step : 0u];
+}
+
+unsigned ph_tour_next(unsigned step, unsigned n, ph_tour_do_t teaches,
+                      ph_tour_do_t did, bool forward)
+{
+    if (step >= n) {
+        return n;
+    }
+    if (did == PH_TOUR_ON || (did != PH_TOUR_OTHER && did == teaches)) {
+        return step + 1u;
+    }
+    if (did == PH_TOUR_SIDE && forward) {
+        return step + 1u;
+    }
+    if (did == PH_TOUR_BACK || did == PH_TOUR_SIDE) {
+        return step ? step - 1u : 0u;
+    }
+    /* Somebody who knows the device leaves from the first step, by the
+     * gesture that means home everywhere else; the step says so. */
+    if (did == PH_TOUR_HOLD && step == 0u) {
+        return n;
+    }
+    return step;
+}
+
+static bool is_bluetooth_spam(const char *src)
+{
+    return src && strcmp(src, "rf.rival") == 0;
+}
+
+bool ph_attack_interrupts(int conf, const char *src)
+{
+    return conf >= (int)PH_CONF_HIGH || (conf >= (int)PH_CONF_MED && is_bluetooth_spam(src));
+}
+
+const char *ph_attack_stopped(const char *src)
+{
+    return is_bluetooth_spam(src)
+        ? "The attack has stopped. It may come back, so keep Bluetooth "
+          "off a while. Tap me to clear."
+        : "The attack has stopped. It may come back, so stay "
+          "off this network a while. Tap me to clear.";
 }

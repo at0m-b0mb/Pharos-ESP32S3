@@ -329,6 +329,14 @@ int16_t ps_gauge_tick(uint8_t pct);
 unsigned ps_wrap(const char *s, unsigned cap, char *out, unsigned nlines,
                  unsigned linesz);
 
+/* The same lines, shared out evenly: as many as ps_wrap() would use and no
+ * more, each as near the same length as the words allow. Filling every line
+ * to the brim leaves whatever is over on the last one, and a sentence whose
+ * last line is "it." reads as a mistake. Text that would be cut, or that
+ * has a word longer than a line, is wrapped exactly as ps_wrap() does. */
+unsigned ps_wrap_even(const char *s, unsigned cap, char *out, unsigned nlines,
+                      unsigned linesz);
+
 /* A CUT MAY NOT LAND INSIDE A CHARACTER.
  *
  * Every fit and wrap in this interface counts bytes, which is the right

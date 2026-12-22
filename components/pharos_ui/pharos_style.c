@@ -308,3 +308,46 @@ unsigned ps_wrap(const char *s, unsigned cap, char *out, unsigned nlines,
     }
     return used;
 }
+
+/* Lines a greedy fill needs at `cap`; 0 when a word is longer than a line or
+ * the text has a run of spaces, which ps_wrap() alone knows how to cut. */
+static unsigned lines_needed(const char *s, unsigned cap)
+{
+    unsigned lines = 0, at = 0;
+    while (*s) {
+        unsigned w = 0;
+        while (s[w] && s[w] != ' ') {
+            w++;
+        }
+        if (w == 0u || w > cap) {
+            return 0;
+        }
+        if (lines == 0u || at + 1u + w > cap) {
+            lines++;
+            at = w;
+        } else {
+            at += 1u + w;
+        }
+        s += w;
+        if (*s == ' ') {
+            s++;
+        }
+    }
+    return lines;
+}
+
+unsigned ps_wrap_even(const char *s, unsigned cap, char *out, unsigned nlines,
+                      unsigned linesz)
+{
+    if (s && linesz >= 4u) {
+        const unsigned max = (cap < linesz - 1u) ? cap : linesz - 1u;
+        const unsigned need = lines_needed(s, max);
+        if (need > 1u && need <= nlines) {
+            cap = max;
+            while (cap > 1u && lines_needed(s, cap - 1u) == need) {
+                cap--;
+            }
+        }
+    }
+    return ps_wrap(s, cap, out, nlines, linesz);
+}

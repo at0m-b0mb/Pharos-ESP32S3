@@ -231,8 +231,10 @@ static int alert_candidate(void)
             }
         }
         /* Interrupting somebody is a claim of its own: only an attack the
-         * watch is SURE of does it. A possible one waits on the front page. */
-        if (it->cat == PCAT_ATTACK && it->conf < PH_CONF_HIGH) {
+         * watch is SURE of does it, and Bluetooth spam. Any other possible
+         * one waits on the front page. */
+        if (it->cat == PCAT_ATTACK &&
+            !ph_attack_interrupts(it->conf, s_item_src[i])) {
             continue;
         }
         /* The most serious first, and only among equals the newest: a newer
@@ -276,7 +278,7 @@ static void attack_latch_tick(void)
         { "wifi.squall",   "the band is jammed" },
         { "wifi.harvest",  "handshakes being taken" },
         { "wifi.sentinel", "this site has changed" },
-        { "rf.rival",      "somebody else's radio" },
+        { "rf.rival",      "Bluetooth spam" },
         { "mic.whisper",   "a silent tracking tone" },
     };
     static uint64_t s_noted_ep_us[sizeof(s_tower.w) / sizeof(s_tower.w[0])];

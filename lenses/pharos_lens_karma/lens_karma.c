@@ -369,7 +369,7 @@ static bool k_karma_display(struct pharos_lens_display *o)
     }
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pk_band_name(v.band));
-    snprintf(o->detail, sizeof(o->detail), "%u answered  ceil %u",
+    snprintf(o->detail, sizeof(o->detail), "%u answered, score can reach %u",
              (unsigned)v.answered_ssids, v.ceiling);
     snprintf(o->advice, sizeof(o->advice), "%s", pk_advice(&v));
     o->score = v.score; o->ceiling = v.ceiling; o->has_score = true;

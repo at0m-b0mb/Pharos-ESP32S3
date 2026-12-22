@@ -356,7 +356,7 @@ static bool k_sentinel_display(struct pharos_lens_display *o)
     }
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", ps_band_name(v.band));
-    snprintf(o->detail, sizeof(o->detail), "new %u  down %u  miss %u",
+    snprintf(o->detail, sizeof(o->detail), "%u new, %u weaker, %u gone",
              v.n_new, v.n_downgrade, v.n_missing);
     snprintf(o->advice, sizeof(o->advice), "%s",
              s_baseline.adopted ? v.headline

@@ -214,8 +214,8 @@ static bool k_squall_display(struct pharos_lens_display *o)
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pq_state_name(v.worst));
     if (v.n_graded) {
-        snprintf(o->detail, sizeof(o->detail), "ch%u  %u graded  retry %u%%",
-                 v.worst_channel, v.n_graded, v.retry_permil / 10u);
+        snprintf(o->detail, sizeof(o->detail), "channel %u is worst, %u%% resent",
+                 v.worst_channel, v.retry_permil / 10u);
     } else {
         snprintf(o->detail, sizeof(o->detail), "nothing graded yet");
     }

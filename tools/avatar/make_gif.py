@@ -31,15 +31,17 @@ STEP = 100  # ms per sampled frame
 SCRIPT = [
     ("calm",    0,      4400, "all quiet"),
     ("calm",    12900,  2800, "all quiet - listening"),
-    ("calm",    63200,  2800, "all quiet - a cup of tea"),
-    ("calm",    113600, 2600, "all quiet - sweeping the beam"),
-    ("calm",    164000, 2600, "all quiet - reading"),
-    ("calm",    214300, 2200, "all quiet - radar"),
-    ("curious", 0,      2600, "worth a look"),
-    ("wary",    0,      2600, "a real finding"),
-    ("alarm",   0,      2800, "act on this"),
+    ("calm",    42000,  2800, "all quiet - a cup of tea"),
+    ("calm",    75600, 2600, "all quiet - sweeping the beam"),
+    ("calm",    109200, 2600, "all quiet - reading"),
+    ("calm",    142800, 2200, "all quiet - radar"),
+    ("calm",    176400, 2100, "all quiet - dancing"),
+    ("calm",    193200, 2000, "all quiet - juggling"),
+    ("curious", 0,      8000, "worth a look"),
+    ("wary",    0,      4300, "a real finding"),
+    ("alarm",   0,      3000, "act on this"),
     ("cheer_a", 0,      2400, "all clear"),
-    ("sleepy",  0,      2600, "not watching"),
+    ("sleepy",  0,      7200, "not watching"),
 ]
 
 W, H, KH = 320, 360, 290

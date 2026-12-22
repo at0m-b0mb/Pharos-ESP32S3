@@ -226,7 +226,7 @@ static bool k_ring_expand(unsigned row, unsigned sub,
                                     : PHAROS_TONE_DIM;
         return true;
     case 3:
-        snprintf(out->left, sizeof(out->left), "press again to");
+        snprintf(out->left, sizeof(out->left), "tap again to");
         snprintf(out->right, sizeof(out->right), "%s",
                  armed ? "switch off" : "switch on");
         out->tone = PHAROS_TONE_DIM;

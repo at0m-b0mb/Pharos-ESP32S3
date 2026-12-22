@@ -972,7 +972,7 @@ static int cli_guide(int argc, char **argv)
     (void)argc; (void)argv;
     pharos_ui_guide_start();
     printf("guide: replaying from step 1\n");
-    printf("  left/right walk it, the centre leaves at any point\n");
+    printf("  each step waits for its own gesture; next and prev walk it, a hold on step 1 skips it\n");
     return 0;
 }
 
@@ -1056,6 +1056,18 @@ static int cli_screen(int argc, char **argv)
         pharos_hud_fx_off(m);
         printf("fx: off-mask 0x%02x (1 ping, 2 sweep, 4 pop, 8 glance, 16 float, 32 dip; 0 = all on)\n",
                (unsigned)m);
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "hold") == 0) {
+        /* `screen hold [0-1000]`: the hold ring stopped there, or played. */
+        const int v = (argc >= 3) ? (int)strtol(argv[2], NULL, 10) : -1;
+        if (!pharos_bsp_display_lock(500)) {
+            printf("the display is busy\n");
+            return 1;
+        }
+        pharos_hud_hold_show(v);
+        pharos_bsp_display_unlock();
+        printf("hold ring: %s\n", v < 0 ? "playing" : "stopped there; `screen hold 0` clears it");
         return 0;
     }
     if (argc >= 2 && strcmp(argv[1], "splash") == 0) {
@@ -1297,7 +1309,7 @@ void pharos_console_start(void)
 
     const esp_console_cmd_t screen = {
         .command = "screen",
-        .help = "screen test | colour | dump | splash [s] | on | off - dump sends the real screen",
+        .help = "screen test | colour | dump | splash [s] | hold [0-1000] | on | off - dump sends the real screen",
         .hint = "[test|splash|on|off]",
         .func = &cli_screen,
     };

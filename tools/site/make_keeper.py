@@ -50,33 +50,35 @@ MOODS = [
         "means": "Nothing heard that asks anything of you. The keeper gets "
                  "on with its day.",
         "windows": [(0, 4400, ""), (12900, 2800, "listening"),
-                    (63200, 2800, "a cup of tea"),
-                    (113600, 2600, "sweeping the beam"),
-                    (164000, 2600, "reading"), (214300, 2200, "radar")],
+                    (42000, 2800, "a cup of tea"),
+                    (75600, 2600, "sweeping the beam"),
+                    (109200, 2600, "reading"), (142800, 2200, "radar"),
+                    (176400, 2800, "a dance"), (193200, 2800, "juggling"),
+                    (210000, 4200, "a shooting star")],
     },
     {
         "mood": "curious", "word": "worth a look", "lamp": "#FFC34A",
         "means": "Something out of the ordinary, and not yet evidence of "
                  "anything.",
-        "windows": [(0, 5200, "")],
+        "windows": [(0, 8000, "")],
     },
     {
         "mood": "wary", "word": "a real finding", "lamp": "#EF9239",
         "means": "Evidence that holds up. Read what it found before you "
                  "carry on.",
-        "windows": [(0, 5200, "")],
+        "windows": [(0, 4300, "")],
     },
     {
         "mood": "alarm", "word": "act on this", "lamp": "#E75142",
         "means": "Something is being done to the air around you. The page "
                  "under it says what to do.",
-        "windows": [(0, 5600, "")],
+        "windows": [(0, 3000, "")],
     },
     {
         "mood": "sleepy", "word": "not watching", "lamp": "#8A8478",
         "means": "Nothing is listening, so quiet here would mean nothing. "
                  "It says so instead.",
-        "windows": [(0, 5200, "")],
+        "windows": [(0, 7200, "")],
     },
 ]
 

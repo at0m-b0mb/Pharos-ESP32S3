@@ -479,8 +479,8 @@ static bool k_census_display(struct pharos_lens_display *o)
     /* A posture grade is not a sweep-confidence reading: pc_verdict_t has no
      * ceiling, it has the CAPS it applied - the reasons a grade could not go
      * higher. Report those instead of inventing a ceiling. */
-    snprintf(o->detail, sizeof(o->detail), "score %u  caps 0x%02x", v.score,
-             (unsigned)v.caps_applied);
+    snprintf(o->detail, sizeof(o->detail), "scores %u of 100%s", v.score,
+             v.caps_applied ? ", held down" : "");
     snprintf(o->advice, sizeof(o->advice), "%s", pc_grade_advice(&v));
     o->score = v.score; o->ceiling = 100; o->has_score = true;
 
@@ -958,11 +958,10 @@ static bool k_twin_display(struct pharos_lens_display *o)
      * named this printed a bare pair of quotes next to the ceiling, which on
      * the glass reads as a rendering fault rather than as "nothing yet". */
     if (name[0]) {
-        snprintf(o->detail, sizeof(o->detail), "\"%s\"  ceil %u",
+        snprintf(o->detail, sizeof(o->detail), "\"%s\", up to %u",
                  name, v.ceiling);
     } else {
-        snprintf(o->detail, sizeof(o->detail), "no name yet  ceil %u",
-                 v.ceiling);
+        snprintf(o->detail, sizeof(o->detail), "no name heard yet");
     }
     /* The band's own sentence for 45-69 says the odd radio "is not asking
      * for less" - true when the oddness is its address or its level, and

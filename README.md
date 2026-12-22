@@ -78,9 +78,11 @@ The things it finds are modelled too. A finding's card shows the thing itself at
 | **Tap the keeper** | **What I found**: every finding by name, most serious first |
 | **Tap a finding** | Its card (what it is, how long, how sure, what to do), and again for who and what |
 | **Swipe down** | Quick settings: brightness, alert sound, screen saver, which keeper |
-| **Press and hold anywhere** | Home |
+| **Swipe up or down, on a page with more than one** | The next page, or the one before |
+| **Swipe right, from a page you opened** | Back to where you opened it |
+| **Press and hold anywhere** | Home, from any page. A ring of dots fills while you hold; let go to call it off |
 
-If something is being done to the air, or a tracker has stayed with you, the keeper comes to the front on its own and the speaker sounds. Only for findings the detector is sure of: a possible attack is shown as one, in orange, and waits on the front page instead of interrupting. A short tour runs the first time the device starts.
+If something is being done to the air, or a tracker has stayed with you, the keeper comes to the front on its own and the speaker sounds. Only for findings the detector is sure of, and for Bluetooth spam: any other possible attack is shown as one, in orange, and waits on the front page instead of interrupting. A short tour runs the first time the device starts.
 
 ## Why you can believe it
 

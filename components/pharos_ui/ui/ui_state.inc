@@ -236,6 +236,9 @@ static void dur_str(unsigned s, char *b, size_t cap);
  * two are not the same once anything has been switched off. */
 static uint8_t s_home_map[PHAROS_HUD_HOME_MAX];
 static unsigned s_home_map_n;
+/* What a tap on the keeper does is what its second line says it does: the
+ * paint that writes the line decides, and the tap reads the decision. */
+static bool s_home_clears;
 static uint32_t s_paints, s_paint_misses;
 
 static unsigned s_cursor;
@@ -434,51 +437,21 @@ static bool s_story_drawn_ok;
  * vocabulary that are actually unusual: the ring of dots and the evidence
  * chips. Nine steps, which is about as long as anybody will sit through.
  */
-static const struct pharos_hud_guide k_guide[] = {
-    /* Every string here is sized against the chord at the band it is drawn
-     * in - see PS_Y_GUIDE_* in pharos_style.h. The bottom of a circle is
-     * narrow: the hint band holds about 27 characters and the second body
-     * line about 27, so these are not arbitrary phrasings. tools/render
-     * bounds-checks them, and caught ten escapes on the first draft. */
-    /* Each line is at most 21 characters and each title at most 12: the
-     * band at PS_Y_GUIDE_L2 holds about 22 at BODY, and the first draft of
-     * this copy was cut off on the glass in four places. */
-    { 0, 7, "Hello",
-      "I'm your keeper.",
-      "I only ever listen.",
-      "tap the right side", PHAROS_GUIDE_ANIM_NONE, PH_MOOD_HAPPY },
-
-    { 1, 7, "Look around",
-      "Swipe or tap an edge",
-      "to change places.",
-      "try it, this page waits", PHAROS_GUIDE_ANIM_SIDES, PH_MOOD_CALM },
-
-    { 2, 7, "Ask me",
-      "Tap me in the middle",
-      "to see what I found.",
-      "right side to go on", PHAROS_GUIDE_ANIM_CENTRE, PH_MOOD_CALM },
-
-    { 3, 7, "Come home",
-      "Press and hold",
-      "to come back to me.",
-      "right side to go on", PHAROS_GUIDE_ANIM_HOLD, PH_MOOD_CALM },
-
-    { 4, 7, "Colours",
-      "My lamp and words",
-      "use these four.",
-      "right side to go on", PHAROS_GUIDE_ANIM_VERDICT, PH_MOOD_CALM },
-
-    { 5, 7, "Attacks",
-      "If I see an attack,",
-      "I'll tell you at once.",
-      "right side to go on", PHAROS_GUIDE_ANIM_NONE, PH_MOOD_ALARM },
-
-    { 6, 7, "Ready",
-      "Nothing here sends.",
-      "Tap me to begin.",
-      "tap the middle", PHAROS_GUIDE_ANIM_NONE, PH_MOOD_CALM },
+/* What each step shows; what it says is ph_tour_step()'s, where the host
+ * suite can measure it. */
+static const struct { uint8_t anim, mood; } k_guide[] = {
+    { PHAROS_GUIDE_ANIM_NONE,    PH_MOOD_HAPPY },
+    { PHAROS_GUIDE_ANIM_SIDES,   PH_MOOD_CALM },
+    { PHAROS_GUIDE_ANIM_CENTRE,  PH_MOOD_CALM },
+    { PHAROS_GUIDE_ANIM_HOLD,    PH_MOOD_CALM },
+    { PHAROS_GUIDE_ANIM_PULL,    PH_MOOD_CALM },
+    { PHAROS_GUIDE_ANIM_VERDICT, PH_MOOD_CALM },
+    { PHAROS_GUIDE_ANIM_NONE,    PH_MOOD_ALARM },
+    { PHAROS_GUIDE_ANIM_NONE,    PH_MOOD_CALM },
 };
 #define GUIDE_STEPS ((unsigned)(sizeof(k_guide) / sizeof(k_guide[0])))
+_Static_assert(sizeof(k_guide) / sizeof(k_guide[0]) == PH_TOUR_STEPS,
+               "every step of the tour has a picture");
 
 static unsigned s_guide_step;
 

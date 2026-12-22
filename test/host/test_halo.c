@@ -1027,7 +1027,7 @@ static void test_the_keeper_blinks_only_when_calm(void)
     /* Flaring a third of the time or so: urgent, not a strobe. */
     CHECK(flared * 100u >= 6000u * 25u && flared * 100u <= 6000u * 45u,
           "flared %u of 6000", flared);
-    CHECK(strcmp(ph_mood_name((ph_mood_t)99), "?") == 0, "bad name");
+    CHECK(strcmp(ph_mood_name(PH_MOOD_N), "?") == 0, "bad name");
 }
 
 static void test_a_way_in_is_played_once_and_says_the_same_thing(void)
@@ -1062,6 +1062,9 @@ static void test_a_way_in_is_played_once_and_says_the_same_thing(void)
     CHECK(ph_mood_play(PH_MOOD_HAPPY, 5000u, 200u) == PH_MOOD_HELLO_2, "arm not rising");
     CHECK(ph_mood_play(PH_MOOD_ALARM, 5000u, 0u) == PH_MOOD_ALARM_IN, "no flinch");
     CHECK(ph_mood_play(PH_MOOD_SLEEPY, 5000u, 0u) == PH_MOOD_YAWN, "no yawn");
+    CHECK(ph_mood_play(PH_MOOD_WARY, 5000u, 0u) == PH_MOOD_WARY_B, "no dart");
+    CHECK(ph_mood_play(PH_MOOD_CURIOUS, 5000u, 0u) == PH_MOOD_CUR_Q1, "no question");
+    CHECK(ph_mood_play(PH_MOOD_CHEER_A, 5000u, 0u) == PH_MOOD_CHEER_DN, "no crouch");
     /* A calm keeper has no way in: nothing happened. */
     CHECK(ph_mood_play(PH_MOOD_CALM, 1000u, 0u) == ph_mood_frame(PH_MOOD_CALM, 1000u),
           "calm had a way in");
@@ -1099,11 +1102,13 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
     /* THE SCENES ARE PLAYED FROM THEIR BEGINNING. The cup starts low. A scene
      * that began wherever the clock happened to be would open on the sip. */
     static const struct { unsigned period; ph_mood_t opens; const char *what; } k_open[] = {
-        { 3u, PH_MOOD_LISTEN_L, "listening" }, { 9u, PH_MOOD_LOOK_L, "the ship" },
-        { 15u, PH_MOOD_TEA_LO, "tea" },        { 21u, PH_MOOD_LOOK_UP, "the moth" },
-        { 27u, PH_MOOD_BEAM_L, "the beam" },   { 33u, PH_MOOD_BUB_1, "bubbles" },
-        { 39u, PH_MOOD_READ_L, "reading" },    { 45u, PH_MOOD_CALM, "the sneeze" },
-        { 51u, PH_MOOD_RADAR_0, "radar" },     { 57u, PH_MOOD_FLAG_A, "the flags" },
+        { 2u, PH_MOOD_LISTEN_L, "listening" }, { 6u, PH_MOOD_LOOK_L, "the ship" },
+        { 10u, PH_MOOD_TEA_LO, "tea" },        { 14u, PH_MOOD_LOOK_UP, "the moth" },
+        { 18u, PH_MOOD_BEAM_L, "the beam" },   { 22u, PH_MOOD_BUB_1, "bubbles" },
+        { 26u, PH_MOOD_READ_L, "reading" },    { 30u, PH_MOOD_CALM, "the sneeze" },
+        { 34u, PH_MOOD_RADAR_0, "radar" },     { 38u, PH_MOOD_FLAG_A, "the flags" },
+        { 42u, PH_MOOD_DANCE_1, "the dance" }, { 46u, PH_MOOD_JUGGLE_1, "juggling" },
+        { 50u, PH_MOOD_LOOK_R, "the shooting star" },
     };
     for (unsigned i = 0; i < sizeof k_open / sizeof k_open[0]; i++) {
         const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, k_open[i].period * 4200u);
@@ -1118,7 +1123,7 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
                                            PH_MOOD_BEAM_FR, PH_MOOD_BEAM_R2,
                                            PH_MOOD_BEAM_R };
         int at = 0;
-        for (uint32_t t = 27u * 4200u; t < 29u * 4200u; t += 5u) {
+        for (uint32_t t = 18u * 4200u; t < 20u * 4200u; t += 5u) {
             const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
             int now = -1;
             for (int i = 0; i < 9; i++) {
@@ -1138,7 +1143,7 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
     {
         int at = -1;
         unsigned seen = 0;
-        for (uint32_t t = 9u * 4200u; t < 11u * 4200u; t += 5u) {
+        for (uint32_t t = 6u * 4200u; t < 8u * 4200u; t += 5u) {
             const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
             if (f < PH_MOOD_SHIP_1 || f > PH_MOOD_SHIP_8) continue;
             const int now = (int)f - (int)PH_MOOD_SHIP_1;
@@ -1150,7 +1155,7 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
         CHECK(seen == 8u && at == 7, "the ship was at %u places, ending at %d", seen, at + 1);
         at = -1;
         unsigned turns = 0;
-        for (uint32_t t = 21u * 4200u; t < 23u * 4200u; t += 5u) {
+        for (uint32_t t = 14u * 4200u; t < 16u * 4200u; t += 5u) {
             const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
             if (f < PH_MOOD_MOTH_1 || f > PH_MOOD_MOTH_6) continue;
             const int now = (int)f - (int)PH_MOOD_MOTH_1;
@@ -1167,7 +1172,7 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
               turns + 1u, at + 1);
         /* The bubbles only ever rise: each round, one to six and no other way. */
         at = -1;
-        for (uint32_t t = 33u * 4200u; t < 35u * 4200u; t += 5u) {
+        for (uint32_t t = 22u * 4200u; t < 24u * 4200u; t += 5u) {
             const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
             if (f < PH_MOOD_BUB_1 || f > PH_MOOD_BUB_6) {
                 at = -1;
@@ -1181,7 +1186,7 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
         /* A sneeze is always the three of them, in order. */
         at = -1;
         unsigned sneezes = 0;
-        for (uint32_t t = 45u * 4200u; t < 47u * 4200u; t += 5u) {
+        for (uint32_t t = 30u * 4200u; t < 32u * 4200u; t += 5u) {
             const ph_mood_t f = ph_mood_frame(PH_MOOD_CALM, t);
             if (f < PH_MOOD_SNEEZE_1 || f > PH_MOOD_SNEEZE_3) {
                 if (at >= 0) CHECK(at == 2, "a sneeze stopped at frame %d", at + 1);
@@ -1198,13 +1203,39 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
     }
 }
 
+static void test_no_mood_sits_still(void)
+{
+    /* WORTH A LOOK had two poses 1.2 s apart, on the screen most rooms sit
+     * at, and the owner called it lifeless. Every mood that is not calm now
+     * changes at least every 0.8 s, and has more than a couple of pictures. */
+    const ph_mood_t base[] = { PH_MOOD_CURIOUS, PH_MOOD_WARY, PH_MOOD_ALARM,
+                               PH_MOOD_SLEEPY, PH_MOOD_CHEER_A };
+    for (unsigned b = 0; b < sizeof base / sizeof base[0]; b++) {
+        bool seen[PH_MOOD_N];
+        memset(seen, 0, sizeof seen);
+        ph_mood_t prev = PH_MOOD_N;
+        uint32_t held = 0;
+        unsigned pictures = 0;
+        for (uint32_t t = 0; t < 40000u; t += 10u) {
+            const ph_mood_t f = ph_mood_frame(base[b], t);
+            held = (f == prev) ? held + 10u : 0u;
+            prev = f;
+            CHECK(held < 850u, "%s sat on %s", ph_mood_name(base[b]), ph_mood_name(f));
+            if (!seen[f]) pictures++;
+            seen[f] = true;
+        }
+        CHECK(pictures >= 5u, "%s has %u pictures", ph_mood_name(base[b]), pictures);
+    }
+}
+
 static void test_a_scene_ends_on_a_whole_frame(void)
 {
     /* Every scene is 8.4 s. A run that does not divide it is cut off part of
      * the way through its last frame, which is a flicker at the moment the
      * keeper goes back to simply sitting. Found by the test above, with the
      * headphones scene, before it was ever on the glass. */
-    static const unsigned first[] = { 3u, 9u, 15u, 21u, 27u, 33u, 39u, 45u, 51u, 57u };
+    static const unsigned first[] = { 2u, 6u, 10u, 14u, 18u, 22u, 26u, 30u, 34u, 38u,
+                                      42u, 46u, 50u };
     for (unsigned i = 0; i < sizeof first / sizeof first[0]; i++) {
         const uint32_t t0 = first[i] * 4200u, t1 = t0 + 8400u;
         /* The frame showing at the end has been showing for a whole step. */
@@ -1433,7 +1464,9 @@ static void test_the_keeper_says_something_useful(void)
      * and it fits the same place. */
     {
         static const char *const k_own[] = { "a silent tracking tone",
-                                             "this site has changed" };
+                                             "this site has changed",
+                                             "somebody else's radio",
+                                             "Bluetooth spam" };
         for (unsigned i = 0; i < sizeof k_own / sizeof k_own[0]; i++) {
             const char *t = ph_todo_for_find(PCAT_ATTACK, k_own[i]);
             CHECK(t && strcmp(t, ph_todo_for(PCAT_ATTACK)) != 0,
@@ -1524,6 +1557,9 @@ static void test_the_keeper_says_something_useful(void)
     CHECK(ph_prop_of(PCAT_ATTACK, "this site has changed") == PH_PROP_CHANGED, "changed");
     CHECK(ph_prop_of(PCAT_ATTACK, "a silent tracking tone") == PH_PROP_WHISPER, "whisper");
     CHECK(ph_prop_of(PCAT_ATTACK, "an inaudible tracker") == PH_PROP_WHISPER, "whisper, as it was named");
+    CHECK(ph_prop_of(PCAT_ATTACK, "Bluetooth spam") == PH_PROP_SPAM, "spam");
+    CHECK(ph_prop_of(PCAT_ATTACK, "Twin: Bluetooth Cafe ch1") == PH_PROP_TWIN,
+          "a network called Bluetooth is not spam");
     CHECK(ph_prop_of(PCAT_ATTACK, "somebody else's radio") == PH_PROP_TOOLBOX, "a foreign radio");
     CHECK(ph_prop_of(PCAT_ATTACK, "something new") == PH_PROP_ATTACK, "an attack with no picture of its own");
     CHECK(ph_prop_of(PCAT_ATTACK, NULL) == PH_PROP_ATTACK, "no name: the mast");
@@ -1571,6 +1607,90 @@ static void test_the_keeper_says_something_useful(void)
     }
 }
 
+/* THE HOLD RING keeps to the glass and off what is always drawn at the rim:
+ * the battery's arc (330 to 30 degrees), the place dots, home's clock. */
+static void test_the_hold_ring_keeps_clear(void)
+{
+    printf("\n== halo: the hold ring is on the glass, touches nothing, and glides\n");
+    const int in = PR_SAFE_R - PH_HOLD_HALO_PX / 2;
+    for (unsigned side = 0; side < 2; side++) {
+        for (int up = 0; up <= (int)PH_HOLD_SPAN_DEG; up++) {
+            const float d = ph_hold_bearing(side, (float)up);
+            const pr_point_t p = pr_polar(PH_HOLD_R, d);
+            const int x = p.x - PR_CX, y = p.y - PR_CY;
+            CHECK(d >= 34.0f && d <= 326.0f, "%d up is on the battery (%.0f)", up, (double)d);
+            CHECK(x * x + y * y <= in * in, "%d up is off the glass at %d,%d", up, x, y);
+            CHECK(!(y > 178 && x > -82 && x < 82), "%d up is on the clock", up);
+        }
+    }
+    CHECK(PH_HOLD_QUIET_MS >= 200u, "a tap would flicker");
+    CHECK(ph_hold_head(PH_HOLD_FULL) == PH_HOLD_SPAN_DEG && ph_hold_head(0) == 0.0f,
+          "the heads arrive as the hold fires");
+    for (int v = 0; v <= PH_HOLD_FULL; v++) {
+        const float h = ph_hold_head(v);
+        CHECK(v == 0 || (h > ph_hold_head(v - 1) && h - ph_hold_head(v - 1) < 0.3f),
+              "a head jumps or turns back at %d", v);
+        /* Outside the tail nothing changes: it is all a frame repaints. */
+        for (unsigned k = 0; k < PH_HOLD_SIDE; k++) {
+            const ph_hold_dot_t r = ph_hold_rest(k, v);
+            if (v == 0 || r.up >= h) {
+                CHECK(r.px == 0, "light %u is lit before the head at %d", k, v);
+            } else if (h - r.up >= PH_HOLD_TAIL_DEG) {
+                CHECK(r.opa == 190u && r.px == 6u, "light %u moves behind the tail at %d", k, v);
+            }
+        }
+        for (unsigned j = 0; j < PH_HOLD_BEADS; j++) {
+            const ph_hold_dot_t b = ph_hold_bead(j, v);
+            CHECK(b.px == 0 || (b.up <= h && h - b.up < PH_HOLD_TAIL_DEG && b.up >= 0.0f &&
+                                b.px <= PH_HOLD_HALO_PX && b.px % 2u == 0u),
+                  "bead %u strays at %d", j, v);
+        }
+    }
+}
+
+/* THE TOUR IS LEFT BY FINISHING IT. It used to be ended for good by the very
+ * tap and hold it was teaching. */
+static void test_the_tour_waits_for_the_gesture_it_teaches(void)
+{
+    printf("\n== halo: the tour waits for the gesture it teaches\n");
+    const unsigned n = 8u;
+    for (unsigned s = 1; s < n; s++) {
+        for (int want = PH_TOUR_TAP; want <= PH_TOUR_PULL; want++) {
+            const ph_tour_do_t w = (ph_tour_do_t)want;
+            CHECK(ph_tour_next(s, n, w, w, false) == s + 1u, "step %u: doing it", s);
+            CHECK(ph_tour_next(s, n, w, PH_TOUR_ON, true) == s + 1u, "the edge goes on");
+            CHECK(ph_tour_next(s, n, w, PH_TOUR_BACK, false) == s - 1u, "and back");
+            CHECK(ph_tour_next(s, n, w, PH_TOUR_OTHER, false) == s, "nothing else moves it");
+            for (int did = PH_TOUR_TAP; did <= PH_TOUR_PULL; did++) {
+                if (did == want || did == PH_TOUR_SIDE) continue;
+                CHECK(ph_tour_next(s, n, w, (ph_tour_do_t)did, false) == s,
+                      "step %u wants %d and %d moved it", s, want, did);
+            }
+        }
+    }
+    /* Every line whole on the glass, measured as it is drawn: set with the
+     * device's own apostrophes, which are three bytes to the fit. */
+    for (unsigned s = 0; s < PH_TOUR_STEPS; s++) {
+        const ph_tour_step_t *st = ph_tour_step(s);
+        const struct { const char *s; ps_type_t t; int16_t y; } ln[] = {
+            { st->title, PS_TYPE_TITLE, PS_Y_GUIDE_TITLE },
+            { st->line1, PS_TYPE_BODY, PS_Y_GUIDE_L1 },
+            { st->line2, PS_TYPE_BODY, PS_Y_GUIDE_L2 },
+            { st->hint, PS_TYPE_LABEL, PS_Y_GUIDE_HINT },
+        };
+        for (unsigned i = 0; i < 4u; i++) {
+            char set[96];
+            ps_typeset(ln[i].s, set, sizeof set);
+            const unsigned cap = ps_capacity(ln[i].t, ln[i].y, PR_SAFE_R);
+            CHECK(strlen(set) <= cap, "step %u: \"%s\" is cut at %u", s + 1u, ln[i].s, cap);
+        }
+    }
+    CHECK(ph_tour_next(0u, n, PH_TOUR_TAP, PH_TOUR_HOLD, false) == n, "a hold skips, at first");
+    CHECK(ph_tour_next(0u, n, PH_TOUR_TAP, PH_TOUR_BACK, false) == 0u, "nothing before one");
+    CHECK(ph_tour_next(3u, n, PH_TOUR_HOLD, PH_TOUR_SIDE, true) == 4u, "swiping on goes on");
+    CHECK(ph_tour_next(n, n, PH_TOUR_TAP, PH_TOUR_BACK, false) == n, "over is over");
+}
+
 /* THE CHECK PAGE IS BUILT FROM THIS TABLE, SO THE TABLE HAS TO FIT IT.
  *
  * A title that needs shrinking, or a sentence that needs a fifth line, is
@@ -1599,8 +1719,11 @@ static void test_every_check_has_plain_words_that_fit(void)
         /* ...and the sentence in the card's four lines of 26, so a quiet
          * check never has to turn a page to say what it is. */
         char lines[6][32];
-        const unsigned n = ps_wrap(c->looks_for, 26, &lines[0][0], 6, 32);
+        const unsigned n = ps_wrap_even(c->looks_for, 26, &lines[0][0], 6, 32);
         CHECK(n >= 1u && n <= 4u, "%s: the sentence takes %u lines", c->id, n);
+        /* Never a last line with one short word on it. */
+        CHECK(n && strlen(lines[n - 1u]) >= 8u, "%s: ends on \"%s\"", c->id,
+              n ? lines[n - 1u] : "");
         /* It speaks as the keeper, to a person. */
         CHECK(c->looks_for[0] == 'I' || strncmp(c->looks_for, "Walk", 4) == 0,
               "%s: in the keeper's voice", c->id);
@@ -1608,7 +1731,7 @@ static void test_every_check_has_plain_words_that_fit(void)
     }
     /* Every kind of attack that has its own picture has its own
      * instruction, and it fits the card without turning a page. */
-    for (unsigned k = PH_PROP_DEAUTH; k <= PH_PROP_WHISPER; k++) {
+    for (unsigned k = PH_PROP_DEAUTH; k <= PH_PROP_SPAM; k++) {
         const char *adv = ph_attack_advice((ph_prop_t)k);
         CHECK(adv && *adv, "attack picture %u has its own instruction", k);
         if (!adv) continue;
@@ -2412,8 +2535,26 @@ static void test_a_busy_lens_does_not_empty_its_page(void)
     CHECK(ph_list_hold_take(NULL, 0, true), "no state is no hold");
 }
 
+static void test_halo_who_may_interrupt(void)
+{
+    banner("halo: a sure attack interrupts, and so does Bluetooth spam");
+    static const char *const others[] = { "wifi.watch", "wifi.mirage", "wifi.karma",
+        "wifi.twin", "wifi.squall", "wifi.harvest", "wifi.sentinel", "mic.whisper" };
+    for (unsigned i = 0; i < sizeof others / sizeof others[0]; i++) {
+        CHECK(!ph_attack_interrupts(PH_CONF_MED, others[i]), "%s: possible waits", others[i]);
+        CHECK(ph_attack_interrupts(PH_CONF_HIGH, others[i]), "%s: sure does not", others[i]);
+        CHECK(strstr(ph_attack_stopped(others[i]), "network") != NULL, "%s", others[i]);
+    }
+    CHECK(ph_attack_interrupts(PH_CONF_MED, "rf.rival"), "spam interrupts as possible");
+    CHECK(!ph_attack_interrupts(PH_CONF_LOW, "rf.rival"), "but not on a weak sign");
+    CHECK(!ph_attack_interrupts(PH_CONF_MED, NULL), "nor from nobody");
+    CHECK(strstr(ph_attack_stopped("rf.rival"), "Bluetooth") != NULL,
+          "and its card does not talk about a network");
+}
+
 void test_halo(void)
 {
+    test_halo_who_may_interrupt();
     test_the_list_cards_follow_the_glass();
     test_a_busy_lens_does_not_empty_its_page();
     test_a_lens_row_fits_the_card_it_is_drawn_on();
@@ -2446,10 +2587,13 @@ void test_halo(void)
     test_the_keeper_blinks_only_when_calm();
     test_a_way_in_is_played_once_and_says_the_same_thing();
     test_motion_is_held_long_enough_to_be_drawn();
+    test_no_mood_sits_still();
     test_a_scene_ends_on_a_whole_frame();
     test_the_splash_wakes_once_and_then_waves();
     test_a_hop_is_for_a_leap_and_nothing_else();
     test_the_keeper_fits_the_room();
     test_the_keeper_says_something_useful();
     test_every_check_has_plain_words_that_fit();
+    test_the_hold_ring_keeps_clear();
+    test_the_tour_waits_for_the_gesture_it_teaches();
 }

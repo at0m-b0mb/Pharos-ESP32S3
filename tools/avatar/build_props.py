@@ -579,6 +579,27 @@ def p_whisper(m, c):
 # gets the plainest object that says what the check DOES. None is an attack,
 # so none is red: ivory, brass, and the green and gold of a thing at work.
 
+def p_spam(m, c):
+    """Bluetooth spam: a phone buried in popups, the front one wearing the
+    Bluetooth rune."""
+    box("slab", (0, 0, 0), (1.15, 0.16, 2.1), m.graphite, c, bevel=0.09)
+    box("screen", (0, -0.085, 0), (1.0, 0.02, 1.92), m.screen, c, bevel=0.02)
+    for x, y, z, turn in ((-0.42, -0.24, 0.62, -9), (0.46, -0.36, -0.62, 8)):
+        box("popup", (x, y, z), (1.0, 0.06, 0.52), m.ivory, c, rot=(0, turn, 0), bevel=0.05)
+        box("line", (x + 0.08, y - 0.04, z + 0.08), (0.56, 0.02, 0.07), m.ink, c,
+            rot=(0, turn, 0), bevel=0.005)
+        box("line2", (x + 0.02, y - 0.04, z - 0.09), (0.38, 0.02, 0.07), m.steel, c,
+            rot=(0, turn, 0), bevel=0.005)
+    blue = principled("bt_blue", "#1E6BFF", rough=0.35, coat=0.6,
+                      emit="#1E6BFF", emit_w=0.35)
+    cyl("badge", (0.06, -0.52, 0.04), 0.56, 0.1, blue, c, rot=(90, 0, 0), bevel=0.02)
+    x, y, z = 0.06, -0.6, 0.04
+    wire("rune", [(x - 0.19, y, z + 0.18), (x + 0.19, y, z - 0.18), (x, y, z - 0.38),
+                  (x, y, z + 0.38), (x + 0.19, y, z + 0.18), (x - 0.19, y, z - 0.18)],
+         0.045, m.led_white, c)
+    group(c, rot=(-6, 0, -14), loc=(0, 0, 0))
+
+
 def p_census(m, c):
     """Weak networks: an access point, and beside it a padlock standing
     open."""
@@ -822,6 +843,7 @@ PROPS = {
     "harvest": p_harvest,
     "changed": p_changed,
     "whisper": p_whisper,
+    "spam": p_spam,
     "census": p_census,
     "ward": p_ward,
     "roster": p_roster,

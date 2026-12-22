@@ -575,7 +575,7 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
 #else
         const bool prompt = (touched && s_paints == paints_before) || s_paint_owed;
 #endif
-        if (since_paint >= 100 || prompt) {
+        if ((since_paint >= 100 || prompt) && !pharos_hud_holding()) {
             since_paint = 0;
             if (now >= s_splash_until_us) {
                 const uint32_t missed = s_paint_misses;

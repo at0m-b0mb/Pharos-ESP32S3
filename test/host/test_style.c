@@ -792,6 +792,17 @@ void test_style(void)
               small[0]);
 
         /* Degenerate inputs must not write anything. */
+        /* Evenly: the same number of lines, no word lost, no line longer
+         * than the greedy cap, and the last not left with a scrap. */
+        n = ps_wrap_even("I compare this place with the last time you swept it.",
+                         26, &out[0][0], NL, SZ);
+        CHECK(n == 3u && strcmp(out[2], "it.") != 0, "even: %u lines, last \"%s\"", n, out[2]);
+        n = ps_wrap_even("one two", 26, &out[0][0], NL, SZ);
+        CHECK(n == 1u && strcmp(out[0], "one two") == 0, "one line is left alone");
+        CHECK(ps_wrap_even("supercalifragilisticexpialidocious", 10, &small[0][0], 2, 12) ==
+              ps_wrap("supercalifragilisticexpialidocious", 10, &small[0][0], 2, 12),
+              "a word too long is ps_wrap's to cut");
+        CHECK(ps_wrap_even(NULL, 40, &out[0][0], NL, SZ) == 0, "even: NULL text");
         CHECK(ps_wrap(NULL, 40, &out[0][0], NL, SZ) == 0, "NULL text");
         CHECK(ps_wrap("", 40, &out[0][0], NL, SZ) == 0, "empty text");
         CHECK(ps_wrap("x", 0, &out[0][0], NL, SZ) == 0, "a zero cap");

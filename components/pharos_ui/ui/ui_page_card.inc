@@ -34,6 +34,18 @@ static void age_str(uint64_t now, uint64_t then, char *b, size_t cap)
     }
 }
 
+/* An attack from a watch with no clock on its frames is over when nothing
+ * is hot any more; then its card's tap clears it, and says so. */
+static bool card_clears(uint64_t now)
+{
+    if (s_item < 0 || (unsigned)s_item >= s_sight.n ||
+        s_sight.it[s_item].cat != PCAT_ATTACK || s_sight.it[s_item].acked) {
+        return false;
+    }
+    const int wi = attack_watch_of(s_item);
+    return !(wi >= 0 && s_tower.w[wi].hostile_us) && !tower_still_hot(now);
+}
+
 static void paint_card(void)
 {
     if (s_item < 0 || (unsigned)s_item >= s_sight.n) {
@@ -121,12 +133,13 @@ static void paint_card(void)
                 dur_str(attack_quiet_s(wi, now), quiet, sizeof quiet);
                 snprintf(kicker, sizeof(kicker), "STOPPED");
                 snprintf(when, sizeof(when), "quiet %s" UI_DOT "lasted %s", quiet, dur);
-                explain = "The attack has stopped. It may come back, so stay "
-                          "off this network a while. Tap me to clear.";
+                explain = ph_attack_stopped(s_item_src[s_item]);
                 hint = "tap me to clear";
                 rgb = PS_WARN;
                 mood_lv = 1u;
             }
+        } else if (card_clears(now)) {
+            hint = "tap: clear it" UI_DOT "swipe up: more";
         }
     }
     /* A drill's finding says so, on the pill and under the text, whatever
@@ -376,7 +389,9 @@ static unsigned check_facts(const pharos_lens_t *l,
     }
     n = fact_add(n, "CHECKED BY", UI_DIM_RGB, "%s" UI_DOT "%s", l->name,
                  l->purpose ? l->purpose : l->summary);
-    if (check_paused_others(l)) {
+    /* The page before this one says it in words. Here it fills a gap on the
+     * page if there is one, and never opens a page of its own to say it. */
+    if (check_paused_others(l) && (n % PHAROS_HUD_ROWS) != 0u) {
         n = fact_add(n, "OTHER CHECKS", PS_WARN,
                      "paused while this page is open");
     }

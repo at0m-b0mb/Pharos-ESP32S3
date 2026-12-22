@@ -524,6 +524,13 @@ static void paint_home(void)
             snprintf(plain, sizeof(plain), "nothing found yet");
         }
     }
+    if (sum.latched_index >= 0 && !psg_worst(&s_sight, filter)) {
+        const ptw_watch_t *lw = &s_tower.w[sum.latched_index];
+        const ph_check_t *ck = ph_check_of(lw->id);
+        char ago[16];
+        dur_str(sum.latched_age_s, ago, sizeof ago);
+        snprintf(plain, sizeof(plain), "%s, %s ago", ck ? ck->title : lw->name, ago);
+    }
     if (first_look) {
         snprintf(plain, sizeof(plain), "first look: %u of %u done", first_done, first_total);
     }
@@ -549,6 +556,7 @@ static void paint_home(void)
     {
         const psg_item_t *worst = psg_worst(&s_sight, filter);
         static char say2[40];
+        s_home_clears = false;
         if (!s_fence_ok) {
             snprintf(say2, sizeof(say2), "receive-only not proven");
         } else if (!s_tower_on && s_tower.n) {
@@ -559,7 +567,14 @@ static void paint_home(void)
         } else if (first_look) {
             snprintf(say2, sizeof(say2), "give me a minute");
         } else if (attack_stopped) {
-            snprintf(say2, sizeof(say2), "press the middle to clear");
+            snprintf(say2, sizeof(say2), "tap me to clear it");
+            s_home_clears = true;
+        } else if (sum.latched_index >= 0 && (!worst || worst->cat != PCAT_ATTACK) &&
+                   !tower_still_hot(now)) {
+            /* A check that raised its voice and has gone quiet, with no
+             * attack to open: which one and when is the line above. */
+            snprintf(say2, sizeof(say2), "tap me to clear it");
+            s_home_clears = true;
         } else if (worst) {
             snprintf(say2, sizeof(say2), "%s", ph_todo_for_find(worst->cat, worst->name));
         } else if (sum.latched_index >= 0) {

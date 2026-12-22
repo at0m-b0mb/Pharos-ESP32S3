@@ -169,25 +169,26 @@ static void paint_family(void)
         if (at >= n) break;
         const pharos_lens_t *l = pharos_lens_find(k_modes[s_fam].members[at]);
         if (!l) break;
-        char nm[16];
-        unsigned j = 0;
-        for (; l->name[j] && j + 1 < sizeof nm; j++) {
-            nm[j] = (char)((l->name[j] >= 'a' && l->name[j] <= 'z') ? l->name[j] - 32
-                                                                   : l->name[j]);
-        }
-        nm[j] = '\0';
         uint8_t lv;
         member_reading(l, band[k], sizeof band[k], age[k], sizeof age[k], &lv, now);
         const bool off = (strcmp(band[k], "not watching") == 0);
-        /* Running: NAME over its verdict. Not running: NAME over what it
-         * looks for, so the row says what a tap would start. Both fit the
-         * row; "NAME - purpose" on one line was cut mid-word. */
-        snprintf(kick[k], sizeof kick[k], "%s", nm);
-        if (off) {
-            snprintf(band[k], sizeof band[k], "%.23s", l->purpose ? l->purpose : l->summary);
+        /* THE QUESTION IT ANSWERS, LARGE; WHAT IT SAYS NOW, SMALL.
+         *
+         * The row led with the detector's code name - HARVEST, SQUALL - and
+         * the page it opened was headed "Password grab": nobody could find a
+         * check from here without having learned the names. A tool has no
+         * such question and keeps its own name, over what it is for. */
+        const ph_check_t *ck = ph_check_of(l->id);
+        const char *say = !off ? band[k]
+                        : ck   ? "off"
+                               : (l->purpose ? l->purpose : l->summary);
+        unsigned j = 0;
+        for (; say[j] && j + 1u < sizeof kick[k]; j++) {
+            kick[k][j] = (say[j] >= 'a' && say[j] <= 'z') ? (char)(say[j] - 32) : say[j];
         }
+        kick[k][j] = '\0';
         rows[k].kicker = kick[k];
-        rows[k].name = band[k];
+        rows[k].name = ck ? ck->title : l->name;
         rows[k].age = age[k];
         rows[k].rgb = off ? pharos_theme()->dimmer : ps_alert_colour(lv);
     }

@@ -17,11 +17,16 @@ static void paint_guide(void)
     theme_sync();
     batt_apply();
     {
-        /* A copy, so the narrating keeper can be animated without the table
-         * ceasing to be const. */
-        struct pharos_hud_guide g = k_guide[s_guide_step < GUIDE_STEPS ? s_guide_step : 0];
-        g.mood = (uint8_t)ph_mood_frame((ph_mood_t)g.mood,
-                                        (uint32_t)(esp_timer_get_time() / 1000));
+        const unsigned at = s_guide_step < GUIDE_STEPS ? s_guide_step : 0u;
+        const ph_tour_step_t *t = ph_tour_step(at);
+        const struct pharos_hud_guide g = {
+            .step = at, .total = GUIDE_STEPS,
+            .title = t->title, .line1 = t->line1, .line2 = t->line2,
+            .hint = t->hint, .teaches = (uint8_t)t->teaches,
+            .anim = (pharos_guide_anim_t)k_guide[at].anim,
+            .mood = (uint8_t)ph_mood_frame((ph_mood_t)k_guide[at].mood,
+                                           (uint32_t)(esp_timer_get_time() / 1000)),
+        };
         pharos_hud_guide(&g);
     }
     pharos_bsp_display_unlock();
@@ -59,35 +64,35 @@ void pharos_ui_guide_start(void)
     s_view = VIEW_GUIDE;
 }
 
-/* Left/right walk it, the centre finishes it. Returns true when the guide
- * consumed the press, which keeps every other view's handling untouched. */
+/* Each step is finished by the gesture it teaches; the edges (and the BOOT
+ * button) go on and back. Handed the gesture before a swipe is folded into
+ * an edge tap, because here the two are different answers. Returns true when
+ * the guide consumed it, which keeps every other view's handling untouched. */
 static bool guide_nav(pharos_nav_t what)
 {
     if (s_view != VIEW_GUIDE) {
         return false;
     }
+    ph_tour_do_t did = PH_TOUR_OTHER;
     switch (what) {
-    case PHAROS_NAV_NEXT:
-        if (s_guide_step + 1u < GUIDE_STEPS) {
-            s_guide_step++;
-        } else {
-            guide_mark_seen();
-            go_home();
-        }
-        return true;
-    case PHAROS_NAV_PREV:
-        if (s_guide_step) {
-            s_guide_step--;
-        }
-        return true;
+    case PHAROS_NAV_NEXT:       did = PH_TOUR_ON; break;
+    case PHAROS_NAV_PREV:       did = PH_TOUR_BACK; break;
+    case PHAROS_NAV_SWIPE_NEXT:
+    case PHAROS_NAV_SWIPE_PREV: did = PH_TOUR_SIDE; break;
     case PHAROS_NAV_SELECT:
-    case PHAROS_NAV_HOME:
-    case PHAROS_NAV_DETAIL:
-    default:
-        /* Anything else leaves. Somebody who already knows the device should
-         * not have to walk nine screens to get out of the tutorial. */
+    case PHAROS_NAV_DETAIL:     did = PH_TOUR_TAP; break;
+    case PHAROS_NAV_HOME:       did = PH_TOUR_HOLD; break;
+    case PHAROS_NAV_PULL_DOWN:  did = PH_TOUR_PULL; break;
+    default: break;
+    }
+    const unsigned at = s_guide_step < GUIDE_STEPS ? s_guide_step : 0u;
+    s_guide_step = ph_tour_next(at, GUIDE_STEPS,
+                                ph_tour_step(at)->teaches, did,
+                                what == PHAROS_NAV_SWIPE_NEXT);
+    if (s_guide_step >= GUIDE_STEPS) {
+        s_guide_step = 0;
         guide_mark_seen();
         go_home();
-        return true;
     }
+    return true;
 }

@@ -291,6 +291,7 @@ typedef enum {
     PHAROS_GUIDE_ANIM_HOLD,    /* a press that expands: long-press  */
     PHAROS_GUIDE_ANIM_VERDICT, /* the four colours, named           */
     PHAROS_GUIDE_ANIM_RING,    /* the home ring of watch dots       */
+    PHAROS_GUIDE_ANIM_PULL,    /* a fingertip drawn down the glass  */
     PHAROS_GUIDE_ANIM_CHIPS,   /* the evidence chips lighting       */
 } pharos_guide_anim_t;
 
@@ -304,6 +305,7 @@ struct pharos_hud_guide {
     pharos_guide_anim_t anim;
     uint8_t mood;     /* ph_mood_t of the narrating keeper, on the steps
                        * with no demonstration (anim NONE)          */
+    uint8_t teaches;  /* ph_tour_do_t: the gesture that finishes it  */
 };
 
 /* Draw one step. Safe to call every repaint: the animations are owned by LVGL
@@ -435,6 +437,11 @@ void pharos_hud_splash(const char *version, bool fence_clean);
 #define PHAROS_HUD_FX_FLOAT  0x10u /* the keeper's slow float             */
 #define PHAROS_HUD_FX_DIP    0x20u /* pages changing in the dark          */
 void pharos_hud_fx_off(uint32_t mask);
+/* The hold ring, to look at: a height (ph_hold_head), or below
+ * zero to play it through. The caller holds the display lock. */
+void pharos_hud_hold_show(int v);
+/* The hold's comets are climbing: do not repaint the page under them. */
+bool pharos_hud_holding(void);
 void pharos_hud_toast(const char *msg);
 /* Housekeeping for a page nobody is repainting (the drawer): times out the
  * toast. Call with the display lock held. */

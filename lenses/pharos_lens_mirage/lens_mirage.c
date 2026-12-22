@@ -350,7 +350,7 @@ static bool k_mirage_display(struct pharos_lens_display *o)
              : 0u;
     snprintf(o->big, sizeof(o->big), "%u", v.score);
     snprintf(o->band, sizeof(o->band), "%s", pf_band_name(v.band));
-    snprintf(o->detail, sizeof(o->detail), "%u names  ceil %u",
+    snprintf(o->detail, sizeof(o->detail), "%u names, score can reach %u",
              (unsigned)v.distinct_ssids, v.ceiling);
     snprintf(o->advice, sizeof(o->advice), "%s", pf_advice(&v));
     o->score = v.score; o->ceiling = v.ceiling; o->has_score = true;

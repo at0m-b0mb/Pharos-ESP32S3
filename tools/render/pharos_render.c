@@ -1383,10 +1383,10 @@ static void guide_frame(const char *name, unsigned step, unsigned total,
 
 static void screen_guide_sides(void)
 {
-    guide_frame("guide_sides", 1, 9, "Change tool",
-                "Tap the left or right edge",
-                "to move through the tools.",
-                "try it, this page waits");
+    guide_frame("guide_sides", 1, 8, "Look around",
+                "Swipe left or right",
+                "to change places.",
+                "try it now");
     /* the zone, and the fingertip travelling between the two of them */
     roundrect(PR_CX - 195, PR_CY - 100, 110, 200, 24, "#0E2630");
     dot(PR_CX - 140, PR_CY, 27, "#2F7C8C");
@@ -1395,13 +1395,13 @@ static void screen_guide_sides(void)
 
 static void screen_guide_verdict(void)
 {
-    guide_frame("guide_verdict", 5, 9, "The colour key",
-                "Every screen uses these four.",
-                "You may stop at the colour.",
-                "right side to go on");
+    guide_frame("guide_verdict", 5, 8, "Colours",
+                "My lamp and words",
+                "use these four.",
+                "tap to go on");
     static const char *col[4] = { C_GREEN, C_AMBER, C_ORANGE, C_RED };
-    static const char *mean[4] = { "nothing to do", "worth knowing",
-                                   "one real finding", "act on this" };
+    static const char *mean[4] = { "all quiet", "worth a look",
+                                   "take care", "act on this" };
     for (unsigned i = 0; i < 4; i++) {
         const int dy = -58 + (int)i * 46;
         roundrect(PR_CX - 134, PR_CY + dy - 17, 44, 34, 10, col[i]);

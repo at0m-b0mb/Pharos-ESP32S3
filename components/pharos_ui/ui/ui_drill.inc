@@ -251,8 +251,11 @@ static void drill_clear_now(void)
     if (any) {
         ptw_acknowledge(&s_tower);
     }
-    /* A drill's card still on the glass goes with it. */
-    if (s_view == VIEW_ALERT || s_view == VIEW_ITEM) {
+    /* A drill's card still on the glass goes with it - and so does the page
+     * behind the card, which was left up: a swipe back from it opened the
+     * card of a finding that had just been wiped, with the drill's mark gone
+     * (photographed 2026-12-22). */
+    if (s_view == VIEW_ALERT || s_view == VIEW_ITEM || s_view == VIEW_TECH) {
         s_item = -1;
         s_view = VIEW_HOME;
     }

@@ -31,7 +31,7 @@ A check you open by hand pauses the ring. Left alone for two minutes it goes bac
 The rule lives in one place in the firmware and is short:
 
 1. Only two kinds of finding can interrupt: an **attack** and a **tracker**.
-2. An attack interrupts only at HIGH confidence, which means its detector latched at ALARM. A detector that peaked at elevated files a **POSSIBLE ATTACK**, which waits on the front page.
+2. An attack interrupts only at HIGH confidence, which means its detector latched at ALARM. A detector that peaked at elevated files a **POSSIBLE ATTACK**, which waits on the front page. Bluetooth spam (`rf.rival`) is the one exception: it is filed as possible and interrupts anyway, once the detector's own scan has confirmed it.
 3. Only nine detectors can file an attack at all (table below). The rest can never produce one, whatever they read.
 4. A tracker interrupts only as "*kind* following you", which Vigil files at HIGH. "*kind* nearby" is filed at LOW and is hidden by the default filter (MEDIUM).
 5. Each finding is announced once. It is announced again if its confidence rises, or if a closed episode starts again. An episode is closed when the detector has heard none of the frames it counts for 15 seconds and its reading has come back below elevated; the next rise is a new episode, announced and graded on its own evidence even if it scores no higher than the last one. An attack that is simply still going on, or a standing finding heard again when the radio comes back to its channel, is not announced twice. **What I found** holds 32 entries. When it is full, a new finding displaces the longest-unheard entry of a lesser kind, or of its own kind if that one has been acknowledged or is graded less surely; a tracker graded "following you" is therefore never turned away by a book full of tags that were merely nearby.
@@ -49,7 +49,7 @@ Attack interrupts play the alarm chime; tracker interrupts play the softer "susp
 | Squall | `the band is jammed` | As a possible attack only: see Squall's limits (off by default) |
 | Whisper | `a silent tracking tone` | Yes (off by default) |
 | Sentinel | `this site has changed` | No: tops out at elevated, so a possible attack only |
-| Rival | `somebody else's radio` | No: tops out at elevated, so a possible attack only |
+| Rival | `Bluetooth spam` | No: tops out at elevated, so a possible attack only |
 
 Detectors that **never interrupt**: Census, Roster, Probe, Ward, Spectrum, Footprint, Sentinel and Rival, plus the pages that are not watches (Locate, Aegis, Survey, System, Ring). Ward is the one to note: it runs the deauthentication engine against a single network and can read ALARM on the ring, but it is not in the attack table, so it shows as a row in **What I found** and does not bring up a card.
 
@@ -62,7 +62,7 @@ Detectors that **never interrupt**: Census, Roster, Probe, Ward, Spectrum, Footp
 | `WORTH A LOOK` | A camera, tool, leak or similar finding |
 | `TAKE CARE` | A possible attack, or a tracker |
 | `ACT ON THIS` | An attack at HIGH confidence |
-| `ATTACK OVER` | The attack has been quiet for 15 seconds; press the middle to clear |
+| `ATTACK OVER` | The attack has been quiet for 15 seconds; tap the keeper to clear |
 | `NOT WATCHING` | The ring is paused; tap to start |
 
 If the transmit fence cannot be verified the page says `FENCE UNVERIFIED` / `receive-only not proven`.

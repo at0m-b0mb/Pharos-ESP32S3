@@ -413,9 +413,8 @@ static bool k_harvest_display(struct pharos_lens_display *o)
      * been caught by the association family - three zeros under a SUSPECTED
      * headline, which reads as a device that has broken rather than one that
      * has found something. */
-    snprintf(o->detail, sizeof(o->detail), "joined %u/%u  pmkid %u  ceil %u",
-             (unsigned)v.touch_and_go, (unsigned)v.assoc_reqs,
-             (unsigned)v.pmkid_orphans, v.ceiling);
+    snprintf(o->detail, sizeof(o->detail), "%u of %u joins unused, can reach %u",
+             (unsigned)v.touch_and_go, (unsigned)v.assoc_reqs, v.ceiling);
     /* When nothing is wrong, the most useful thing this lens can say is that
      * the clientless attack does not work here - which is a result, not an
      * absence. Only when there is no louder finding to report. */

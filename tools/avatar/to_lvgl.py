@@ -71,7 +71,16 @@ MOODS = ["calm", "blink", "happy", "curious", "wary", "alarm", "sleepy",
          "bub_1", "bub_2", "bub_3", "bub_4", "bub_5", "bub_6",
          "sneeze_1", "sneeze_2", "sneeze_3",
          "beam_l2", "beam_fl2", "beam_fr2", "beam_r2",
-         "flag_a", "flag_b", "flag_c", "flag_d"]
+         "flag_a", "flag_b", "flag_c", "flag_d",
+         # Life in every mood (build_avatar.py, "worth a look" and "more life").
+         "cur_l", "cur_r", "cur_blink", "cur_q1", "cur_q3",
+         "search_1", "search_2", "search_3", "search_4", "wary_up",
+         "wary_sh1", "wary_sh2", "wary_blink", "alarm_l", "alarm_r",
+         "alarm_ex", "alarm_ex2", "sleepy_out", "sleepy_nod", "snore_1",
+         "snore_2", "snore_3", "cheer_l", "cheer_r", "dance_1",
+         "dance_2", "dance_3", "dance_4", "juggle_1", "juggle_2",
+         "juggle_3", "juggle_4", "star_1", "star_2", "star_3",
+         "star_4"]
 # THE LANTERN HAS NO ARMS, so it has no signal flags. For those frames it
 # shows ones it already has - it looks about, and smiles - which costs no
 # flash, and is why its table has an entry for every mood all the same.

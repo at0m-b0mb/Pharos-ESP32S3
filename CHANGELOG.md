@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+**Finding your way takes fewer rules.** Press and hold goes home from any
+page in one go; from a few pages down it used to take several. While you
+hold, two comets climb the rim from its foot, one up each side, laying a
+trail of small lights, and meet the top as the hold is made; let go and they
+fall back the way they came. The lantern's own page never draws them: there
+is nowhere to go back to from there. Swipe up and down turns the pages of a
+page that has more than one. Swipe right goes back: a check returns to the
+sheet it was opened from, on the page you left. Tapping the glass outside
+the cards works as tapping the card does.
+
+**The keeper is alive in every mood, not only the quiet one.** Worth a look
+was two poses, 1.2 s apart, with a question mark the edge of the picture cut
+in half. Now it wonders, looks about, gets out a magnifying glass and
+searches through it, one eye enormous. Wary looks overhead and shivers. An
+alarm waves its arms and shows an exclamation mark, the lamp's flare
+unchanged at twice a second. Asleep it breathes, nods, and blows a bubble at
+its nose; the all-clear sways. The quiet room has three more scenes: a dance
+to its headphones, juggling, and a shooting star. Thirty-six new pictures
+for each keeper, and one redrawn. The website's film of the
+quiet room showed the wrong scene under some of its captions, and is put right.
+
+**The tour is done, not read.** Each step asks for a gesture and moves on
+when you make it. A press that is not the one asked for does nothing, and
+a swipe to either side still leafs through. Its lines are checked on the
+computer for fitting the glass: one had shipped cut off mid-word.
+
+**Tapping the keeper does what the page says it will.** It clears only while
+the home page is offering to clear. With an attack you have not looked at,
+it opens that attack's card, and otherwise What I found.
+
+**Bluetooth spam that stops and starts again is a second attack.** The
+detector never told the watch ring when it had last heard the spam, so the
+first run was never over: a second one, as strong as the first, changed
+nothing on the glass until somebody cleared the finding. The front page now
+says ATTACK OVER once the spam has been quiet for fifteen seconds, and a new
+run is dated and shown afresh. On the board, two pairing-spam drills half a
+minute apart: over was said 17 s after the first ended, and the second was
+called 16 s after it began.
+
+**Bluetooth spam sounds the alarm and brings its card up.** It is still shown
+in orange, as a possible attack, but no longer waits on the front page to be
+noticed. A second run does it again. Its card, once it stops, says to keep
+Bluetooth off, where it said to stay off "this network".
+It is called "Bluetooth spam", where it was "somebody else's radio", with a
+picture of its own and advice that says what is being done.
+
+**A place's sheet names its checks by what they look for.** "Password grab"
+and "Copycat network", with what each says now above it, where the row led
+with the detector's code name.
+
+**Lines on a card are broken evenly,** where the last word used to sit alone
+under a full line. Several checks also name the control to tap, and say
+"no name heard yet" where they showed a blank.
+
 **A check's numbers, and every tool, are drawn on the cards the rest of the
 device uses.** The rows behind a check, and the pages of System, Ring,
 Survey, Aegis and Footprint, were the last page left from the face before
@@ -36,13 +90,13 @@ moth comes to the lamp and circles it six times. It blows soap bubbles and
 laughs when one bursts. It sneezes, twice. The lighthouse signals with a
 flag in each hand; the lantern, which has no arms, looks about and smiles
 instead. The beam it sweeps passes through nine bearings where it had five.
-A scene still comes every 25 seconds, and a round of them is now ten scenes
-and a little over four minutes where it was five scenes and two minutes. The
+A scene begins about every 17 seconds where it was every 25, and a round of
+them is now ten scenes in a little under three minutes. The
 pictures are new Blender renders, 31 for the lighthouse and 27 for the
 lantern, and take 0.71 MB of flash: the image is 5.17 MB of its 7 MB. None
 of them changes the colour of the lamp, which is still the verdict, and a
 scene plays only while the room is quiet. Measured on the board over a full
-round with the lighthouse: the glass is redrawn 46 times a second whether a
+round with the lighthouse, at the earlier pace of one every 25 seconds: the glass is redrawn 46 times a second whether a
 scene is playing or not, the slowest redraw took 17 ms, none of 2,250 paints
 was missed, and the radio dropped nothing.
 
