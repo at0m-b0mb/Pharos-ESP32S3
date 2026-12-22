@@ -106,3 +106,43 @@ void pharos_hud_browse(const char *name, const char *summary, const char *team,
     set_arc_rgb(s_b_rim, rgb ? rgb : C_ACCENT);
     set_text(s_b_go_txt, "START");
 }
+
+/* ---- building it ------------------------------------------------------ */
+
+/* The answer to "I don't know what this device does". You read what a
+ * tool is for BEFORE you start it, so this page leads with plain English
+ * and keeps the evocative name subordinate to it. KARMA, SQUALL and
+ * MIRAGE tell a newcomer nothing; "is a rogue AP answering for networks
+ * it does not have" tells them everything. */
+static void browse_build(void)
+{
+    lv_obj_t *p = s_page[PAGE_BROWSE];
+    /* A full rim in the tool's own colour. The browse card was a lot of
+     * black around a little text; this gives each of the twenty-one an
+     * identity you register before reading the name, and costs one arc. */
+    s_b_rim      = mk_arc(p, PS_RING_R * 2 + 12, 3, C_ACCENT, 100, 135, 270);
+    /* A PICTURE, A NAME, WHAT IT DOES, START.
+     *
+     * The card was a coloured pill reading "watch", a name nobody knew,
+     * and two lines. It leads with a picture now - the keeper holding
+     * the kit of this detector's family - so the drawer reads at a
+     * glance: the antenna ones listen to Wi-Fi, the headphones to
+     * Bluetooth, the ear trumpet to sound. Two fixed lines rather than a
+     * wrapping block: lesson 3. */
+    s_b_pic = lv_image_create(p);
+    lv_obj_remove_flag(s_b_pic, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_b_pic, LV_OBJ_FLAG_CLICKABLE);
+    pharos_keeper_show_family(s_b_pic, PH_KEEPER_VIEW_BROWSE, PH_DOM_SYSTEM);
+    lv_image_set_scale(s_b_pic, 160); /* 256 = 1:1 */
+    lv_obj_align(s_b_pic, LV_ALIGN_CENTER, 0, PH_DRAWER_PIC_Y);
+    s_b_kind     = mk_surface(p, 132, 32, 0, -150, C_TRACK, LV_OPA_COVER, 16);
+    show(s_b_kind, false);
+    s_b_kind_txt = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_DRAWER_POS_Y, "");
+    show(s_b_kind_txt, false);
+    s_b_name     = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_DRAWER_NAME_Y, "");
+    s_b_l1 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_DRAWER_L1_Y, "");
+    s_b_l2 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_DRAWER_L2_Y, "");
+    s_b_pos      = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_DRAWER_POS_Y, "");
+    s_b_go       = mk_surface(p, 190, 56, 0, 130, C_ACCENT, LV_OPA_COVER, 28);
+    s_b_go_txt   = mk_label(p, PS_TYPE_BODY, PS_VOID, 0, 130, "START");
+}

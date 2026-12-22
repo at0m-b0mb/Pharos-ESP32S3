@@ -264,3 +264,96 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
         break;
     }
 }
+
+/* ---- building it ------------------------------------------------------ */
+
+/* Built once and re-pointed per step rather than rebuilt, because a
+ * rebuild inside an animation callback is how you free an object LVGL is
+ * still walking. Everything that a given step does not use is hidden. */
+static void guide_build(void)
+{
+    lv_obj_t *p = s_page[PAGE_GUIDE];
+
+    /* The zone outline: a hollow rounded rect that says WHERE. Drawn
+     * first so the fingertip pulses on top of it. */
+    s_g_ghost = mk_box(p);
+    lv_obj_set_style_radius(s_g_ghost, 24, 0);
+    lv_obj_set_style_bg_opa(s_g_ghost, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_color(s_g_ghost, lv_color_hex(C_ACCENT), 0);
+    lv_obj_set_style_border_width(s_g_ghost, 3, 0);
+    lv_obj_set_style_border_opa(s_g_ghost, 160, 0);
+    lv_obj_set_size(s_g_ghost, 120, 120);
+    lv_obj_center(s_g_ghost);
+    show(s_g_ghost, false);
+
+    s_g_finger = mk_surface(p, 54, 54, 0, 0, C_ACCENT, 150, LV_RADIUS_CIRCLE);
+    show(s_g_finger, false);
+
+    for (unsigned i = 0; i < 10; i++) {
+        s_g_pip[i] = mk_surface(p, 8, 8, 0, PS_Y_GUIDE_PIPS, C_TRACK, LV_OPA_COVER,
+                                LV_RADIUS_CIRCLE);
+        show(s_g_pip[i], false);
+    }
+
+    s_g_keeper = lv_image_create(p);
+    lv_obj_remove_flag(s_g_keeper, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_g_keeper, LV_OBJ_FLAG_CLICKABLE);
+    pharos_keeper_show(s_g_keeper, PH_KEEPER_VIEW_GUIDE, PH_MOOD_HAPPY);
+    lv_obj_align(s_g_keeper, LV_ALIGN_CENTER, 0, PH_GUIDE_KEEPER_Y);
+    float_start(s_g_keeper);
+    show(s_g_keeper, false);
+    s_g_title = mk_label(p, PS_TYPE_TITLE, C_TEXT,   0, PS_Y_GUIDE_TITLE, "");
+    s_g_l1    = mk_label(p, PS_TYPE_BODY,  C_DIM,    0, PS_Y_GUIDE_L1, "");
+    s_g_l2    = mk_label(p, PS_TYPE_BODY,  C_DIM,    0, PS_Y_GUIDE_L2, "");
+    s_g_hint  = mk_label(p, PS_TYPE_LABEL, C_ACCENT, 0, PS_Y_GUIDE_HINT, "");
+
+    /* The four verdict colours, named. This is the single most valuable
+     * screen in the guide: it is the key to every other screen. */
+    {
+        const uint32_t v[4] = { PS_GOOD, PS_WARN, PS_HIGH, PS_BAD };
+        /* THE KEY SITS IN THE MIDDLE OF ITS SPACE, BOTH WAYS.
+         *
+         * It began at -58 with a pitch of 46, so its last row ended five
+         * pixels above the sentence beneath it and sixty below the
+         * title; and its swatches stood at -112 with the words running
+         * right from -72, so the block was forty pixels left of centre
+         * with nothing to its right. The longest meaning is about 125 px
+         * at LABEL: swatch, gap and words are 187 px together, and that
+         * is what is centred. The rows share the room between the title
+         * and the first line evenly. */
+        for (unsigned i = 0; i < 4; i++) {
+            const int dy = -84 + (int)i * 44;
+            s_g_swatch[i] = mk_surface(p, 44, 34, -72, dy, v[i],
+                                       LV_OPA_COVER, 10);
+            s_g_sw_txt[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 43, dy, "");
+            lv_obj_set_width(s_g_sw_txt[i], 150);
+            lv_label_set_long_mode(s_g_sw_txt[i], LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_align(s_g_sw_txt[i], LV_TEXT_ALIGN_LEFT, 0);
+            show(s_g_swatch[i], false);
+            show(s_g_sw_txt[i], false);
+        }
+    }
+
+    /* A miniature home ring, so the dots are explained with dots. */
+    for (unsigned i = 0; i < 8; i++) {
+        s_g_dot[i] = mk_surface(p, 16, 16, 0, 0, PS_GOOD, LV_OPA_COVER,
+                                LV_RADIUS_CIRCLE);
+        show(s_g_dot[i], false);
+    }
+
+    /* And the evidence chips, explained with chips. */
+    {
+        static const char *k_names[4] = { "RATE", "SHAPE", "FORGE", "AFTER" };
+        const int cw = 84, gap = 6;
+        const int total = cw * 4 + gap * 3;
+        for (unsigned i = 0; i < 4; i++) {
+            const int dx = -total / 2 + (int)i * (cw + gap) + cw / 2;
+            s_g_chip[i] = mk_surface(p, cw, 34, dx, 0, C_TRACK2,
+                                     LV_OPA_COVER, 17);
+            s_g_chip_txt[i] = mk_label(p, PS_TYPE_LABEL, C_DIMMER, dx, 0,
+                                       k_names[i]);
+            show(s_g_chip[i], false);
+            show(s_g_chip_txt[i], false);
+        }
+    }
+}

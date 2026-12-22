@@ -131,3 +131,58 @@ void pharos_hud_card(const struct pharos_hud_card *c)
         show(s_c_glyph[i], true);
     }
 }
+
+/* ---- building it ------------------------------------------------------ */
+
+static void card_build(void)
+{
+    lv_obj_t *p = s_page[PAGE_CARD];
+    s_c_keeper = lv_image_create(p);
+    lv_obj_remove_flag(s_c_keeper, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_c_keeper, LV_OBJ_FLAG_CLICKABLE);
+    pharos_keeper_show(s_c_keeper, PH_KEEPER_VIEW_CARD, PH_MOOD_ALARM);
+    lv_obj_align(s_c_keeper, LV_ALIGN_CENTER, 0, PH_CARD_KEEPER_Y);
+    float_start(s_c_keeper);
+    /* The kind of thing, on a tinted pill - the same chip the list's
+     * cards use, so a card and its row read as the same object. */
+    s_c_pill   = mk_surface(p, 120, 26, 0, PH_CARD_KICKER_Y, C_TRACK2,
+                            LV_OPA_COVER, 13);
+    s_c_kicker = mk_label(p, PS_TYPE_LABEL, PS_BAD, 0, PH_CARD_KICKER_Y, "");
+    s_c_title  = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_CARD_TITLE_Y, "");
+    s_c_when   = mk_label(p, PS_TYPE_MICRO, C_DIM,  0, PH_CARD_WHEN_Y, "");
+    for (unsigned i = 0; i < CARD_LINES; i++) {
+        s_c_line[i] = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0,
+                               PH_CARD_TEXT_Y + (int)i * CARD_STEP, "");
+    }
+    s_c_hint = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_CARD_HINT_Y, "");
+    /* The one thing you can DO from a card, as a drawn button in the
+     * hint's place - a control is a pill, a hint is a line of text, and
+     * the two never share the spot. The touch zone is the live face's
+     * own (s_zone_act), so the press arrives as PHAROS_NAV_ACTION. */
+    s_c_act = mk_surface(p, 190, 34, 0, PH_CARD_HINT_Y - 4, C_ACCENT,
+                         LV_OPA_COVER, 17);
+    s_c_act_txt = mk_label(p, PS_TYPE_LABEL, PS_VOID, 0, PH_CARD_HINT_Y - 4, "");
+    show(s_c_act, false);
+    show(s_c_act_txt, false);
+    /* The thing itself, rendered: an image beside the keeper, floating
+     * with it. Hidden until a card names a kind that has a prop. */
+    s_c_prop = lv_image_create(p);
+    lv_obj_remove_flag(s_c_prop, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_c_prop, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(s_c_prop, PH_PROP_W, PH_PROP_H);
+    lv_obj_align(s_c_prop, LV_ALIGN_CENTER, PH_CARD_PROP_X, PH_CARD_PROP_Y);
+    show(s_c_prop, false);
+    s_c_prop_kind = 0;
+    for (unsigned i = 0; i < PH_GLYPH_MAX; i++) {
+        lv_obj_t *o = lv_line_create(p);
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_line_width(o, 3, 0);
+        lv_obj_set_style_line_rounded(o, true, 0);
+        s_c_glyph_pts[i][0].x = 0; s_c_glyph_pts[i][0].y = 0;
+        s_c_glyph_pts[i][1].x = 0; s_c_glyph_pts[i][1].y = 0;
+        lv_line_set_points(o, s_c_glyph_pts[i], 2);
+        show(o, false);
+        s_c_glyph[i] = o;
+    }
+}

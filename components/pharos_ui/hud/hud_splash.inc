@@ -109,3 +109,43 @@ void pharos_hud_colourbars(void)
     if (!s_built) return;
     page_show(PAGE_BARS);
 }
+
+/* ---- building it ------------------------------------------------------ */
+
+static void splash_build(void)
+{
+    lv_obj_t *p = s_page[PAGE_SPLASH];
+    /* The boot screen is up for a second and a half whatever happens, so
+     * it may as well do something. The ring sweeping closed is the
+     * lighthouse turning: it is the identity, and it also tells somebody
+     * watching that the device is running rather than stuck. */
+    s_s_ring  = mk_arc(p, PS_RING_R * 2, 4, C_ACCENT, 0, 270, 360);
+    /* The keeper says hello, big, above the name. */
+    lv_obj_t *k = lv_image_create(p);
+    lv_obj_remove_flag(k, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(k, LV_OBJ_FLAG_CLICKABLE);
+    pharos_keeper_show_splash(k, PH_SPLASH_WAKE);
+    lv_obj_align(k, LV_ALIGN_CENTER, 0, PH_SPLASH_KEEPER_Y);
+    float_start(k);
+    s_s_keeper = k;
+    /* The three lines sit where the ring leaves them room; see
+     * PH_SPLASH_FENCE_Y for what happened when they did not. */
+    s_s_name  = mk_label(p, PS_TYPE_METRIC, C_TEXT, 0, PH_SPLASH_NAME_Y, "PHAROS");
+    s_s_fence = mk_label(p, PS_TYPE_LABEL, PS_GOOD, 0, PH_SPLASH_FENCE_Y, "");
+    s_s_ver   = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_SPLASH_VER_Y, "");
+}
+
+static void bars_build(void)
+{
+    lv_obj_t *p = s_page[PAGE_BARS];
+    static const uint32_t rgb[6] = { 0xFF0000, 0x00FF00, 0x0000FF,
+                                     0xFFFFFF, 0xFFC34A, 0x000000 };
+    static const char *nm[6] = { "RED", "GREEN", "BLUE", "WHITE", "AMBER", "BLACK" };
+    for (unsigned i = 0; i < 6; i++) {
+        const int dy = -190 + (int)i * 76;
+        s_bar_patch[i] = mk_surface(p, 300, 72, 0, dy, rgb[i], LV_OPA_COVER, 8);
+        s_bar_name[i]  = mk_label(p, PS_TYPE_LABEL,
+                                  (i == 3 || i == 4) ? 0x000000u : 0xFFFFFFu,
+                                  0, dy, nm[i]);
+    }
+}

@@ -231,3 +231,103 @@ static void toast_tick(void)
         s_toast_until_ms = 0;
     }
 }
+
+/* ---- building it ------------------------------------------------------ */
+
+/* CHARGE, ON THE RIM, OUTSIDE EVERYTHING ELSE.
+ *
+ * A handheld that goes flat mid-sweep with no warning is a tool nobody
+ * trusts, and until now the only way to ask was over the console - which
+ * is exactly where somebody holding the device is not looking.
+ *
+ * It sits at r=220, outside the score arc's 206 and the browse rim's 212,
+ * so it cannot collide with any page's content, and it spans only the 60
+ * degrees at the top where no page draws. Persistent chrome, like the
+ * receive-only pip at the bottom: present on every page, owned by none. */
+/* AND INSIDE A BOX NO BIGGER THAN THOSE 60 DEGREES.
+ *
+ * Three pixels of arc across the top of the glass were the dearest thing
+ * on every page: 33 to 37 ms of each full redraw, measured on the board,
+ * against 47 for painting the whole panel black. An arc is drawn by
+ * masking every row of the circle it is part of (see s_h_beam_box), and
+ * these two belong to a circle 446 px across. Clipped to the strip they
+ * occupy they are paid for as that strip. */
+static void charge_build(lv_obj_t *scr)
+{
+    {
+        const int r1 = BATT_R / 2;
+        const pr_rect_t b = pr_sector_box((int16_t)(r1 - BATT_W_), (int16_t)r1,
+                                          330.0f, 60.0f, BATT_W_ + 2);
+        lv_obj_t *box = mk_box(scr);
+        lv_obj_set_pos(box, b.x, b.y);
+        lv_obj_set_size(box, b.w, b.h);
+        s_batt_track = mk_arc(box, BATT_R, BATT_W_, C_TRACK, 100, 240, 60);
+        s_batt_fill  = mk_arc(box, BATT_R, BATT_W_, C_DIM,   100, 240, 60);
+        lv_obj_set_align(s_batt_track, LV_ALIGN_TOP_LEFT);
+        lv_obj_set_align(s_batt_fill, LV_ALIGN_TOP_LEFT);
+        lv_obj_set_pos(s_batt_track, PR_CX - r1 - b.x, PR_CY - r1 - b.y);
+        lv_obj_set_pos(s_batt_fill, PR_CX - r1 - b.x, PR_CY - r1 - b.y);
+    }
+    lv_obj_set_style_arc_rounded(s_batt_track, true, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(s_batt_fill, true, LV_PART_INDICATOR);
+    show(s_batt_track, false);
+    show(s_batt_fill, false);
+
+    /* The reading, in the clear band inside the ring. Small, dim, and silent
+     * unless the mode asks or the charge is worth mentioning - see
+     * pharos_batt_mode_t. An explicit width because an auto-sized label
+     * aligned by its centre grows symmetrically, which is how the first
+     * version of this ran over its own arc. */
+    s_batt_txt = mk_label(scr, PS_TYPE_MICRO, C_DIM, 0, PS_Y_BATT_HOME, "");
+    lv_obj_set_width(s_batt_txt, 120);
+    lv_obj_set_style_text_align(s_batt_txt, LV_TEXT_ALIGN_CENTER, 0);
+    show(s_batt_txt, false);
+}
+
+/* The permanent receive-only tell, on the rim where it is always true.
+ * Green, small, and never animated - it is a fact, not an alert. */
+static void tell_build(lv_obj_t *scr)
+{
+    for (unsigned i = 0; i < PAGER_N; i++) {
+        const int dx = ((int)i - (PAGER_N / 2)) * PAGER_DX;
+        s_pg[i] = mk_surface(scr, 6, 6, dx, PS_Y_TELL, C_DIMMER, LV_OPA_COVER,
+                             LV_RADIUS_CIRCLE);
+        show(s_pg[i], false);
+    }
+    s_tell = mk_surface(scr, 10, 10, 0, PS_Y_TELL, PS_GOOD, LV_OPA_COVER,
+                        LV_RADIUS_CIRCLE);
+    show(s_tell, false);
+}
+
+/* THE ONE THING ON THE GLASS THAT NEVER STOPS MOVING.
+ *
+ * "Is it frozen?" was a real question asked of the old face, because a
+ * quiet room produces a completely static screen and a crashed device
+ * looks identical to a calm one. This is the answer: a slow breath on the
+ * receive-only pip, which is already the one element present on every
+ * page. Ten pixels, four seconds, and it never touches the reading - so
+ * it costs a rounding error of the frame budget rather than the
+ * full-screen shimmer an animated aura would have been. */
+static void tell_breathe(void)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_tell);
+    lv_anim_set_exec_cb(&a, opa_anim_cb);
+    lv_anim_set_values(&a, 255, 90);
+    lv_anim_set_duration(&a, PS_MS_BREATH / 2);
+    lv_anim_set_reverse_duration(&a, PS_MS_BREATH / 2);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
+static void toast_build(lv_obj_t *scr)
+{
+    s_toast = mk_label(scr, PS_TYPE_LABEL, PS_VOID, 0, 150, "");
+    lv_obj_set_style_bg_color(s_toast, lv_color_hex(C_ACCENT), 0);
+    lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(s_toast, 10, 0);
+    lv_obj_set_style_radius(s_toast, 16, 0);
+    lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+}

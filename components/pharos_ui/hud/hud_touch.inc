@@ -469,3 +469,82 @@ static void long_press_time_apply(void)
         lv_indev_set_long_press_time(d, HUD_LONG_PRESS_MS);
     }
 }
+
+/* ---- building it ------------------------------------------------------ */
+
+static void screen_listen(lv_obj_t *scr)
+{
+    /* SWIPES. A sideways swipe anywhere is the same as tapping that side -
+     * the one gesture every phone owner already knows. Delivered to the
+     * screen because every zone bubbles gestures up to it. */
+    lv_obj_add_event_cb(scr, gesture_event, LV_EVENT_GESTURE, NULL);
+    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(scr, nav_event, LV_EVENT_CLICKED,
+                        (void *)(uintptr_t)HUD_NAV_DOTS_ONLY);
+    /* "Hold anywhere" includes the glass between the zones. */
+    lv_obj_add_event_cb(scr, press_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(scr, release_event, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(scr, release_event, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(scr, long_event, LV_EVENT_LONG_PRESSED, NULL);
+}
+
+/* The hold ring: over every page, hidden until a press lasts. */
+static void hold_build(lv_obj_t *scr)
+{
+    /* Never hidden: showing or hiding it would repaint all of the glass. */
+    s_hold = mk_box(scr);
+    lv_obj_set_size(s_hold, 2 * PR_CX, 2 * PR_CX);
+    lv_obj_align(s_hold, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_remove_flag(s_hold, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_hold, hold_paint, LV_EVENT_DRAW_MAIN, NULL);
+}
+
+/* Four quadrant-ish zones on the ordinary pages, swapped for row targets
+ * on a list. Every one is well over a fingertip; see ps_touchable(). */
+static void zones_build(lv_obj_t *scr)
+{
+    s_zone_main[0] = mk_zone(scr, 150, 300, -158,  0, nav_event, PHAROS_NAV_PREV);
+    s_zone_main[1] = mk_zone(scr, 150, 300,  158,  0, nav_event, PHAROS_NAV_NEXT);
+    s_zone_main[2] = mk_zone(scr, 190, 190,    0,  0, nav_event, PHAROS_NAV_SELECT);
+    s_zone_main[3] = mk_zone(scr, 300,  84,    0, 176, nav_event, PHAROS_NAV_DETAIL);
+    for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
+        const int stack = PHAROS_HUD_ROWS * PS_CARD_H + (PHAROS_HUD_ROWS - 1) * PS_CARD_GAP;
+        const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP) + PS_CARD_H / 2 + 8;
+        s_zone_row[i] = mk_zone(scr, ROW_W_MAX + 12, PS_CARD_H + PS_CARD_GAP, 0, dy, row_event, i);
+        show(s_zone_row[i], false);
+    }
+    /* The story page was built as four plain rows; lay it out once, now
+     * that the zones it moves exist, so its columns are set by the same
+     * code that will set them every time its shape changes. */
+    s_st_shape = 0;
+    story_layout(PHAROS_HUD_ROWS);
+    /* THE BUTTON THAT COULD NOT BE PRESSED.
+     *
+     * START is drawn at dy +130 and is 56 tall, so it occupies +102..+158.
+     * The SELECT zone - the one that actually launches a lens - is 190x190 at
+     * the centre, so it stops at +95. The two never overlapped. Pressing the
+     * only thing on the page that looks like a button therefore did nothing,
+     * or, in its lower half, hit the bottom strip and opened the detail page
+     * instead. The centre of the screen worked, which is what the guide
+     * teaches, but nothing on the glass said so and the button said otherwise.
+     *
+     * A drawn control that is not a target where it is drawn is worse than no
+     * control at all: it teaches the operator the device is broken. So the
+     * button gets a zone of its own, created after the others so it sits above
+     * the bottom strip it overlaps, and shown only where the button is. The
+     * centre still works too - it is the larger target, and one-handed that
+     * matters. */
+    s_zone_start = mk_zone(scr, 210, 72, 0, 130, nav_event, PHAROS_NAV_SELECT);
+    show(s_zone_start, false);
+    /* The live face's action button - above the bottom strip's zone. */
+    s_zone_act = mk_zone(scr, 220, 52, 0, PH_LIVE_ACT_Y, nav_event, PHAROS_NAV_ACTION);
+    show(s_zone_act, false);
+
+    long_press_time_apply();
+
+    s_zone_page[0] = mk_zone(scr, 300, 74, 0, -186, nav_event, PHAROS_NAV_PREV);
+    s_zone_page[1] = mk_zone(scr, 300, 74, 0,  186, nav_event, PHAROS_NAV_NEXT);
+    show(s_zone_page[0], false);
+    show(s_zone_page[1], false);
+    s_zones_detail = 0;
+}

@@ -44,6 +44,10 @@ static void aura_build(lv_obj_t *parent);
 static void aura_set(uint32_t rgb);
 static void batt_place(hud_page_t page);
 static void toast_tick(void);
+static void charge_build(lv_obj_t *scr);
+static void tell_build(lv_obj_t *scr);
+static void tell_breathe(void);
+static void toast_build(lv_obj_t *scr);
 
 /* hud_keeper.inc */
 static void float_cb(void *obj, int32_t v);
@@ -71,6 +75,7 @@ static void ping_start(lv_obj_t *page);
 static void beam_aim(lv_obj_t *page, int from, int to, unsigned n);
 static float home_dot_deg(unsigned i, unsigned n);
 static uint32_t home_dot_colour(uint8_t st);
+static void home_build(void);
 
 /* hud_lists.inc */
 static int row_dy_n(unsigned i, unsigned n);
@@ -82,10 +87,16 @@ static int16_t story_text_w(const char *s, ps_type_t t);
 static void story_pair(unsigned i, const char *label, const char *value,
                        int16_t column, int16_t edge, uint32_t rgb);
 static void story_layout(int shape);
+static void story_row_build(lv_obj_t *p, unsigned i);
+static void story_build(void);
+
+/* hud_card.inc */
+static void card_build(void);
 
 /* hud_browse.inc */
 static void split_two(const char *s, unsigned cap_a, unsigned cap_b,
                       char *a, unsigned an, char *b, unsigned bn);
+static void browse_build(void);
 
 /* hud_touch.inc */
 static void log_touch(const char *what, unsigned tag);
@@ -111,6 +122,9 @@ static lv_obj_t *mk_zone(lv_obj_t *parent, int w, int h, int dx, int dy,
 static void zones_mode(bool detail);
 static void hold_begin(void);
 static void long_press_time_apply(void);
+static void screen_listen(lv_obj_t *scr);
+static void hold_build(lv_obj_t *scr);
+static void zones_build(lv_obj_t *scr);
 
 /* hud_guide.inc */
 static void g_finger_size_cb(void *o, int32_t v);
@@ -121,9 +135,12 @@ static void g_y_cb(void *o, int32_t v);
 static void g_pull_down(void);
 static void g_hide_all(void);
 static void g_ghost(int w, int h, int dx, int dy);
+static void guide_build(void);
 
 /* hud_splash.inc */
 static void splash_step_cb(void *obj, int32_t v);
+static void splash_build(void);
+static void bars_build(void);
 
 /* ../pharos_hud.c */
 static void page_show(hud_page_t want);

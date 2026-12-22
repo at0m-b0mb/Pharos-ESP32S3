@@ -457,3 +457,120 @@ void pharos_hud_tiles(const char *title, const char *summary,
     show(s_st_e3, false);
     show(s_st_foot, false);
 }
+
+/* ---- building it ------------------------------------------------------ */
+
+/* One card of the list: its bar, its two lines, its age, its chevron and the
+ * reading that takes their place. */
+static void story_row_build(lv_obj_t *p, unsigned i)
+{
+    const int stack = PHAROS_HUD_ROWS * PS_CARD_H + (PHAROS_HUD_ROWS - 1) * PS_CARD_GAP;
+    /* The full page of four - the row zones' own geometry, see
+     * s_zone_row. story_layout() moves them for a shorter list. */
+    const int dy = -stack / 2 + (int)i * (PS_CARD_H + PS_CARD_GAP)
+                 + PS_CARD_H / 2 + 8;
+    const int w = row_w(i);
+    s_st_card[i] = mk_surface(p, w, PS_CARD_H, 0, dy, C_TRACK2,
+                              LV_OPA_COVER, 18);
+    s_st_bar[i] = mk_surface(s_st_card[i], 5, PS_CARD_H - 16, 0, 0,
+                             C_ACCENT, LV_OPA_COVER, 3);
+    lv_obj_align(s_st_bar[i], LV_ALIGN_LEFT_MID, 8, 0);
+
+    const int age_w = PH_LIST_ASIDE_W, pad = PH_LIST_PAD,
+              chev_w = PH_LIST_CHEV_W;
+    const int txt_w = w - pad - age_w - chev_w - 16;
+    /* A fact has no age and no chevron, so its value gets the
+     * whole card: more of a long name shows before it scrolls. */
+    s_st_txt_w[i] = (int16_t)txt_w;
+    s_st_full_w[i] = (int16_t)(w - pad - 14);
+    s_st_kick[i] = lv_label_create(s_st_card[i]);
+    s_st_name[i] = lv_label_create(s_st_card[i]);
+    lv_obj_t *const two[2] = { s_st_kick[i], s_st_name[i] };
+    /* The name is what the row is for, and is set a step larger
+     * than everything around it. */
+    const ps_type_t ty[2] = { PS_TYPE_MICRO, PS_TYPE_BODY };
+    const int oy[2] = { STORY_KICK_OY, STORY_NAME_OY };
+    for (unsigned k = 0; k < 2; k++) {
+        lv_obj_remove_flag(two[k], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(two[k], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_text_font(two[k], font_of(ty[k]), 0);
+        lv_obj_set_style_text_color(two[k], lv_color_hex(C_TEXT), 0);
+        /* WIDTH ALONE IS NOT ENOUGH - SET THE HEIGHT TOO.
+         *
+         * LV_LABEL_LONG_DOT is documented as "break the text and
+         * write dots in the last line". BREAK means wrap: with an
+         * auto height the label grows to two lines and dots the
+         * second, which is how "unclassified" once appeared on a
+         * PROBE row as "unclassifi" with a stray "e" floating out
+         * of the card. A height pinned to one line leaves it no
+         * room to wrap into, so it is cut horizontally; and a cell
+         * whose height cannot change never moves the invalidated
+         * region (lesson 3). */
+        lv_obj_set_size(two[k], txt_w, lv_font_get_line_height(font_of(ty[k])));
+        /* The kicker is ours and short; the name is the world's
+         * (a network, a device) and scrolls when it is long. */
+        lv_label_set_long_mode(two[k], k ? LV_LABEL_LONG_SCROLL_CIRCULAR
+                                         : LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(two[k], LV_TEXT_ALIGN_LEFT, 0);
+        lv_label_set_text(two[k], "");
+        lv_obj_align(two[k], LV_ALIGN_LEFT_MID, pad, oy[k]);
+    }
+    s_st_age[i] = lv_label_create(s_st_card[i]);
+    lv_obj_remove_flag(s_st_age[i], LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_st_age[i], LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_text_font(s_st_age[i], font_of(PS_TYPE_MICRO), 0);
+    lv_obj_set_style_text_color(s_st_age[i], lv_color_hex(C_DIM), 0);
+    lv_obj_set_size(s_st_age[i], age_w,
+                    lv_font_get_line_height(font_of(PS_TYPE_MICRO)));
+    lv_label_set_long_mode(s_st_age[i], LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(s_st_age[i], LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_text(s_st_age[i], "");
+    lv_obj_align(s_st_age[i], LV_ALIGN_RIGHT_MID, -(chev_w + 10), 0);
+    s_st_chev[i] = lv_label_create(s_st_card[i]);
+    lv_obj_remove_flag(s_st_chev[i], LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_text_font(s_st_chev[i], font_of(PS_TYPE_BODY), 0);
+    lv_obj_set_style_text_color(s_st_chev[i], lv_color_hex(C_DIMMER), 0);
+    lv_label_set_text(s_st_chev[i], HUD_CHEVRON);
+    lv_obj_align(s_st_chev[i], LV_ALIGN_RIGHT_MID, -10, 0);
+    /* A reading, when the row is a label and its value. Every style
+     * it will ever change is given here, while the page is being
+     * built into external memory: a style first set at paint time
+     * is a small allocation from the heap the radio needs. */
+    s_st_val[i] = lv_label_create(s_st_card[i]);
+    lv_obj_remove_flag(s_st_val[i], LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_st_val[i], LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_text_font(s_st_val[i], font_of(PS_TYPE_TITLE), 0);
+    lv_obj_set_style_text_color(s_st_val[i], lv_color_hex(C_TEXT), 0);
+    lv_obj_set_style_text_align(s_st_val[i], LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_long_mode(s_st_val[i], LV_LABEL_LONG_CLIP);
+    lv_obj_set_size(s_st_val[i], 40,
+                    lv_font_get_line_height(font_of(PS_TYPE_TITLE)));
+    lv_label_set_text(s_st_val[i], "");
+    lv_obj_align(s_st_val[i], LV_ALIGN_RIGHT_MID, -PH_PAIR_EDGE, 0);
+    show(s_st_val[i], false);
+    show(s_st_card[i], false);
+}
+
+static void story_build(void)
+{
+    lv_obj_t *p = s_page[PAGE_STORY];
+    s_st_title = mk_label(p, PS_TYPE_TITLE, C_ACCENT, 0, PH_STORY_TITLE_Y, "What I found");
+    s_st_sum   = mk_label(p, PS_TYPE_MICRO, C_DIM, 0, PH_STORY_SUM_Y, "");
+    for (unsigned i = 0; i < PHAROS_HUD_ROWS; i++) {
+        story_row_build(p, i);
+    }
+    s_st_foot = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_STORY_FOOT_Y, "");
+    s_st_hint = mk_label(p, PS_TYPE_MICRO, C_ACCENT, 0, PH_STORY_HINT_Y, "");
+
+    s_st_keeper = lv_image_create(p);
+    lv_obj_remove_flag(s_st_keeper, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_st_keeper, LV_OBJ_FLAG_CLICKABLE);
+    pharos_keeper_show(s_st_keeper, PH_KEEPER_VIEW_STORY, PH_MOOD_READ_A);
+    lv_obj_align(s_st_keeper, LV_ALIGN_CENTER, 0, PH_STORY_KEEPER_Y);
+    float_start(s_st_keeper);
+    s_st_e1 = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_STORY_E1_Y, "Nothing yet");
+    s_st_e2 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_STORY_E2_Y,
+                       "I\xE2\x80\x99m listening, and I\xE2\x80\x99ll");
+    s_st_e3 = mk_label(p, PS_TYPE_LABEL, C_DIM, 0, PH_STORY_E2_Y + 24,
+                       "tell you the moment I do.");
+}

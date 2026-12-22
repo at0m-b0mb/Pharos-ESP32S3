@@ -21,14 +21,14 @@ topic you can read on its own.
 | `hud_splash.inc` | The opening, and the colour bars. |
 
 What stays in `pharos_hud.c`: the lessons at the top, `page_show()` (which
-page is up; nothing else may decide it), `pharos_hud_create()` (builds every
-page) and `pharos_hud_rebuild()` (a theme change), and the empty versions the
+page is up; nothing else may decide it), `pharos_hud_create()` (calls each
+page's own `*_build()`, in the order they stack) and `pharos_hud_rebuild()` (a theme change), and the empty versions the
 build without a panel uses.
 
 ## Where does X go?
 
 - Something drawn on one page: that page's file, its widgets in
-  `hud_state.inc`, and built in `pharos_hud_create()`.
+  `hud_state.inc`, made in that file's `*_build()`.
 - A new entry point: `../include/pharos_hud.h`, the real one here, and an empty
   one at the foot of `pharos_hud.c`. `tools/check_sources.sh` counts them.
 - **What** to say, rather than how it looks: `../ui/`.

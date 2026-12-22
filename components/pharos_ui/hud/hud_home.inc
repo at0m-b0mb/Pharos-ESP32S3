@@ -449,3 +449,159 @@ int pharos_hud_home_hit(int16_t x, int16_t y)
     }
     return -1;
 }
+
+/* ---- building it ------------------------------------------------------ */
+
+/* THE LABELS ARE GONE, AND THAT IS THE FIX.
+ *
+ * The old ring wrote a name beside every dot. Fourteen names do not fit
+ * on a 466 px circle at any radius - the capacity function said twelve -
+ * so names were being drawn through the headline, and the workaround was
+ * a rule about which ones were "worth naming". Twenty-one lenses made
+ * that worse.
+ *
+ * The names were never the point. The question HOME answers is "is
+ * anything wrong", and for that a ring of coloured dots is complete: you
+ * count the ones that are not green. Which watch is which matters only
+ * once you have decided to look, and then it is one name in the middle -
+ * always legible, never clipped, because there is only ever one.
+ *
+ * Removing the labels removed the clipping bug, the capacity rule and the
+ * staggered-radius machinery all at once. */
+static void home_build(void)
+{
+    lv_obj_t *p = s_page[PAGE_HOME];
+    /* THE TRACK IS THE SAME WEIGHT AS THE SCORE.
+     *
+     * It was 6 px of near-black under a 14 px bright arc, so a low
+     * reading - QUIET at 12 - drew a lone stub at the bottom left with
+     * nothing behind it, and read as a rendering fault rather than as a
+     * small number. A gauge needs a visible channel for the needle to
+     * fill; that is what makes 12 look like 12 out of 100. */
+    /* NO SCORE ARC ON HOME.
+     *
+     * It was a gauge of the worst watch's number, on a screen whose job
+     * is "what is around me". A ring of dots already says how many
+     * things have something to report and the headline already says how
+     * bad; a third encoding of the same fact, in the most prominent
+     * position on the panel, bought nothing and took the whole rim.
+     * Home is the one page with no gauge. */
+    s_h_track = NULL;
+    s_h_ring  = NULL;
+
+    /* The beam, UNDER everything, so the dots sit in it. */
+    for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
+        s_h_beam_box[i] = mk_box(p);
+        s_h_beam_rect[i] = (pr_rect_t){ 0, 0, 0, 0 };
+        lv_obj_set_size(s_h_beam_box[i], 0, 0);
+        /* All four spans share the rim band; see HOME_BEAM_R0. */
+        const int a = HOME_BEAM_R0;
+        const int b = HOME_BEAM_R1;
+        /* VALUE 100, NOT 0. mk_arc() ends with lv_arc_set_value(), and
+         * a value of zero gives the indicator no extent - so the beam
+         * was built, positioned, coloured and completely invisible.
+         * lv_arc_set_angles() sets the sweep explicitly at paint; the
+         * value only has to be non-zero for there to be an indicator
+         * at all. */
+        s_h_beam[i] = mk_arc(s_h_beam_box[i], b * 2, b - a, C_ACCENT, 100, 0,
+                             k_beam_deg[i]);
+        /* Placed, not centred: see s_h_beam_box. */
+        lv_obj_set_align(s_h_beam[i], LV_ALIGN_TOP_LEFT);
+        /* ROUNDED ENDS, NOW THAT THE BANDS NEST BY ANGLE.
+         *
+         * Square ends were right while the bands were stacked radially
+         * and abutted each other - a rounded cap bulged past its
+         * neighbour and the beam read as a stack of lozenges. Nested by
+         * angle they do not abut, they overlap, and square ends draw
+         * four hard-edged rectangles one inside the next: the steps are
+         * the first thing the eye finds. Rounded caps let each span
+         * fade into the one below it, which is the whole point of
+         * nesting them. */
+        lv_obj_set_style_arc_rounded(s_h_beam[i], true, LV_PART_INDICATOR);
+        show(s_h_beam[i], false);
+    }
+    /* A DOT AND, WHEN THERE IS ROOM, ITS NAME.
+     *
+     * The ring used to be bare dots, with a comment pointing at a note
+     * that does not exist. Meanwhile pharos_ui.c was still running forty
+     * lines of capacity-aware, worst-first label selection whose result
+     * nothing consumed - the LUMEN rewrite dropped the labels and left
+     * the machinery that chose them.
+     *
+     * The cost of that was the whole point of the screen: twelve dots,
+     * two of them amber, and no way to tell WHICH watch wanted attention
+     * without stepping through every one. A ring that can show you
+     * something is wrong but not what is wrong makes you walk the list
+     * anyway, which is the work the ring exists to save.
+     *
+     * Not every dot is named - fourteen names do not fit on a 466 px
+     * circle at any radius.
+     * The caller names the ones that matter (whichever holds the radio,
+     * whatever has something to report, worst first) and the rest stay
+     * bare. An instrument does not number every tick. */
+    for (unsigned i = 0; i < PHAROS_HUD_HOME_MAX; i++) {
+        s_h_dot[i] = mk_surface(p, 14, 14, 0, 0, C_TRACK, LV_OPA_COVER,
+                                LV_RADIUS_CIRCLE);
+        /* The ping's ring. Present on every dot and invisible on all
+         * but the one listening; see ping_cb(). */
+        lv_obj_set_style_outline_width(s_h_dot[i], 2, 0);
+        lv_obj_set_style_outline_opa(s_h_dot[i], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_outline_pad(s_h_dot[i], 0, 0);
+        show(s_h_dot[i], false);
+        s_h_name[i] = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, 0, "");
+        show(s_h_name[i], false);
+    }
+    /* THE KEEPER, in the space above the verdict that the ring leaves
+     * empty. Built before the words so they draw over it if they ever
+     * meet - they are not supposed to, see PH_KEEPER_* and its test. An
+     * lv_image from a const descriptor reads its pixels straight out of
+     * flash, so this widget costs the radio nothing but the object. */
+    s_h_keeper = lv_image_create(p);
+    lv_obj_remove_flag(s_h_keeper, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_h_keeper, LV_OBJ_FLAG_CLICKABLE);
+    pharos_keeper_show(s_h_keeper, PH_KEEPER_VIEW_HOME, PH_MOOD_CALM);
+    lv_obj_align(s_h_keeper, LV_ALIGN_CENTER, 0, PH_KEEPER_Y);
+    float_start(s_h_keeper);
+    ping_start(p);
+
+    s_h_clock  = mk_label(p, PS_TYPE_LABEL, C_DIMMER, -46, 200, "");
+    s_h_word   = mk_label(p, PS_TYPE_HERO,  C_TEXT,   0, PH_HOME_WORD_Y, "");
+    s_h_sub    = mk_label(p, PS_TYPE_LABEL, C_DIM,    0, PH_HOME_SAY2_Y, "");
+    /* NO LENS NAME ON THIS SCREEN.
+     *
+     * It sat beside the clock and overlapped it. More to the point it
+     * was the third thing saying the same fact: the beam points at the
+     * live watch and the sub line names what that watch is looking for.
+     * A fourteen-pixel abbreviation of a word already on the glass is
+     * not worth a collision. */
+    s_h_active = NULL;
+
+    /* THE TALLY. Three counts across the widest part of the lower
+     * circle: the number big enough to read at a glance, the label
+     * small and quiet under it. Plain things, plain words. */
+    /* Two rows of three, 84 px apart.
+     *
+     * It was 96, and 96 put the outer labels under the watch dots: at
+     * the second row's depth a dot sits at x=135 and a 96 px cell
+     * reaches 144, so CAMERAS and SKIMMERS were drawn through the ring.
+     * Photographed off the glass, not predicted - the dots come from
+     * pd_ring_layout on a radius this page does not own, so no test
+     * here could have known where they would land.
+     *
+     * 84 clears them by nine pixels and still holds "TRACKERS", which
+     * is the longest label, at PS_TYPE_MICRO. */
+    for (unsigned i = 0; i < 6; i++) {
+        const int dx = -84 + (int)(i % 3) * 84;
+        /* 52 and 100, not 64 and 116: the beam is a rim band from 172
+         * and the lower row's outer corners reached 181 where they were.
+         * Two pixels of clearance, measured rather than eyeballed. */
+        const int dy = (i < 3) ? 52 : 100;
+        s_h_tally_n[i] = mk_label(p, PS_TYPE_MICRO, C_DIMMER, dx,
+                                  dy + 12, "");
+        lv_obj_set_style_text_align(s_h_tally_n[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_line_space(s_h_tally_n[i], 6, 0);
+        show(s_h_tally_n[i], false);
+    }
+    s_h_plain = mk_label(p, PS_TYPE_LABEL, C_TEXT, 0, PH_HOME_SAY1_Y, "");
+    s_h_count = mk_label(p, PS_TYPE_MICRO, C_DIMMER, 0, PH_HOME_COUNT_Y, "");
+}
