@@ -22,6 +22,7 @@
 #include "pharos_air.h"
 #include "pharos_bus.h"
 #include "pharos_lens.h"
+#include "pharos_lens_copy.h"
 #include "pharos_radio.h"
 #include "pharos_report.h"
 #include "pharos_attrib.h"
@@ -533,15 +534,7 @@ static void watch_select(void)
 
 bool pharos_lens_watch_snapshot(pw_verdict_t *out)
 {
-    if (!out || !s_lock) {
-        return false;
-    }
-    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
-        return false;
-    }
-    *out = s_verdict;
-    xSemaphoreGive(s_lock);
-    return true;
+    return pharos_lens_copy(s_lock, out, &s_verdict, sizeof(s_verdict));
 }
 
 /* The console's "camp here": stop hopping and hold one channel, which is what

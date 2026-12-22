@@ -28,6 +28,7 @@
 #include "pharos_dot11.h"
 #include "pharos_pulse.h"
 #include "pharos_lens.h"
+#include "pharos_lens_copy.h"
 #include "pharos_sense.h"
 #include "pharos_ui.h"
 #include "pharos_radio.h"
@@ -446,15 +447,7 @@ bool pharos_lens_vigil_tag(unsigned index, pv_tag_t *out, uint32_t *minutes)
 
 bool pharos_lens_vigil_snapshot(pv_verdict_t *out)
 {
-    if (!out || !s_lock) {
-        return false;
-    }
-    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
-        return false;
-    }
-    *out = s_verdict;
-    xSemaphoreGive(s_lock);
-    return true;
+    return pharos_lens_copy(s_lock, out, &s_verdict, sizeof(s_verdict));
 }
 
 /* Mark the currently most-suspicious tag as the operator's own. Deliberate,

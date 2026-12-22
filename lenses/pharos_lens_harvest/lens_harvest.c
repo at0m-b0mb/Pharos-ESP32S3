@@ -23,6 +23,7 @@
 #include "pharos_harvest.h"
 #include "pharos_pulse.h"
 #include "pharos_lens.h"
+#include "pharos_lens_copy.h"
 #include "pharos_radio.h"
 #include "pharos_report.h"
 
@@ -343,15 +344,7 @@ static void harvest_tick(uint32_t dt_ms)
 
 bool pharos_lens_harvest_snapshot(ph_verdict_t *out)
 {
-    if (!out || !s_lock) {
-        return false;
-    }
-    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
-        return false;
-    }
-    *out = s_verdict;
-    xSemaphoreGive(s_lock);
-    return true;
+    return pharos_lens_copy(s_lock, out, &s_verdict, sizeof(s_verdict));
 }
 
 bool pharos_lens_harvest_report(char *buf, size_t cap, prt_redact_t redact, uint32_t salt)

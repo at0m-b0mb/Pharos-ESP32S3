@@ -18,6 +18,7 @@
 #include "pharos_bus.h"
 #include "pharos_pulse.h"
 #include "pharos_lens.h"
+#include "pharos_lens_copy.h"
 #include "pharos_radio.h"
 #include "pharos_rival.h"
 #include "pharos_survey_hook.h"
@@ -468,12 +469,7 @@ static void rival_judge(uint64_t now_us)
 
 bool pharos_lens_rival_snapshot(prv_verdict_t *out)
 {
-    if (!out || !s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(5)) != pdTRUE) {
-        return false;
-    }
-    *out = s_verdict;
-    xSemaphoreGive(s_lock);
-    return true;
+    return pharos_lens_copy(s_lock, out, &s_verdict, sizeof(s_verdict));
 }
 
 static struct pharos_bus *rival_ingest(void) { return &s_bus; }
