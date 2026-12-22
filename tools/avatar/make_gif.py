@@ -9,7 +9,7 @@ The pictures are the renders the firmware's images are made from. So the GIF
 shows the keeper doing exactly what the device does - the blinks, glances and
 idle scenes come from the same code, at the same times - and nothing else.
 
-Writes assets/branding/keeper_alive.gif.
+Writes assets/branding/keeper_alive.gif, or lantern_alive.gif for v1.
 """
 import os
 import subprocess
@@ -23,7 +23,8 @@ ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 STYLE = sys.argv[1] if len(sys.argv) > 1 else "v2"
 RENDER = os.path.join(ROOT, "assets", "avatar",
                       "render" if STYLE == "v1" else "render_v2")
-OUT = os.path.join(ROOT, "assets", "branding", "keeper_alive.gif")
+OUT = os.path.join(ROOT, "assets", "branding",
+                   "lantern_alive.gif" if STYLE == "v1" else "keeper_alive.gif")
 
 STEP = 100  # ms per sampled frame
 # (mood, firmware time to start at, how long, caption). The calm windows are
