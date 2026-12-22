@@ -1072,10 +1072,11 @@ static void test_a_way_in_is_played_once_and_says_the_same_thing(void)
 
 static void test_motion_is_held_long_enough_to_be_drawn(void)
 {
-    /* The screen is painted every 100 ms. A frame held for less than that is
+    /* The keeper looks at its clock every PH_KEEPER_TICK_MS and a frame takes
+     * a few more to unpack and draw. One held for less than three looks is
      * sometimes never drawn, and a run with such a frame in it stutters: the
      * arm is seen at the bottom and the top and not between. Every frame of
-     * every cycle is held for at least a paint, except the two the eye
+     * every cycle is held for longer than that, except the two the eye
      * expects to be quick (a blink, and its half-open way back). */
     const ph_mood_t base[] = { PH_MOOD_CALM, PH_MOOD_HAPPY, PH_MOOD_CURIOUS,
                                PH_MOOD_WARY, PH_MOOD_ALARM, PH_MOOD_SLEEPY,
@@ -1089,7 +1090,7 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
             held += 5u;
             if (f != prev) {
                 if (!first && prev != PH_MOOD_BLINK && prev != PH_MOOD_BLINK_HALF) {
-                    CHECK(held >= 100u, "%s: %s held %u ms at t=%u",
+                    CHECK(held >= 3u * PH_KEEPER_TICK_MS, "%s: %s held %u ms at t=%u",
                           ph_mood_name(base[b]), ph_mood_name(prev),
                           (unsigned)held, (unsigned)t);
                 }
@@ -1203,11 +1204,56 @@ static void test_motion_is_held_long_enough_to_be_drawn(void)
     }
 }
 
+static void test_a_sprite_turns_about_its_foot(void)
+{
+    enum { W = 60, H = 80 };
+    static uint16_t a16[W * H * 3 / 2 + 1], b16[W * H * 3 / 2 + 1];
+    uint8_t *src = (uint8_t *)a16, *dst = (uint8_t *)b16;
+    /* A solid white post on the foot, nothing round it. */
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            const bool in = x >= 26 && x <= 34 && y >= 20 && y < 76;
+            a16[y * W + x] = in ? 0xFFFFu : 0u;
+            src[W * H * 2 + y * W + x] = in ? 255u : 0u;
+        }
+    }
+    ph_sprite_pose(dst, src, W, H, 30, 75, 0, 1000, 1000);
+    CHECK(memcmp(src, dst, W * H * 3) == 0, "standing still changed the picture");
+    for (int lean = -100; lean <= 100; lean += 5) {
+        for (int tall = 900; tall <= 1100; tall += 50) {
+            memset(dst, 0xAA, W * H * 3);
+            ph_sprite_pose(dst, src, W, H, 30, 75, lean, 1000, tall);
+            int top = -1, sum = 0, n = 0;
+            for (int y = 0; y < H; y++) {
+                for (int x = 0; x < W; x++) {
+                    const uint8_t al = dst[W * H * 2 + y * W + x];
+                    if (!al) continue;
+                    /* White, right to the edge: no dark fringe. */
+                    CHECK(b16[y * W + x] == 0xFFFFu, "a %04x fringe", b16[y * W + x]);
+                    if (al < 128u) continue;
+                    if (top < 0) top = y;
+                    if (y <= top + 4) { sum += x; n++; }
+                }
+            }
+            CHECK(n > 0, "the post is gone at %d", lean);
+            if (!n) continue;
+            /* Its head goes clockwise for a lean above zero, by the sine. */
+            const float want = 30.0f + 53.0f * (float)tall / 1000.0f *
+                                           sinf((float)lean * 0.0017453f);
+            CHECK(fabsf((float)sum / (float)n - want) < 2.0f, "lean %d put the head at %d, not %d",
+                  lean, sum / n, (int)want);
+            CHECK(dst[W * H * 2 + 74 * W + 30] == 255u, "the foot moved at %d", lean);
+        }
+    }
+}
+
 static void test_no_mood_sits_still(void)
 {
     /* WORTH A LOOK had two poses 1.2 s apart, on the screen most rooms sit
      * at, and the owner called it lifeless. Every mood that is not calm now
-     * changes at least every 0.8 s, and has more than a couple of pictures. */
+     * changes at least every 1.1 s (asleep, 1.7), and has more than a couple of
+     * pictures. And none but an alarm hurries: the first version of this
+     * changed twice as often and the owner found it too quick. */
     const ph_mood_t base[] = { PH_MOOD_CURIOUS, PH_MOOD_WARY, PH_MOOD_ALARM,
                                PH_MOOD_SLEEPY, PH_MOOD_CHEER_A };
     for (unsigned b = 0; b < sizeof base / sizeof base[0]; b++) {
@@ -1215,15 +1261,18 @@ static void test_no_mood_sits_still(void)
         memset(seen, 0, sizeof seen);
         ph_mood_t prev = PH_MOOD_N;
         uint32_t held = 0;
-        unsigned pictures = 0;
+        unsigned pictures = 0, changes = 0;
         for (uint32_t t = 0; t < 40000u; t += 10u) {
             const ph_mood_t f = ph_mood_frame(base[b], t);
+            if (f != prev) changes++;
             held = (f == prev) ? held + 10u : 0u;
             prev = f;
-            CHECK(held < 850u, "%s sat on %s", ph_mood_name(base[b]), ph_mood_name(f));
+            CHECK(held < (base[b] == PH_MOOD_SLEEPY ? 1700u : 1150u), "%s sat on %s", ph_mood_name(base[b]), ph_mood_name(f));
             if (!seen[f]) pictures++;
             seen[f] = true;
         }
+        CHECK(base[b] == PH_MOOD_ALARM || changes <= 40u * 7u / 2u,
+              "%s changes %u times in 40 s", ph_mood_name(base[b]), changes);
         CHECK(pictures >= 5u, "%s has %u pictures", ph_mood_name(base[b]), pictures);
     }
 }
@@ -1244,7 +1293,7 @@ static void test_a_scene_ends_on_a_whole_frame(void)
         while (held < 2000u && ph_mood_frame(PH_MOOD_CALM, t1 - 1u - held) == last) {
             held += 1u;
         }
-        CHECK(held >= 100u, "scene %u ends %u ms into %s", first[i], (unsigned)held,
+        CHECK(held >= 3u * PH_KEEPER_TICK_MS, "scene %u ends %u ms into %s", first[i], (unsigned)held,
               ph_mood_name(last));
         /* ...and the scene is over when it should be. (A second later: the
          * period after a scene opens with a double blink, which is not the
@@ -2587,6 +2636,7 @@ void test_halo(void)
     test_the_keeper_blinks_only_when_calm();
     test_a_way_in_is_played_once_and_says_the_same_thing();
     test_motion_is_held_long_enough_to_be_drawn();
+    test_a_sprite_turns_about_its_foot();
     test_no_mood_sits_still();
     test_a_scene_ends_on_a_whole_frame();
     test_the_splash_wakes_once_and_then_waves();

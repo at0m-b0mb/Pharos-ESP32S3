@@ -162,7 +162,6 @@ static lv_obj_t *s_h_name[PHAROS_HUD_HOME_MAX];
  * Compared before every set_src: an image source change invalidates the
  * whole sprite, and at 20 Hz that is lesson 3 of this file all over again. */
 static lv_obj_t *s_h_keeper;
-static ph_mood_t s_h_keeper_mood = PH_MOOD_N;
 static lv_obj_t *s_h_clock, *s_h_word, *s_h_sub, *s_h_active, *s_h_ring, *s_h_track;
 static unsigned s_h_n;
 
@@ -323,7 +322,6 @@ static lv_obj_t *s_c_prop;          /* the modelled thing, at the keeper's side 
 static uint8_t s_c_prop_kind;       /* ph_prop_t currently shown             */
 static lv_obj_t *s_c_line[CARD_LINES], *s_c_hint;
 static lv_obj_t *s_c_act, *s_c_act_txt; /* the card's one button, when it has one */
-static ph_mood_t s_c_mood = PH_MOOD_N;
 static int16_t s_st_txt_w[PHAROS_HUD_ROWS], s_st_full_w[PHAROS_HUD_ROWS];
 /* Where a row's text starts inside its card (the shared column: see
  * story_layout). */
@@ -373,7 +371,6 @@ static lv_obj_t *s_st_kick[PHAROS_HUD_ROWS], *s_st_name[PHAROS_HUD_ROWS];
 static lv_obj_t *s_st_age[PHAROS_HUD_ROWS], *s_st_chev[PHAROS_HUD_ROWS];
 static lv_obj_t *s_st_val[PHAROS_HUD_ROWS]; /* a reading, large, at the right edge */
 static lv_obj_t *s_st_keeper, *s_st_e1, *s_st_e2, *s_st_e3;
-static ph_mood_t s_st_mood = PH_MOOD_N;
 
 /* THE PAGER: where you are among the swipeable places. Five dots on the
  * bottom rim, and the live one IS the receive-only tell - it moves to the
@@ -407,7 +404,6 @@ static lv_obj_t *s_g_finger;                /* the pulsing fingertip       */
 static lv_obj_t *s_g_title, *s_g_l1, *s_g_l2, *s_g_hint;
 /* The keeper narrates the steps that have no demonstration of their own. */
 static lv_obj_t *s_g_keeper;
-static ph_mood_t s_g_mood = PH_MOOD_N;
 static lv_obj_t *s_g_pip[10];               /* progress                    */
 static lv_obj_t *s_g_swatch[4], *s_g_sw_txt[4];
 static lv_obj_t *s_g_dot[8];                /* the mini home ring          */
@@ -1228,9 +1224,113 @@ static void keeper_shiver(lv_obj_t *o, bool on)
     lv_anim_start(&a);
 }
 
-static bool mood_is_alarm(ph_mood_t m)
+
+/* ---- the keeper's own clock --------------------------------------------
+ *
+ * A page says which MOOD its keeper is in and nothing else. Which frame of
+ * it to show, and when, is decided here on LVGL's task every
+ * PH_KEEPER_TICK_MS (pharos_halo.h says why not by the page's paint). */
+typedef struct {
+    lv_obj_t *o;
+    ph_keeper_view_t view;
+    hud_page_t page;
+    uint8_t  base;            /* ph_mood_t the page asked for */
+    bool     known;
+    uint32_t began;
+    int32_t  lean, wide, tall; /* what is left to undo, as the pack counts */
+    int32_t  from_lean, from_wide, from_tall;
+} player_t;
+static player_t s_play[4];
+
+static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+static void lean_cb(void *var, int32_t v)
 {
-    return m == PH_MOOD_ALARM || m == PH_MOOD_ALARM_FLASH;
+    player_t *p = var;
+    if (!p->o) return;
+    p->lean = p->from_lean * v / 256;
+    p->wide = 1000 + (p->from_wide - 1000) * v / 256;
+    p->tall = 1000 + (p->from_tall - 1000) * v / 256;
+    pharos_keeper_pose(p->o, p->view, (int)p->lean, (int)p->wide, (int)p->tall);
+}
+
+static float home_dot_deg(unsigned i, unsigned n); /* with the home page, below */
+
+static void player_step(player_t *p)
+{
+    if (!p->o || !p->known) return;
+    const uint32_t t = now_ms();
+    ph_mood_t face = ph_mood_play((ph_mood_t)p->base, t, t - p->began);
+    if (p->page == PAGE_HOME && s_h_beam_swept && s_h_beam_at >= 0 && s_h_n > 0 &&
+        !(s_fx_off & PHAROS_HUD_FX_GLANCE)) {
+        /* It looks the way the beam just went; see ph_mood_glance(). */
+        face = ph_mood_glance(face, (int)home_dot_deg((unsigned)s_h_beam_at, s_h_n),
+                              lv_tick_elaps(s_h_beam_tick));
+    }
+    const ph_keeper_pack_t *was = pharos_keeper_held(p->view);
+    /* Every time: the view knows what it holds, and the other keeper chosen
+     * in Settings is a different frame. */
+    pharos_keeper_show(p->o, p->view, face);
+    keeper_frame(p->o, face);
+    const ph_keeper_pack_t *is = pharos_keeper_held(p->view);
+    if (is == was || !is) return;
+    if (!was || was->w != is->w || (s_fx_off & PHAROS_HUD_FX_FLOAT)) return;
+    /* From where the glass has it, which may be part of the way through. */
+    p->from_lean = was->lean + p->lean - is->lean;
+    p->from_wide = (int32_t)was->wide * p->wide / is->wide;
+    p->from_tall = (int32_t)was->tall * p->tall / is->tall;
+    const bool still = !p->from_lean && p->from_wide == 1000 && p->from_tall == 1000;
+    lv_anim_delete(p, lean_cb);
+    if (still) {
+        p->lean = 0;
+        p->wide = p->tall = 1000;
+        return; /* the frame as it was unpacked is already right */
+    }
+    lean_cb(p, 256);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, p);
+    lv_anim_set_exec_cb(&a, lean_cb);
+    lv_anim_set_values(&a, 256, 0);
+    lv_anim_set_duration(&a, ph_mood_level((ph_mood_t)p->base) >= 3u ? PH_KEEPER_LEAN_FAST_MS
+                                                                     : PH_KEEPER_LEAN_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+static void player_tick(lv_timer_t *timer)
+{
+    (void)timer;
+    if (!s_built || pharos_hud_holding()) return;
+    for (unsigned i = 0; i < sizeof(s_play) / sizeof(s_play[0]); i++) {
+        player_t *p = &s_play[i];
+        if (p->o && p->page == s_current && !lv_obj_has_flag(p->o, LV_OBJ_FLAG_HIDDEN)) {
+            player_step(p);
+        }
+    }
+}
+
+/* The page's paint: this keeper is in this mood. */
+static void keeper_mood(lv_obj_t *o, ph_keeper_view_t view, hud_page_t page, ph_mood_t base)
+{
+    if (!o || (unsigned)view >= sizeof(s_play) / sizeof(s_play[0])) return;
+    static lv_timer_t *s_timer;
+    if (!s_timer) s_timer = lv_timer_create(player_tick, PH_KEEPER_TICK_MS, NULL);
+    player_t *p = &s_play[view];
+    if (!p->known || p->o != o) {
+        p->lean = 0;
+        p->wide = p->tall = 1000;
+    }
+    p->o = o;
+    p->view = view;
+    p->page = page;
+    if (!p->known || p->base != (uint8_t)base) {
+        p->known = true;
+        p->base = (uint8_t)base;
+        p->began = now_ms();
+        keeper_shiver(o, base == PH_MOOD_ALARM);
+    }
+    player_step(p); /* a page arriving in the dark arrives complete */
 }
 
 /* ---- the beam, moving --------------------------------------------------
@@ -2511,7 +2611,6 @@ bool pharos_hud_create(void)
         lv_obj_remove_flag(s_h_keeper, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(s_h_keeper, LV_OBJ_FLAG_CLICKABLE);
         pharos_keeper_show(s_h_keeper, PH_KEEPER_VIEW_HOME, PH_MOOD_CALM);
-        s_h_keeper_mood = PH_MOOD_CALM;
         lv_obj_align(s_h_keeper, LV_ALIGN_CENTER, 0, PH_KEEPER_Y);
         float_start(s_h_keeper);
         ping_start(p);
@@ -2606,7 +2705,6 @@ bool pharos_hud_create(void)
         lv_obj_remove_flag(s_c_keeper, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(s_c_keeper, LV_OBJ_FLAG_CLICKABLE);
         pharos_keeper_show(s_c_keeper, PH_KEEPER_VIEW_CARD, PH_MOOD_ALARM);
-        s_c_mood = PH_MOOD_ALARM;
         lv_obj_align(s_c_keeper, LV_ALIGN_CENTER, 0, PH_CARD_KEEPER_Y);
         float_start(s_c_keeper);
         /* The kind of thing, on a tinted pill - the same chip the list's
@@ -2754,7 +2852,6 @@ bool pharos_hud_create(void)
         lv_obj_remove_flag(s_st_keeper, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(s_st_keeper, LV_OBJ_FLAG_CLICKABLE);
         pharos_keeper_show(s_st_keeper, PH_KEEPER_VIEW_STORY, PH_MOOD_READ_A);
-        s_st_mood = PH_MOOD_READ_A;
         lv_obj_align(s_st_keeper, LV_ALIGN_CENTER, 0, PH_STORY_KEEPER_Y);
         float_start(s_st_keeper);
         s_st_e1 = mk_label(p, PS_TYPE_TITLE, C_TEXT, 0, PH_STORY_E1_Y, "Nothing yet");
@@ -2797,7 +2894,6 @@ bool pharos_hud_create(void)
         lv_obj_remove_flag(s_g_keeper, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(s_g_keeper, LV_OBJ_FLAG_CLICKABLE);
         pharos_keeper_show(s_g_keeper, PH_KEEPER_VIEW_GUIDE, PH_MOOD_HAPPY);
-        s_g_mood = PH_MOOD_HAPPY;
         lv_obj_align(s_g_keeper, LV_ALIGN_CENTER, 0, PH_GUIDE_KEEPER_Y);
         float_start(s_g_keeper);
         show(s_g_keeper, false);
@@ -2975,13 +3071,14 @@ void pharos_hud_rebuild(void)
     lv_obj_clean(scr);
     /* The keepers went with it; so does where each was standing. */
     memset(s_stand, 0, sizeof(s_stand));
+    for (unsigned i = 0; i < sizeof(s_play) / sizeof(s_play[0]); i++) {
+        lv_anim_delete(&s_play[i], lean_cb);
+    }
+    memset(s_play, 0, sizeof(s_play));
     s_built = false;
     s_aura_rgb = 0xFFFFFFFFu;
     s_zones_detail = -1;
     s_pg_at = -2;
-    s_c_mood = PH_MOOD_N;
-    s_g_mood = PH_MOOD_N;
-    s_st_mood = PH_MOOD_N;
     s_b_dom = -1;
     s_s_step = 99;
     /* EVERY DIRTY-CHECK CACHE, NOT SOME OF THEM.
@@ -3353,23 +3450,8 @@ void pharos_hud_home(const struct pharos_hud_home *h)
     }
 
     set_text(s_h_clock, h->clock);
-    /* The keeper looks the way the beam just went; see ph_mood_glance(). */
-    ph_mood_t face = (ph_mood_t)h->mood;
-    if (h->mood < PH_MOOD_N && s_h_beam_swept && s_h_beam_at >= 0 && n > 0 &&
-        !(s_fx_off & PHAROS_HUD_FX_GLANCE)) {
-        face = ph_mood_glance(face,
-                              (int)home_dot_deg((unsigned)s_h_beam_at, n),
-                              lv_tick_elaps(s_h_beam_tick));
-    }
-    if (s_h_keeper && face < PH_MOOD_N) {
-        /* Every paint: the view knows what it holds, and the other keeper
-         * chosen in Settings is a different frame. */
-        pharos_keeper_show(s_h_keeper, PH_KEEPER_VIEW_HOME, face);
-        keeper_frame(s_h_keeper, face);
-        if (face != s_h_keeper_mood) {
-            s_h_keeper_mood = face;
-            keeper_shiver(s_h_keeper, mood_is_alarm(face));
-        }
+    if (h->mood < PH_MOOD_N) {
+        keeper_mood(s_h_keeper, PH_KEEPER_VIEW_HOME, PAGE_HOME, (ph_mood_t)h->mood);
     }
 
     set_line_fit(s_h_word, PH_HOME_WORD_Y, PS_TYPE_HERO, PS_TYPE_BODY, h->headline);
@@ -3605,8 +3687,7 @@ void pharos_hud_story(const char *title, const char *summary,
     show(s_st_foot, !empty);
     if (empty) {
         const ph_mood_t m = (mood < PH_MOOD_N) ? (ph_mood_t)mood : PH_MOOD_READ_A;
-        s_st_mood = m;
-        pharos_keeper_show(s_st_keeper, PH_KEEPER_VIEW_STORY, m);
+        keeper_mood(s_st_keeper, PH_KEEPER_VIEW_STORY, s_current, m);
     }
 }
 
@@ -3666,12 +3747,7 @@ void pharos_hud_card(const struct pharos_hud_card *c)
     aura_set(c->rgb);
 
     const ph_mood_t m = (c->mood < PH_MOOD_N) ? (ph_mood_t)c->mood : PH_MOOD_CALM;
-    pharos_keeper_show(s_c_keeper, PH_KEEPER_VIEW_CARD, m);
-    keeper_frame(s_c_keeper, m);
-    if (m != s_c_mood) {
-        s_c_mood = m;
-        keeper_shiver(s_c_keeper, mood_is_alarm(m));
-    }
+    keeper_mood(s_c_keeper, PH_KEEPER_VIEW_CARD, PAGE_CARD, m);
     set_line_fit(s_c_kicker, PH_CARD_KICKER_Y, PS_TYPE_LABEL, PS_TYPE_MICRO,
                  c->kicker ? c->kicker : "");
     set_fg(s_c_kicker, c->rgb);
@@ -4027,8 +4103,7 @@ void pharos_hud_guide(const struct pharos_hud_guide *g)
         show(s_g_keeper, k);
         const ph_mood_t m = (g->mood < PH_MOOD_N) ? (ph_mood_t)g->mood : PH_MOOD_CALM;
         if (k) {
-            s_g_mood = m;
-            pharos_keeper_show(s_g_keeper, PH_KEEPER_VIEW_GUIDE, m);
+            keeper_mood(s_g_keeper, PH_KEEPER_VIEW_GUIDE, PAGE_GUIDE, m);
         }
     }
     /* The guide is the device talking, so its apostrophes are real ones.

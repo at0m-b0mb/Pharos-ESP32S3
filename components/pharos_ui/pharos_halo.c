@@ -15,6 +15,7 @@
 #include "pharos_conf.h"
 #include "pharos_catalogue.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -1202,6 +1203,21 @@ uint8_t ph_mood_level(ph_mood_t m)
     case PH_MOOD_STAR_1:
     case PH_MOOD_STAR_2:
     case PH_MOOD_STAR_3:
+    case PH_MOOD_JUGGLE_1A:
+    case PH_MOOD_JUGGLE_1C:
+    case PH_MOOD_JUGGLE_2A:
+    case PH_MOOD_JUGGLE_2C:
+    case PH_MOOD_JUGGLE_3A:
+    case PH_MOOD_JUGGLE_3C:
+    case PH_MOOD_JUGGLE_4A:
+    case PH_MOOD_JUGGLE_4C:
+    case PH_MOOD_JUGGLE_1B:
+    case PH_MOOD_JUGGLE_2B:
+    case PH_MOOD_JUGGLE_3B:
+    case PH_MOOD_JUGGLE_4B:
+    case PH_MOOD_STAR_1B:
+    case PH_MOOD_STAR_2B:
+    case PH_MOOD_STAR_3B:
     case PH_MOOD_STAR_4: return 0u;
     case PH_MOOD_CUR_L:
     case PH_MOOD_CUR_R:
@@ -1212,6 +1228,7 @@ uint8_t ph_mood_level(ph_mood_t m)
     case PH_MOOD_SEARCH_2:
     case PH_MOOD_SEARCH_3:
     case PH_MOOD_SEARCH_4:
+    case PH_MOOD_SEARCH_2B:
     case PH_MOOD_CURIOUS_B: return 1u;
     case PH_MOOD_WARY_UP:
     case PH_MOOD_WARY_SH1:
@@ -1222,6 +1239,8 @@ uint8_t ph_mood_level(ph_mood_t m)
     case PH_MOOD_SNORE_1:
     case PH_MOOD_SNORE_2:
     case PH_MOOD_SNORE_3:
+    case PH_MOOD_SNORE_1B:
+    case PH_MOOD_SNORE_2B:
     case PH_MOOD_WARY_B:
     case PH_MOOD_WARY_C:
     case PH_MOOD_SLEEPY_Z1:
@@ -1313,56 +1332,65 @@ static const ph_step_t k_run_alarm[] = {
 };
 /* RELIEF: a crouch, the arms go up, and it sways. */
 static const ph_step_t k_run_cheer[] = {
-    { PH_MOOD_CHEER_DN, 160 }, { PH_MOOD_CHEER_A, 240 }, { PH_MOOD_CHEER_L, 200 },
-    { PH_MOOD_CHEER_B, 200 }, { PH_MOOD_CHEER_R, 200 }, { PH_MOOD_CHEER_A, 200 },
-    { PH_MOOD_CHEER_L, 200 }, { PH_MOOD_CHEER_B, 200 }, { PH_MOOD_CHEER_R, 200 },
+    { PH_MOOD_CHEER_DN, 240 }, { PH_MOOD_CHEER_A, 360 }, { PH_MOOD_CHEER_L, 300 },
+    { PH_MOOD_CHEER_B, 300 }, { PH_MOOD_CHEER_R, 300 }, { PH_MOOD_CHEER_A, 300 },
+    { PH_MOOD_CHEER_L, 300 }, { PH_MOOD_CHEER_B, 300 }, { PH_MOOD_CHEER_R, 300 },
 };
 /* WARY: a look one way, back to you, the other, overhead; then a shiver. */
 static const ph_step_t k_run_wary[] = {
-    { PH_MOOD_WARY_B, 450 }, { PH_MOOD_WARY, 500 }, { PH_MOOD_WARY_C, 450 },
-    { PH_MOOD_WARY, 350 }, { PH_MOOD_WARY_BLINK, 150 }, { PH_MOOD_WARY, 400 },
-    { PH_MOOD_WARY_UP, 600 }, { PH_MOOD_WARY, 250 }, { PH_MOOD_WARY_SH1, 100 },
-    { PH_MOOD_WARY_SH2, 100 }, { PH_MOOD_WARY_SH1, 100 }, { PH_MOOD_WARY_SH2, 100 },
-    { PH_MOOD_WARY_SH1, 100 }, { PH_MOOD_WARY, 650 },
+    { PH_MOOD_WARY_B, 675 }, { PH_MOOD_WARY, 750 }, { PH_MOOD_WARY_C, 675 },
+    { PH_MOOD_WARY, 525 }, { PH_MOOD_WARY_BLINK, 225 }, { PH_MOOD_WARY, 600 },
+    { PH_MOOD_WARY_UP, 900 }, { PH_MOOD_WARY, 375 }, { PH_MOOD_WARY_SH1, 150 },
+    { PH_MOOD_WARY_SH2, 150 }, { PH_MOOD_WARY_SH1, 150 }, { PH_MOOD_WARY_SH2, 150 },
+    { PH_MOOD_WARY_SH1, 150 }, { PH_MOOD_WARY, 975 },
 };
 /* ASLEEP: it breathes, a bubble grows and shrinks at its nose, it nods. */
 static const ph_step_t k_run_sleepy[] = {
-    { PH_MOOD_SLEEPY, 600 }, { PH_MOOD_SLEEPY_Z1, 500 }, { PH_MOOD_SLEEPY_OUT, 500 },
-    { PH_MOOD_SLEEPY_Z2, 500 }, { PH_MOOD_SLEEPY_Z3, 500 }, { PH_MOOD_SLEEPY, 300 },
-    { PH_MOOD_SNORE_1, 250 }, { PH_MOOD_SNORE_2, 300 }, { PH_MOOD_SNORE_3, 700 },
-    { PH_MOOD_SNORE_2, 300 }, { PH_MOOD_SNORE_3, 700 }, { PH_MOOD_SNORE_2, 250 },
-    { PH_MOOD_SNORE_1, 200 }, { PH_MOOD_SLEEPY, 400 }, { PH_MOOD_SLEEPY_NOD, 800 },
-    { PH_MOOD_SLEEPY_OUT, 400 },
+    { PH_MOOD_SLEEPY, 1200 }, { PH_MOOD_SLEEPY_Z1, 1000 }, { PH_MOOD_SLEEPY_OUT, 1000 },
+    { PH_MOOD_SLEEPY_Z2, 1000 }, { PH_MOOD_SLEEPY_Z3, 1000 }, { PH_MOOD_SLEEPY, 600 },
+    { PH_MOOD_SNORE_1, 300 }, { PH_MOOD_SNORE_1B, 300 }, { PH_MOOD_SNORE_2, 300 },
+    { PH_MOOD_SNORE_2B, 300 }, { PH_MOOD_SNORE_3, 1300 }, { PH_MOOD_SNORE_2B, 200 },
+    { PH_MOOD_SNORE_2, 200 }, { PH_MOOD_SNORE_2B, 300 }, { PH_MOOD_SNORE_3, 1300 },
+    { PH_MOOD_SNORE_2B, 200 }, { PH_MOOD_SNORE_2, 200 }, { PH_MOOD_SNORE_1B, 200 },
+    { PH_MOOD_SNORE_1, 300 }, { PH_MOOD_SLEEPY, 800 }, { PH_MOOD_SLEEPY_NOD, 1600 },
+    { PH_MOOD_SLEEPY_OUT, 800 },
 };
 /* WORTH A LOOK: it wonders, looks about, and gets out a magnifying glass.
  * The face most rooms settle on, so it has the longest run of them. */
 static const ph_step_t k_run_curious[] = {
-    { PH_MOOD_CUR_Q1, 150 }, { PH_MOOD_CURIOUS_B, 150 }, { PH_MOOD_CUR_Q3, 300 },
-    { PH_MOOD_CURIOUS_B, 150 }, { PH_MOOD_CUR_Q3, 300 }, { PH_MOOD_CURIOUS_B, 150 },
-    { PH_MOOD_CUR_Q1, 150 }, { PH_MOOD_CURIOUS, 500 }, { PH_MOOD_CUR_BLINK, 150 },
-    { PH_MOOD_CURIOUS, 250 }, { PH_MOOD_CUR_L, 600 }, { PH_MOOD_CURIOUS, 200 },
-    { PH_MOOD_CUR_R, 600 }, { PH_MOOD_CURIOUS, 300 }, { PH_MOOD_SEARCH_1, 250 },
-    { PH_MOOD_SEARCH_2, 200 }, { PH_MOOD_SEARCH_3, 700 }, { PH_MOOD_SEARCH_4, 700 },
-    { PH_MOOD_SEARCH_3, 500 }, { PH_MOOD_SEARCH_4, 500 }, { PH_MOOD_SEARCH_2, 200 },
-    { PH_MOOD_SEARCH_1, 250 }, { PH_MOOD_CUR_BLINK, 150 }, { PH_MOOD_CURIOUS, 600 },
+    { PH_MOOD_CUR_Q1, 225 }, { PH_MOOD_CURIOUS_B, 225 }, { PH_MOOD_CUR_Q3, 450 },
+    { PH_MOOD_CURIOUS_B, 225 }, { PH_MOOD_CUR_Q3, 450 }, { PH_MOOD_CURIOUS_B, 225 },
+    { PH_MOOD_CUR_Q1, 225 }, { PH_MOOD_CURIOUS, 750 }, { PH_MOOD_CUR_BLINK, 225 },
+    { PH_MOOD_CURIOUS, 375 }, { PH_MOOD_CUR_L, 900 }, { PH_MOOD_CURIOUS, 300 },
+    { PH_MOOD_CUR_R, 900 }, { PH_MOOD_CURIOUS, 450 }, { PH_MOOD_SEARCH_1, 375 },
+    { PH_MOOD_SEARCH_2, 150 }, { PH_MOOD_SEARCH_2B, 150 }, { PH_MOOD_SEARCH_3, 1050 },
+    { PH_MOOD_SEARCH_4, 1050 }, { PH_MOOD_SEARCH_3, 750 }, { PH_MOOD_SEARCH_4, 750 },
+    { PH_MOOD_SEARCH_2B, 150 }, { PH_MOOD_SEARCH_2, 150 }, { PH_MOOD_SEARCH_1, 375 },
+    { PH_MOOD_CUR_BLINK, 225 }, { PH_MOOD_CURIOUS, 900 },
 };
 /* THE IDLE SCENES. */
-/* Dancing to its headphones: 0.7 s a bar, twelve to a scene. */
+/* Dancing to its headphones: 1.05 s a bar, eight to a scene. */
 static const ph_step_t k_run_dance[] = {
-    { PH_MOOD_DANCE_1, 250 }, { PH_MOOD_DANCE_2, 100 }, { PH_MOOD_DANCE_3, 250 },
-    { PH_MOOD_DANCE_4, 100 },
+    { PH_MOOD_DANCE_1, 375 }, { PH_MOOD_DANCE_2, 150 }, { PH_MOOD_DANCE_3, 375 },
+    { PH_MOOD_DANCE_4, 150 },
 };
-/* Three balls going round: 0.4 s to where the next one was, for ever. */
+/* Three balls going round, slowly: 1.2 s to where the next one was, for ever. */
 static const ph_step_t k_run_juggle[] = {
-    { PH_MOOD_JUGGLE_1, 100 }, { PH_MOOD_JUGGLE_2, 100 }, { PH_MOOD_JUGGLE_3, 100 },
-    { PH_MOOD_JUGGLE_4, 100 },
+    { PH_MOOD_JUGGLE_1, 75 }, { PH_MOOD_JUGGLE_1A, 75 }, { PH_MOOD_JUGGLE_1B, 75 },
+    { PH_MOOD_JUGGLE_1C, 75 }, { PH_MOOD_JUGGLE_2, 75 }, { PH_MOOD_JUGGLE_2A, 75 },
+    { PH_MOOD_JUGGLE_2B, 75 }, { PH_MOOD_JUGGLE_2C, 75 }, { PH_MOOD_JUGGLE_3, 75 },
+    { PH_MOOD_JUGGLE_3A, 75 }, { PH_MOOD_JUGGLE_3B, 75 }, { PH_MOOD_JUGGLE_3C, 75 },
+    { PH_MOOD_JUGGLE_4, 75 }, { PH_MOOD_JUGGLE_4A, 75 }, { PH_MOOD_JUGGLE_4B, 75 },
+    { PH_MOOD_JUGGLE_4C, 75 },
 };
 /* A shooting star, twice, watched across. 4.2 s, two to a scene. */
 static const ph_step_t k_run_star[] = {
-    { PH_MOOD_LOOK_R, 600 }, { PH_MOOD_STAR_1, 150 }, { PH_MOOD_STAR_2, 150 },
-    { PH_MOOD_STAR_3, 150 }, { PH_MOOD_STAR_4, 200 }, { PH_MOOD_LOOK_L, 500 },
-    { PH_MOOD_CALM, 600 }, { PH_MOOD_LOOK_UP, 450 }, { PH_MOOD_STAR_1, 150 },
-    { PH_MOOD_STAR_2, 150 }, { PH_MOOD_STAR_3, 150 }, { PH_MOOD_STAR_4, 200 },
+    { PH_MOOD_LOOK_R, 600 }, { PH_MOOD_STAR_1, 80 }, { PH_MOOD_STAR_1B, 80 },
+    { PH_MOOD_STAR_2, 80 }, { PH_MOOD_STAR_2B, 80 }, { PH_MOOD_STAR_3, 80 },
+    { PH_MOOD_STAR_3B, 80 }, { PH_MOOD_STAR_4, 170 }, { PH_MOOD_LOOK_L, 500 },
+    { PH_MOOD_CALM, 600 }, { PH_MOOD_LOOK_UP, 450 }, { PH_MOOD_STAR_1, 80 },
+    { PH_MOOD_STAR_1B, 80 }, { PH_MOOD_STAR_2, 80 }, { PH_MOOD_STAR_2B, 80 },
+    { PH_MOOD_STAR_3, 80 }, { PH_MOOD_STAR_3B, 80 }, { PH_MOOD_STAR_4, 170 },
     { PH_MOOD_SPARKLE, 250 }, { PH_MOOD_SPARKLE_B, 250 }, { PH_MOOD_SPARKLE, 250 },
 };
 static const ph_step_t k_run_listen[] = {
@@ -1478,6 +1506,8 @@ ph_mood_t ph_mood_frame(ph_mood_t m, uint32_t t_ms)
         return RUN_AT(k_run_cheer, t_ms);
     case PH_MOOD_CURIOUS:
         return RUN_AT(k_run_curious, t_ms);
+    case PH_MOOD_READ_A: /* What I found, with nothing in it */
+        return RUN_AT(k_run_read, t_ms);
     case PH_MOOD_WARY:
         /* Eyes darting: a glance away, then back to you. */
         return RUN_AT(k_run_wary, t_ms);
@@ -2304,6 +2334,24 @@ const char *ph_mood_name(ph_mood_t m)
         [PH_MOOD_STAR_2] = "star_2",
         [PH_MOOD_STAR_3] = "star_3",
         [PH_MOOD_STAR_4] = "star_4",
+        [PH_MOOD_JUGGLE_1B] = "juggle_1b",
+        [PH_MOOD_JUGGLE_2B] = "juggle_2b",
+        [PH_MOOD_JUGGLE_3B] = "juggle_3b",
+        [PH_MOOD_JUGGLE_4B] = "juggle_4b",
+        [PH_MOOD_STAR_1B] = "star_1b",
+        [PH_MOOD_STAR_2B] = "star_2b",
+        [PH_MOOD_STAR_3B] = "star_3b",
+        [PH_MOOD_SEARCH_2B] = "search_2b",
+        [PH_MOOD_SNORE_1B] = "snore_1b",
+        [PH_MOOD_SNORE_2B] = "snore_2b",
+        [PH_MOOD_JUGGLE_1A] = "juggle_1a",
+        [PH_MOOD_JUGGLE_1C] = "juggle_1c",
+        [PH_MOOD_JUGGLE_2A] = "juggle_2a",
+        [PH_MOOD_JUGGLE_2C] = "juggle_2c",
+        [PH_MOOD_JUGGLE_3A] = "juggle_3a",
+        [PH_MOOD_JUGGLE_3C] = "juggle_3c",
+        [PH_MOOD_JUGGLE_4A] = "juggle_4a",
+        [PH_MOOD_JUGGLE_4C] = "juggle_4c",
     };
     return ((unsigned)m < PH_MOOD_N) ? k_name[m] : "?";
 }
@@ -2320,6 +2368,72 @@ int ph_mood_hop(ph_mood_t prev, ph_mood_t now)
         return 5;
     }
     return 0;
+}
+
+void ph_sprite_pose(uint8_t *dst, const uint8_t *src, int w, int h,
+                    int foot_x, int foot_y, int lean, int wide, int tall)
+{
+    const size_t n = (size_t)w * (size_t)h;
+    if (!lean && wide == 1000 && tall == 1000) {
+        memcpy(dst, src, n * 3u);
+        return;
+    }
+    if (wide <= 0 || tall <= 0) return;
+    const uint16_t *sc = (const uint16_t *)(const void *)src;
+    const uint8_t *sa = src + n * 2u;
+    uint16_t *dc = (uint16_t *)(void *)dst;
+    uint8_t *da = dst + n * 2u;
+    /* Where each drawn pixel comes from: turned back, then unstretched. */
+    const float a = (float)lean * 0.1f * 3.14159265f / 180.0f;
+    const float c = cosf(a), s = sinf(a);
+    const float kx = 1000.0f / (float)wide, ky = 1000.0f / (float)tall;
+    const int32_t dux = (int32_t)(c * kx * 65536.0f), dvx = (int32_t)(-s * ky * 65536.0f);
+    for (int y = 0; y < h; y++) {
+        const float ry = (float)(y - foot_y), rx = (float)-foot_x;
+        int32_t u = (int32_t)(((c * rx + s * ry) * kx + (float)foot_x) * 65536.0f);
+        int32_t v = (int32_t)(((-s * rx + c * ry) * ky + (float)foot_y) * 65536.0f);
+        for (int x = 0; x < w; x++, u += dux, v += dvx, dc++, da++) {
+            const int ix = u >> 16, iy = v >> 16;
+            *dc = 0;
+            *da = 0;
+            if (ix < 0 || iy < 0 || ix >= w - 1 || iy >= h - 1) continue;
+            const size_t at = (size_t)iy * (size_t)w + (size_t)ix;
+            const uint32_t a00 = sa[at], a10 = sa[at + 1u];
+            const uint32_t a01 = sa[at + (size_t)w], a11 = sa[at + (size_t)w + 1u];
+            if ((a00 & a10 & a01 & a11) == 255u) {
+                /* All of it there: the middle, and most of it. Red and blue
+                 * are mixed in one half of a word and green in the other, in thirty-seconds. */
+                const uint32_t qx = ((uint32_t)u >> 13) & 7u, qy = ((uint32_t)v >> 13) & 7u;
+                const uint32_t q11 = (qx * qy) >> 1, q10 = qx * 4u - q11, q01 = qy * 4u - q11;
+                const uint32_t q00 = 32u - q10 - q01 - q11;
+                const uint32_t k = 0x07E0F81Fu;
+                const uint32_t p00 = sc[at], p10 = sc[at + 1u];
+                const uint32_t p01 = sc[at + (size_t)w], p11 = sc[at + (size_t)w + 1u];
+                const uint32_t m = ((((p00 | (p00 << 16)) & k) * q00 + ((p10 | (p10 << 16)) & k) * q10 +
+                                     ((p01 | (p01 << 16)) & k) * q01 + ((p11 | (p11 << 16)) & k) * q11) >> 5) & k;
+                *dc = (uint16_t)(m | (m >> 16));
+                *da = 255u;
+                continue;
+            }
+            if (!(a00 | a10 | a01 | a11)) continue;
+            const uint32_t fx = ((uint32_t)u >> 12) & 15u, fy = ((uint32_t)v >> 12) & 15u;
+            const uint32_t w11 = fx * fy, w10 = fx * 16u - w11, w01 = fy * 16u - w11;
+            const uint32_t w00 = 256u - w10 - w01 - w11;
+            /* Each corner's colour counts for as much as it is there, or the
+             * clear pixels round the edge, which are black, draw a fringe. */
+            const uint32_t p00 = w00 * a00, p10 = w10 * a10, p01 = w01 * a01, p11 = w11 * a11;
+            const uint32_t sum = p00 + p10 + p01 + p11;
+            if (sum < 128u) continue;
+            const uint32_t c00 = sc[at], c10 = sc[at + 1u];
+            const uint32_t c01 = sc[at + (size_t)w], c11 = sc[at + (size_t)w + 1u];
+            const uint32_t r = ((c00 >> 11) * p00 + (c10 >> 11) * p10 + (c01 >> 11) * p01 + (c11 >> 11) * p11 + sum / 2u) / sum;
+            const uint32_t g = (((c00 >> 5) & 63u) * p00 + ((c10 >> 5) & 63u) * p10 +
+                                ((c01 >> 5) & 63u) * p01 + ((c11 >> 5) & 63u) * p11 + sum / 2u) / sum;
+            const uint32_t b = ((c00 & 31u) * p00 + (c10 & 31u) * p10 + (c01 & 31u) * p01 + (c11 & 31u) * p11 + sum / 2u) / sum;
+            *dc = (uint16_t)((r << 11) | (g << 5) | b);
+            *da = (uint8_t)((sum + 128u) >> 8);
+        }
+    }
 }
 
 #define HOLD_FOOT 154.0f

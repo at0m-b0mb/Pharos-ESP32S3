@@ -49,7 +49,7 @@ The board is the Waveshare ESP32-S3-Touch-AMOLED-1.75C; [docs/HARDWARE.md](docs/
 ## Meet the keeper
 
 <p align="center">
-  <img src="assets/branding/keeper_alive.gif" width="300" alt="The keeper's day: quiet, listening, tea, sweeping the beam, reading, radar, dancing, juggling, then worth a look, a real finding, act on this, all clear, not watching">
+  <img src="assets/branding/keeper_alive.webp" width="300" alt="The keeper's day: quiet, listening, tea, sweeping the beam, reading, radar, dancing, juggling, then worth a look, a real finding, act on this, all clear, not watching">
   &nbsp;&nbsp;
   <img src="assets/branding/pharos_tour.gif" width="300" alt="A tour of the device, photographed off the glass">
 </p>
@@ -57,7 +57,7 @@ The board is the Waveshare ESP32-S3-Touch-AMOLED-1.75C; [docs/HARDWARE.md](docs/
 Pharos is a lighthouse, so it has a lighthouse to look after you. **The keeper** lives on the screen and tells you how things are before you read a word: it smiles when the air is quiet, points when something is worth a look, fidgets at a real finding, and throws its arms up with its lamp flaring red when something is being done to the air. When the room is quiet it gets on with its day, with headphones, a cup of tea, a book.
 
 <p align="center">
-  <img src="assets/branding/lantern_alive.gif" width="300" alt="The lantern keeper doing the same: listening, dancing, juggling, searching with a magnifying glass, worried, alarmed, asleep">
+  <img src="assets/branding/lantern_alive.webp" width="300" alt="The lantern keeper doing the same: listening, dancing, juggling, searching with a magnifying glass, worried, alarmed, asleep">
 </p>
 
 There is a second keeper, the original lantern, with the same moods. Tap **KEEPER** in the settings to swap them.

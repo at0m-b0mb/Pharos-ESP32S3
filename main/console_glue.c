@@ -483,6 +483,10 @@ static int cli_diag(int argc, char **argv)
                (unsigned)(ks.frames ? ks.total_us / ks.frames : 0u),
                (unsigned)ks.worst_us, (unsigned)ks.failed,
                (unsigned)(ks.ram_bytes / 1024));
+        printf("glide     : %u steps, one every %u ms, longest %u ms; each takes %u us, worst %u us\n",
+               (unsigned)ks.poses, (unsigned)(ks.gaps ? ks.gap_ms / ks.gaps : 0u),
+               (unsigned)ks.gap_worst_ms, (unsigned)(ks.poses ? ks.pose_us / ks.poses : 0u),
+               (unsigned)ks.pose_worst_us);
     }
     printf("heap free : %u B (min %u)\n",
            (unsigned)esp_get_free_heap_size(),

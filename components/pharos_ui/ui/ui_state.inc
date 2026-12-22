@@ -582,25 +582,3 @@ static struct ui_fact s_facts[UI_FACTS_MAX];
 EXT_RAM_BSS_ATTR static struct ui_fact s_story_fact[PHAROS_HUD_ROWS];
 static uint8_t s_story_row_find[PHAROS_HUD_ROWS];
 static unsigned s_story_row_n;
-
-/* HOW LONG A FACE HAS BEEN SHOWING ITS MOOD.
- *
- * Some of the keeper's motion happens once, when a mood begins: the arm
- * comes up before it waves, an alarm starts with a flinch (ph_mood_play).
- * The pages work the mood out afresh on every paint and keep nothing, so
- * each face that wants a way in keeps one of these. */
-typedef struct {
-    uint8_t mood;     /* the base mood last asked about */
-    bool known;
-    uint32_t at_ms;   /* when it became that */
-} mood_clock_t;
-
-static uint32_t mood_since(mood_clock_t *c, ph_mood_t base, uint32_t now_ms)
-{
-    if (!c->known || c->mood != (uint8_t)base) {
-        c->known = true;
-        c->mood = (uint8_t)base;
-        c->at_ms = now_ms;
-    }
-    return now_ms - c->at_ms;
-}

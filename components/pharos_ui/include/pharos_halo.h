@@ -889,6 +889,25 @@ typedef enum {
     PH_MOOD_STAR_2,   /* ...over the lamp */
     PH_MOOD_STAR_3,
     PH_MOOD_STAR_4,   /* ...and away */
+    /* Halfway places, for the things that travel. */
+    PH_MOOD_JUGGLE_1B,
+    PH_MOOD_JUGGLE_2B,
+    PH_MOOD_JUGGLE_3B,
+    PH_MOOD_JUGGLE_4B,
+    PH_MOOD_STAR_1B,
+    PH_MOOD_STAR_2B,
+    PH_MOOD_STAR_3B,
+    PH_MOOD_SEARCH_2B,
+    PH_MOOD_SNORE_1B,
+    PH_MOOD_SNORE_2B,
+    PH_MOOD_JUGGLE_1A,
+    PH_MOOD_JUGGLE_1C,
+    PH_MOOD_JUGGLE_2A,
+    PH_MOOD_JUGGLE_2C,
+    PH_MOOD_JUGGLE_3A,
+    PH_MOOD_JUGGLE_3C,
+    PH_MOOD_JUGGLE_4A,
+    PH_MOOD_JUGGLE_4C,
     PH_MOOD_N,
 } ph_mood_t;
 
@@ -966,6 +985,17 @@ ph_splash_t ph_splash_frame(uint32_t t_ms);
 #define PH_HOP_UP_MS   110u
 #define PH_HOP_DOWN_MS 190u
 int ph_mood_hop(ph_mood_t prev, ph_mood_t now);
+
+/* A SPRITE, TURNED AND STRETCHED ABOUT ITS FOOT. `src` and `dst` are w*h
+ * RGB565 (little-endian) followed by w*h of alpha, and must not overlap.
+ * lean is tenths of a degree clockwise, wide and tall are thousandths. What
+ * falls outside the box is lost, what comes in from outside is clear.
+ *
+ * Done here, once a step, because the display draws in strips: a rotation
+ * left to LVGL is worked out again for every strip and layer it touches, and
+ * took the home page from 46 frames a second to 28. */
+void ph_sprite_pose(uint8_t *dst, const uint8_t *src, int w, int h,
+                    int foot_x, int foot_y, int lean, int wide, int tall);
 /* When the keeper is first awake and the arm starts up (the name is timed
  * to this), and when the wave begins. */
 #define PH_SPLASH_AWAKE_MS 450u
@@ -1031,6 +1061,16 @@ const char *ph_mood_name(ph_mood_t m);
  * bunches the steps in the middle of the swing, so they came faster than
  * they could be drawn. 2 px over 3.6 s is under half the repaints and
  * spreads them out; on the glass it still breathes. */
+/* A frame that leans or crouches differently from the last one is turned
+ * and stretched to where that one stood, and let go: the lean glides, and
+ * costs no pictures. A lean in the art is a turn about the foot, so a turn
+ * about the foot undoes it exactly. */
+#define PH_KEEPER_LEAN_MS 220u
+#define PH_KEEPER_LEAN_FAST_MS 130u /* in an alarm */
+/* How often the keeper looks at its own clock. The page's repaint is every
+ * 105 to 130 ms and never even, and a run of 100 ms frames sampled by it
+ * dropped some and held others: that was the choppiness. */
+#define PH_KEEPER_TICK_MS 20u
 #define PH_KEEPER_FLOAT   2
 #define PH_KEEPER_BREATH_MS 3600u
 

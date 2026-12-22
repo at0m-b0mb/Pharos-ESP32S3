@@ -5,7 +5,7 @@
     python3 tools/site/make_keeper.py --check    are they still the firmware's?
 
 Compiles tools/avatar/frames.c against the firmware's own ph_mood_frame() and
-asks it which frame the device shows every 100 ms in each of the five moods.
+asks it which frame the device shows, moment by moment, in each of the five moods.
 The pictures are the renders the firmware's images are made from. So the page
 shows the keeper doing what the device does, at the device's own times, and
 cannot show it doing anything else. Same idea as tools/avatar/make_gif.py; the
@@ -36,7 +36,7 @@ ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 RENDER = os.path.join(ROOT, "assets", "avatar", "render_v2")
 OUT_DIR = os.path.join(ROOT, "docs", "flasher")
 
-STEP = 100   # ms per sampled frame, the firmware's own repaint period
+STEP = 10    # ms per sampled frame; every hold is a multiple of it
 CELL_H = 400  # px; the page shows the keeper about 240 px tall, so under 2x
 COLS = 8
 
@@ -60,13 +60,13 @@ MOODS = [
         "mood": "curious", "word": "worth a look", "lamp": "#FFC34A",
         "means": "Something out of the ordinary, and not yet evidence of "
                  "anything.",
-        "windows": [(0, 8000, "")],
+        "windows": [(0, 12000, "")],
     },
     {
         "mood": "wary", "word": "a real finding", "lamp": "#EF9239",
         "means": "Evidence that holds up. Read what it found before you "
                  "carry on.",
-        "windows": [(0, 4300, "")],
+        "windows": [(0, 6450, "")],
     },
     {
         "mood": "alarm", "word": "act on this", "lamp": "#E75142",
@@ -78,7 +78,7 @@ MOODS = [
         "mood": "sleepy", "word": "not watching", "lamp": "#8A8478",
         "means": "Nothing is listening, so quiet here would mean nothing. "
                  "It says so instead.",
-        "windows": [(0, 7200, "")],
+        "windows": [(0, 14400, "")],
     },
 ]
 

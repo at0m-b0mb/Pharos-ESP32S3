@@ -379,18 +379,59 @@ XFORM.update({
     "dance_2": (1.0, 0.94), "dance_4": (1.0, 0.94),
     "alarm_l": (1.0, 0.98), "alarm_r": (1.0, 0.98),
 })
+# Halfway places, for the things that travel: a ball that jumped thirty
+# degrees at a time, a star that crossed the roof in four.
+MOODS.update({
+    "juggle_1b": (PS_GOOD,  2.4,   0.10, "up_r",    "smile",  "none",     0.0, True),
+    "juggle_2b": (PS_GOOD,  2.4,   0.10, "look_up", "smile",  "none",     0.0, True),
+    "juggle_3b": (PS_GOOD,  2.4,   0.10, "up_l",    "smile",  "none",     0.0, True),
+    "juggle_4b": (PS_GOOD,  2.4,   0.10, "look_up", "smile",  "none",     0.0, True),
+    "juggle_1a": (PS_GOOD,  2.4,   0.10, "up_r", "smile", "none", 0.0, True),
+    "juggle_1c": (PS_GOOD,  2.4,   0.10, "up_r", "smile", "none", 0.0, True),
+    "juggle_2a": (PS_GOOD,  2.4,   0.10, "look_up", "smile", "none", 0.0, True),
+    "juggle_2c": (PS_GOOD,  2.4,   0.10, "look_up", "smile", "none", 0.0, True),
+    "juggle_3a": (PS_GOOD,  2.4,   0.10, "up_l", "smile", "none", 0.0, True),
+    "juggle_3c": (PS_GOOD,  2.4,   0.10, "up_l", "smile", "none", 0.0, True),
+    "juggle_4a": (PS_GOOD,  2.4,   0.10, "look_up", "smile", "none", 0.0, True),
+    "juggle_4c": (PS_GOOD,  2.4,   0.10, "look_up", "smile", "none", 0.0, True),
+    "star_1b":   (PS_GOOD,  2.4,   0.10, "up_r",    "smile",  "none",     0.0, True),
+    "star_2b":   (PS_GOOD,  2.4,   0.10, "look_up", "smile",  "none",     0.0, True),
+    "star_3b":   (PS_GOOD,  2.4,   0.10, "up_l",    "grin",   "none",     0.0, True),
+    "search_2b": (PS_WARN,  2.6,   0.15, "look_r",  "flat",   "none",     2.0, True),
+    "snore_1b":  (None,     0.0,   0.0,  "shut",    "flat",   "none",    -7.0, False),
+    "snore_2b":  (None,     0.0,   0.0,  "shut",    "flat",   "none",    -7.0, False),
+})
+PROPS.update({
+    "juggle_1b": "balls_0b", "juggle_2b": "balls_1b",
+    "juggle_3b": "balls_2b", "juggle_4b": "balls_3b",
+    "juggle_1a": "balls_0a",
+    "juggle_1c": "balls_0c",
+    "juggle_2a": "balls_1a",
+    "juggle_2c": "balls_1c",
+    "juggle_3a": "balls_2a",
+    "juggle_3c": "balls_2c",
+    "juggle_4a": "balls_3a",
+    "juggle_4c": "balls_3c",
+    "star_1b": "star_ab", "star_2b": "star_bc", "star_3b": "star_cd",
+    "search_2b": "lens_2b", "snore_1b": "snore_sm", "snore_2b": "snore_ml",
+})
 # A bubble at the nose of something asleep, and how big it has got.
-SNORE = {"snore_s": 0.09, "snore_m": 0.15, "snore_l": 0.21}
+SNORE = {"snore_s": 0.09, "snore_sm": 0.12, "snore_m": 0.15, "snore_ml": 0.18,
+         "snore_l": 0.21}
 # Twelve steps round, three balls four apart, so four frames go round for ever.
 BALLS = {"balls_%d" % i: i for i in range(4)}
+BALLS.update({"balls_%d%s" % (i, c): i + part for i in range(4)
+              for c, part in (("a", 0.25), ("b", 0.5), ("c", 0.75))})
 # The star: where its head is, over the roof from right to left.
 STARS = {"star_a": (0.74, 2.36), "star_b": (0.30, 2.30), "star_c": (-0.34, 2.16),
-         "star_d": (-0.76, 1.94)}
+         "star_d": (-0.76, 1.94),
+         "star_ab": (0.52, 2.34), "star_bc": (-0.02, 2.24), "star_cd": (-0.55, 2.06)}
 
 # The magnifying glass: its middle, and how far its handle's end is from it.
 # Laid out on the globe, like the face; over the keeper's eye at the last.
 LENS_AT = {"lens_1": ((0.56, 0.74), (0.05, -0.40)),
            "lens_2": ((0.56, 0.98), (0.12, -0.43)),
+           "lens_2b": ((0.47, 1.14), (0.16, -0.42)),
            "lens_3": ((0.38, 1.30), (0.20, -0.42))}
 
 V2_ONLY = {"flag_a", "flag_b", "flag_c", "flag_d"}
@@ -1651,6 +1692,17 @@ POSE_OF = {
     "cheer_l": "cheer", "cheer_r": "cheer",
     "dance_1": "dance_r", "dance_2": "dance_m", "dance_3": "dance_l", "dance_4": "dance_m",
     "juggle_1": "toss_r", "juggle_2": "toss_m", "juggle_3": "toss_l", "juggle_4": "toss_m",
+    "juggle_1b": "toss_r", "juggle_2b": "toss_m", "juggle_3b": "toss_l",
+    "juggle_4b": "toss_m", "search_2b": "lens_up", "snore_1b": "limp", "snore_2b": "limp",
+    "juggle_1a": "toss_r",
+    "juggle_1c": "toss_r",
+    "juggle_2a": "toss_m",
+    "juggle_2c": "toss_m",
+    "juggle_3a": "toss_l",
+    "juggle_3c": "toss_l",
+    "juggle_4a": "toss_m",
+    "juggle_4c": "toss_m",
+    "star_1b": "rise_1", "star_2b": "rise_2",
     "star_1": "rise_1", "star_2": "rise_2", "star_3": "rise_1",
 }
 

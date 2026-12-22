@@ -34,6 +34,7 @@ static bool lantern(void)
  * "already showing it" is answered without the caller keeping anything. */
 typedef struct {
     uint8_t *px;
+    uint8_t *flat;  /* the frame as unpacked, once this view has been posed */
     uint32_t cap;
     const ph_keeper_pack_t *have;
     lv_image_dsc_t dsc;
@@ -68,6 +69,11 @@ static bool inflate_into(view_t *v, const ph_keeper_pack_t *p)
         if (v->px) {
             heap_caps_free(v->px);
             s_stats.ram_bytes -= v->cap;
+            if (v->flat) {
+                heap_caps_free(v->flat);
+                v->flat = NULL;
+                s_stats.ram_bytes -= v->cap;
+            }
         }
         v->px = px;
         v->cap = need;
@@ -92,6 +98,38 @@ static bool inflate_into(view_t *v, const ph_keeper_pack_t *p)
     return true;
 }
 
+/* A page posed into a view it owns: `flat` is allocated the first time. */
+void pharos_keeper_pose(lv_obj_t *img, ph_keeper_view_t view, int lean, int wide, int tall)
+{
+    if (!img || (unsigned)view >= PH_KEEPER_VIEW_N) return;
+    view_t *v = &s_view[view];
+    if (!v->have) return;
+    if (!v->flat) {
+        v->flat = heap_caps_malloc(v->cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!v->flat) return; /* it stands as drawn: a cut, not a glide */
+        memcpy(v->flat, v->px, v->cap);
+        s_stats.ram_bytes += v->cap;
+    }
+    /* How evenly a glide is drawn, for `diag`: nothing else can say whether
+     * it is smooth without somebody's eye on the glass. */
+    static int64_t s_was;
+    const int64_t t0 = esp_timer_get_time();
+    ph_sprite_pose(v->px, v->flat, v->have->w, v->have->h, v->have->foot_x, v->have->foot_y,
+                   lean, wide, tall);
+    const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+    s_stats.poses++;
+    s_stats.pose_us = (s_stats.pose_us > UINT32_MAX - us) ? UINT32_MAX : s_stats.pose_us + us;
+    if (us > s_stats.pose_worst_us) s_stats.pose_worst_us = us;
+    if (s_was) {
+        const uint32_t gap = (uint32_t)((t0 - s_was) / 1000);
+        s_stats.gaps++;
+        s_stats.gap_ms += gap;
+        if (gap > s_stats.gap_worst_ms) s_stats.gap_worst_ms = gap;
+    }
+    s_was = (lean || wide != 1000 || tall != 1000) ? t0 : 0; /* 0: it has arrived */
+    lv_obj_invalidate(img);
+}
+
 static void show_pack(lv_obj_t *img, ph_keeper_view_t view, const ph_keeper_pack_t *p)
 {
     if (!img || (unsigned)view >= PH_KEEPER_VIEW_N || !p) return;
@@ -114,6 +152,7 @@ static void show_pack(lv_obj_t *img, ph_keeper_view_t view, const ph_keeper_pack
         }
         return;
     }
+    if (v->flat) memcpy(v->flat, v->px, frame_bytes(p));
     v->have = p;
     v->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     v->dsc.header.cf = LV_COLOR_FORMAT_RGB565A8;
@@ -133,6 +172,11 @@ static void show_pack(lv_obj_t *img, ph_keeper_view_t view, const ph_keeper_pack
 void pharos_keeper_show(lv_obj_t *img, ph_keeper_view_t view, ph_mood_t m)
 {
     show_pack(img, view, lantern() ? pharos_keeper_image_v1(m) : pharos_keeper_image_v2(m));
+}
+
+const ph_keeper_pack_t *pharos_keeper_held(ph_keeper_view_t view)
+{
+    return ((unsigned)view < PH_KEEPER_VIEW_N) ? s_view[view].have : NULL;
 }
 
 void pharos_keeper_show_family(lv_obj_t *img, ph_keeper_view_t view, ph_domain_t d)

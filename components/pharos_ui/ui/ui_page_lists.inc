@@ -206,8 +206,7 @@ static void paint_family(void)
                  watching);
     }
     (void)worst_band;
-    const uint8_t mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, worst, UINT32_MAX),
-                                                (uint32_t)(now / 1000ull));
+    const uint8_t mood = (uint8_t)ph_mood_of(true, true, worst, UINT32_MAX);
     pharos_hud_story(k_modes[s_fam].title, sum, rows, k, s_fam_page, pages, mood,
                      pages > 1u ? (s_fam_page + 1u < pages ? "tap a row" UI_DOT "more below"
                                                            : "tap a row" UI_DOT "more above")
@@ -640,10 +639,7 @@ static void paint_story(void)
         sum[0] = '\0';
     }
     pharos_hud_story("What I found", sum, rows, k, s_story_page, pages,
-                     (uint8_t)ph_mood_frame(PH_MOOD_CALM,
-                                            (uint32_t)(now / 1000ull)) ==
-                             PH_MOOD_BLINK ? PH_MOOD_READ_B : PH_MOOD_READ_A,
-                     NULL);
+                     (uint8_t)PH_MOOD_READ_A, NULL);
     pharos_hud_pager(-1);
     pharos_bsp_display_unlock();
 }
@@ -694,8 +690,7 @@ static void paint_away(void)
         .when = when,
         .explain = text,
         .hint = "tap: everything I found",
-        .mood = (uint8_t)ph_mood_frame(ph_mood_of(true, true, lv, UINT32_MAX),
-                                       (uint32_t)(now / 1000ull)),
+        .mood = (uint8_t)ph_mood_of(true, true, lv, UINT32_MAX),
     };
     pharos_hud_card(&c);
     pharos_hud_pager(-1);

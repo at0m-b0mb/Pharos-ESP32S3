@@ -24,8 +24,7 @@ static void paint_guide(void)
             .title = t->title, .line1 = t->line1, .line2 = t->line2,
             .hint = t->hint, .teaches = (uint8_t)t->teaches,
             .anim = (pharos_guide_anim_t)k_guide[at].anim,
-            .mood = (uint8_t)ph_mood_frame((ph_mood_t)k_guide[at].mood,
-                                           (uint32_t)(esp_timer_get_time() / 1000)),
+            .mood = k_guide[at].mood,
         };
         pharos_hud_guide(&g);
     }

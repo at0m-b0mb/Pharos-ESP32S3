@@ -7,8 +7,9 @@
  *
  * Frames are stored raw-deflated, a quarter of their size, and LVGL cannot
  * draw that. So nothing hands LVGL a frame any more. Each image object that
- * shows the keeper is a VIEW: it owns one buffer in PSRAM, the size of one
- * frame, and pharos_keeper_show() inflates the frame it is asked for into
+ * shows the keeper is a VIEW: it owns a buffer in PSRAM, the size of one
+ * frame, that LVGL draws, and a second once it has been posed
+ * (pharos_keeper_pose); and pharos_keeper_show() inflates the frame it is asked for into
  * that buffer with the inflater in the chip's ROM.
  *
  * One buffer per object, and not a shared cache, on purpose. A cache hands
@@ -41,6 +42,11 @@ typedef struct {
     const uint8_t *z;
     uint32_t zlen;
     uint16_t w, h;
+    /* How the frame stands: turned about the foot (tenths of a degree,
+     * clockwise) and stretched (thousandths). */
+    int16_t foot_x, foot_y;
+    int16_t lean;
+    uint16_t wide, tall;
 } ph_keeper_pack_t;
 
 /* The image objects that show the keeper. One buffer each. */
@@ -59,6 +65,13 @@ typedef enum {
  * size) the view keeps what it was showing and says so once in the log. */
 void pharos_keeper_show(lv_obj_t *img, ph_keeper_view_t view, ph_mood_t m);
 
+/* The frame a view is holding, or NULL before its first. */
+const ph_keeper_pack_t *pharos_keeper_held(ph_keeper_view_t view);
+
+/* Turn and stretch the frame a view holds about its foot (tenths of a degree
+ * clockwise, thousandths). 0, 1000, 1000 is the frame as it was drawn. */
+void pharos_keeper_pose(lv_obj_t *img, ph_keeper_view_t view, int lean, int wide, int tall);
+
 /* The drawer card picture for a detector family. */
 void pharos_keeper_show_family(lv_obj_t *img, ph_keeper_view_t view, ph_domain_t d);
 
@@ -72,6 +85,12 @@ typedef struct {
     uint32_t total_us;   /* time spent inflating, saturating        */
     uint32_t worst_us;   /* the slowest single frame                */
     uint32_t failed;     /* frames that could not be shown          */
+    uint32_t poses;      /* steps of a glide drawn (pharos_keeper_pose) */
+    uint32_t pose_us;    /* time spent on them, saturating          */
+    uint32_t pose_worst_us;
+    uint32_t gaps;       /* steps that followed another in one glide */
+    uint32_t gap_ms;     /* time between those, summed              */
+    uint32_t gap_worst_ms;
     uint32_t ram_bytes;  /* PSRAM held by the views' buffers        */
 } pharos_keeper_stats_t;
 void pharos_keeper_stats(pharos_keeper_stats_t *out);
