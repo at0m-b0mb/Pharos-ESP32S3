@@ -60,8 +60,8 @@ echo "[1] transmit primitives are not called outside the fence"
 for sym in "${TX_SYMBOLS[@]}"; do
   # Match calls: "sym(" but not the wrap/real definitions or a comment mention.
   hits=$(grep -rnE "\b${sym}\s*\(" \
-          --include='*.c' --include='*.cpp' --include='*.h' \
-          components main 2>/dev/null \
+          --include='*.c' --include='*.cpp' --include='*.h' --include='*.inc' \
+          components lenses main 2>/dev/null \
         | grep -v 'components/pharos_radio/tx_fence.c' \
         | grep -vE '__(wrap|real)_' \
         | grep -vE '^\s*//|^\s*\*' )
@@ -77,7 +77,8 @@ done
 echo
 echo "[2] no access-point mode is ever requested"
 apmode=$(grep -rnE 'esp_wifi_set_mode\s*\(\s*WIFI_MODE_(AP|APSTA)' \
-          --include='*.c' components main 2>/dev/null \
+          --include='*.c' --include='*.h' --include='*.inc' \
+          components lenses main 2>/dev/null \
         | grep -v 'components/pharos_radio/tx_fence.c')
 if [ -n "$apmode" ]; then
   bad "an AP mode is requested:"
