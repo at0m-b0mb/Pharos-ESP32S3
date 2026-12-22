@@ -643,238 +643,274 @@ static bool station_peer(const pw_engine_t *e, uint64_t start_us,
     return false;
 }
 
-void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
-                 pw_verdict_t *out)
+/* THE WINDOW BEING JUDGED, and how much of it was really heard. Worked out
+ * once, and shared by every question below. */
+typedef struct {
+    const pw_engine_t *e;
+    uint64_t now_us;
+    uint64_t start_us;  /* the oldest moment that still counts        */
+    uint32_t window_ms;
+    uint32_t win_s;     /* the same window, in whole one-second slots */
+    uint32_t now_sec;
+    uint32_t dwell;     /* per mille of it spent on this channel      */
+    uint32_t yield;     /* per mille of the frames the bus kept       */
+} pw_window_t;
+
+static pw_window_t window_open(const pw_engine_t *e, uint64_t now_us,
+                               const pw_context_t *ctx)
 {
-    if (!out) {
-        return;
+    pw_window_t w = { .e = e, .now_us = now_us };
+
+    w.window_ms = ctx->window_ms ? ctx->window_ms : 10000u;
+    if (w.window_ms > PW_WINDOW_SLOTS * 1000u) {
+        w.window_ms = PW_WINDOW_SLOTS * 1000u;
     }
-    memset(out, 0, sizeof(*out));
-    if (!e || !ctx) {
-        return;
-    }
+    const uint64_t window_us = (uint64_t)w.window_ms * 1000ull;
+    w.start_us = (now_us > window_us) ? (now_us - window_us) : 0ull;
 
-    uint32_t window_ms = ctx->window_ms ? ctx->window_ms : 10000u;
-    if (window_ms > PW_WINDOW_SLOTS * 1000u) {
-        window_ms = PW_WINDOW_SLOTS * 1000u;
-    }
-    const uint64_t window_us = (uint64_t)window_ms * 1000ull;
-    const uint64_t start_us = (now_us > window_us) ? (now_us - window_us) : 0ull;
+    w.now_sec = (uint32_t)(now_us / 1000000ull);
+    w.win_s = (w.window_ms + 999u) / 1000u;
+    if (w.win_s == 0) w.win_s = 1;
+    if (w.win_s > PW_WINDOW_SLOTS) w.win_s = PW_WINDOW_SLOTS;
 
-    out->ceiling = pw_ceiling(ctx);
+    w.dwell = clamp_u32(ctx->dwell_permil, 1, 1000);
+    w.yield = clamp_u32(ctx->bus_yield_permil, 1, 1000);
+    return w;
+}
 
-    const uint32_t dwell = clamp_u32(ctx->dwell_permil, 1, 1000);
-    const uint32_t yield = clamp_u32(ctx->bus_yield_permil, 1, 1000);
-    if (dwell < 500) out->notes |= PW_NOTE_THIN_DWELL;
-    if (yield < 950) out->notes |= PW_NOTE_LOSSY;
+static bool in_window(const pw_window_t *w, const pw_slot_t *s)
+{
+    return s->sec <= w->now_sec && (w->now_sec - s->sec) < w->win_s;
+}
 
-    /* --- windowed counts from the per-second slots --------------------- */
-    const uint32_t now_sec = (uint32_t)(now_us / 1000000ull);
-    uint32_t win_s = (window_ms + 999u) / 1000u;
-    if (win_s == 0) win_s = 1;
-    if (win_s > PW_WINDOW_SLOTS) win_s = PW_WINDOW_SLOTS;
-
-    uint32_t counted = 0, rejoins = 0, peak = 0;
+/* How many, from the per-second slots: the totals stay true however large the
+ * flood, because nothing here depends on the hit ring. */
+static void count_seconds(const pw_window_t *w, pw_verdict_t *out)
+{
     for (unsigned i = 0; i < PW_WINDOW_SLOTS; i++) {
-        const pw_slot_t *s = &e->slots[i];
-        if (s->sec > now_sec) continue;
-        if ((now_sec - s->sec) >= win_s) continue;
-        counted += s->disconnects;
-        rejoins += s->rejoins;
-        if (s->disconnects > peak) {
-            peak = s->disconnects;
+        const pw_slot_t *s = &w->e->slots[i];
+        if (!in_window(w, s)) continue;
+        out->observed += s->disconnects;
+        out->rejoins += s->rejoins;
+        if (s->disconnects > out->peak_second) {
+            out->peak_second = s->disconnects;
         }
     }
-    out->observed = counted;
-    out->peak_second = peak;
-    out->rejoins = rejoins;
+}
 
-    /* --- shape, from the most recent frames in the window --------------- */
+/* Burst shape: the longest run of consecutive disconnects aimed at one
+ * destination inside half a second. Every deauth tool emits in tight runs
+ * (aireplay-ng defaults to 64 per burst); an access point disconnecting a
+ * client that timed out sends one or two.
+ *
+ * AND A DIRECTED FLOOD IS SENT BOTH WAYS. Aimed at one client, the same
+ * tools alternate: a frame to the client in the access point's name,
+ * then one to the access point in the client's. The destination changes
+ * on every frame and the two radios being spoken for do not, so sixty-
+ * four pairs read as a run of one.
+ *
+ * A frame going back the other way between the same two radios therefore
+ * does not END a run. It does not lengthen it either: each direction is
+ * counted on its own and the run is the longer of the two, so a goodbye
+ * and the answer to it are still two short runs and not one long one. */
+typedef struct {
+    uint8_t dst[6];
+    uint8_t src[6];
+    uint32_t len;  /* frames this way                 */
+    uint32_t back; /* frames the other way            */
+    uint32_t best; /* the longest of either, so far   */
+    uint64_t last_us;
+    bool open;
+} pw_run_t;
+
+static void run_add(pw_run_t *r, const pw_hit_t *h)
+{
+    /* Walking backwards in time, so a "run" is contiguous here too. */
+    const bool near = r->open && (r->last_us - h->t_us) <= 500000ull;
+    if (near && mac_eq(r->dst, h->dst)) {
+        r->len++;
+    } else if (near && mac_eq(r->dst, h->src) && mac_eq(r->src, h->dst)) {
+        r->back++;
+    } else {
+        memcpy(r->dst, h->dst, 6);
+        memcpy(r->src, h->src, 6);
+        r->len = 1;
+        r->back = 0;
+        r->open = true;
+    }
+    r->last_us = h->t_us;
+    if (r->len > r->best) {
+        r->best = r->len;
+    }
+    if (r->back > r->best) {
+        r->best = r->back;
+    }
+}
+
+/* Add an address to a list of different ones, while there is room. */
+static void mac_add(uint8_t list[][6], unsigned *n, unsigned max,
+                    const uint8_t *mac)
+{
+    for (unsigned i = 0; i < *n; i++) {
+        if (mac_eq(list[i], mac)) {
+            return;
+        }
+    }
+    if (*n < max) {
+        memcpy(list[(*n)++], mac, 6);
+    }
+}
+
+/* The reason codes given, and how often each. */
+typedef struct {
+    uint16_t code[8];
+    uint16_t hits[8];
+    unsigned n;
+} pw_reasons_t;
+
+static void reason_add(pw_reasons_t *r, uint16_t reason)
+{
+    for (unsigned i = 0; i < r->n; i++) {
+        if (r->code[i] == reason) {
+            r->hits[i]++;
+            return;
+        }
+    }
+    if (r->n < 8) {
+        r->code[r->n] = reason;
+        r->hits[r->n] = 1;
+        r->n++;
+    }
+}
+
+static void reason_dominant(const pw_reasons_t *r, pw_verdict_t *out)
+{
+    uint16_t best = 0;
+    for (unsigned i = 0; i < r->n; i++) {
+        if (r->hits[i] > best) {
+            best = r->hits[i];
+            out->dominant_reason = r->code[i];
+        }
+    }
+    const uint32_t sample = out->shape_sample;
+    out->dominant_reason_pct =
+        sample ? (uint8_t)clamp_u32((uint32_t)best * 100u / sample, 0, 100) : 0;
+}
+
+/* What shape: who was hit, by whom, in what runs and with what reason, from
+ * the most recent frames in the window. The senders are left in sources[] and
+ * counted in distinct_sources. */
+static void read_shape(const pw_window_t *w, uint8_t sources[PW_MAX_SOURCES][6],
+                       pw_verdict_t *out)
+{
     uint8_t victims[PW_MAX_VICTIMS][6];
-    uint8_t sources[PW_MAX_SOURCES][6];
     unsigned n_victims = 0, n_sources = 0;
     uint32_t sample = 0, broadcast = 0, protectedf = 0;
-    uint16_t reasons[8];
-    uint16_t reason_hits[8];
-    unsigned n_reasons = 0;
+    pw_run_t run;
+    pw_reasons_t reasons;
+    memset(&run, 0, sizeof(run));
+    memset(&reasons, 0, sizeof(reasons));
 
-    /* Burst shape: the longest run of consecutive disconnects aimed at one
-     * destination inside half a second. Every deauth tool emits in tight runs
-     * (aireplay-ng defaults to 64 per burst); an access point disconnecting a
-     * client that timed out sends one or two.
-     *
-     * AND A DIRECTED FLOOD IS SENT BOTH WAYS. Aimed at one client, the same
-     * tools alternate: a frame to the client in the access point's name,
-     * then one to the access point in the client's. The destination changes
-     * on every frame and the two radios being spoken for do not, so sixty-
-     * four pairs read as a run of one.
-     *
-     * A frame going back the other way between the same two radios therefore
-     * does not END a run. It does not lengthen it either: each direction is
-     * counted on its own and the run is the longer of the two, so a goodbye
-     * and the answer to it are still two short runs and not one long one. */
-    uint8_t run_dst[6];
-    uint8_t run_src[6];
-    uint32_t run_len = 0, run_back = 0, best_run = 0;
-    uint64_t run_last_us = 0;
-    bool run_open = false;
-
-    for (unsigned i = 0; i < e->hit_count; i++) {
+    for (unsigned i = 0; i < w->e->hit_count; i++) {
         const unsigned idx =
-            (unsigned)((e->hit_head + PW_MAX_HITS - 1 - i) % PW_MAX_HITS);
-        const pw_hit_t *h = &e->hits[idx];
-        if (h->t_us < start_us) {
+            (unsigned)((w->e->hit_head + PW_MAX_HITS - 1 - i) % PW_MAX_HITS);
+        const pw_hit_t *h = &w->e->hits[idx];
+        if (h->t_us < w->start_us) {
             break; /* the ring is time-ordered; everything past here is older */
         }
         sample++;
         if (mac_is_broadcast(h->dst)) {
             broadcast++;
         } else {
-            bool seen = false;
-            for (unsigned v = 0; v < n_victims; v++) {
-                if (mac_eq(victims[v], h->dst)) { seen = true; break; }
-            }
-            if (!seen && n_victims < PW_MAX_VICTIMS) {
-                memcpy(victims[n_victims++], h->dst, 6);
-            }
+            mac_add(victims, &n_victims, PW_MAX_VICTIMS, h->dst);
         }
-        if (h->flags & PHAROS_DOT11_F_PROTECTED) {
-            protectedf++;
-        }
-
-        /* Walking backwards in time, so a "run" is contiguous here too. */
-        const bool run_near =
-            run_open && (run_last_us - h->t_us) <= 500000ull;
-        if (run_near && mac_eq(run_dst, h->dst)) {
-            run_len++;
-        } else if (run_near && mac_eq(run_dst, h->src) &&
-                   mac_eq(run_src, h->dst)) {
-            run_back++;
-        } else {
-            memcpy(run_dst, h->dst, 6);
-            memcpy(run_src, h->src, 6);
-            run_len = 1;
-            run_back = 0;
-            run_open = true;
-        }
-        run_last_us = h->t_us;
-        if (run_len > best_run) {
-            best_run = run_len;
-        }
-        if (run_back > best_run) {
-            best_run = run_back;
-        }
-
-        bool src_seen = false;
-        for (unsigned s = 0; s < n_sources; s++) {
-            if (mac_eq(sources[s], h->src)) { src_seen = true; break; }
-        }
-        if (!src_seen && n_sources < PW_MAX_SOURCES) {
-            memcpy(sources[n_sources++], h->src, 6);
-        }
+        run_add(&run, h);
+        mac_add(sources, &n_sources, PW_MAX_SOURCES, h->src);
 
         /* An encrypted disconnect's reason is ciphertext: the parser gives
          * none, and the nothing it gives is not a reason code that twenty
          * frames can be said to share. */
         if (h->flags & PHAROS_DOT11_F_PROTECTED) {
-            continue;
-        }
-        bool r_seen = false;
-        for (unsigned r = 0; r < n_reasons; r++) {
-            if (reasons[r] == h->reason) { reason_hits[r]++; r_seen = true; break; }
-        }
-        if (!r_seen && n_reasons < 8) {
-            reasons[n_reasons] = h->reason;
-            reason_hits[n_reasons] = 1;
-            n_reasons++;
+            protectedf++;
+        } else {
+            reason_add(&reasons, h->reason);
         }
     }
 
     out->shape_sample = sample;
     out->distinct_victims = (uint8_t)n_victims;
     out->distinct_sources = (uint8_t)n_sources;
-    out->max_burst = (uint8_t)clamp_u32(best_run, 0, 255);
+    out->max_burst = (uint8_t)clamp_u32(run.best, 0, 255);
     out->broadcast_permil = sample ? (uint16_t)((broadcast * 1000u) / sample) : 0u;
     if (protectedf) {
         out->notes |= PW_NOTE_PROTECTED;
     }
-    if (counted > sample) {
+    if (out->observed > sample) {
         out->notes |= PW_NOTE_SAMPLED;
     }
+    reason_dominant(&reasons, out);
+}
 
-    out->last_hostile_us = e->last_hostile_us;
-    if (counted == 0 && sample == 0) {
-        out->band = PW_BAND_QUIET;
-        return;
-    }
+/* WHICH NETWORK IS THIS ABOUT?
+ *
+ * Usually the dominant transmitter IS the answer: the frames wear an
+ * access point's address and that access point's row is what they are
+ * tested against. But half of a two-way flood, and every frame of a
+ * phone saying goodbye, has a STATION as its transmitter - and judging
+ * those by their sender alone asked a phone why it had never beaconed,
+ * while the access point's own row, with the order violations already
+ * counted on it, went unread.
+ *
+ * So when the dominant transmitter is not an access point we know, look
+ * at who it is talking to. If that address is sending disconnects in
+ * this window too, those are the frames to judge - they are the ones
+ * that claim to be the network - and the verdict is the same whichever
+ * direction happened to have one frame more. If it is not, the station
+ * is only leaving: the network is named and nothing is held against
+ * frames nobody sent in its name. */
+typedef struct {
+    const pw_ap_t *ap; /* the network, or NULL if it never beaconed here */
+    pw_tally_t dom;    /* the frames to judge                            */
+    bool worn;         /* do those frames wear ap's own address?         */
+} pw_suspect_t;
 
-    out->channel = pw_pressure_channel(e, now_us, window_ms);
-
-    /* --- the dominant transmitter, and what it looks like --------------- */
-    pw_tally_t dom;
-    memset(&dom, 0, sizeof(dom));
-    for (unsigned s = 0; s < n_sources; s++) {
+static pw_suspect_t find_suspect(const pw_window_t *w,
+                                 uint8_t sources[PW_MAX_SOURCES][6],
+                                 pw_verdict_t *out)
+{
+    pw_suspect_t s;
+    memset(&s, 0, sizeof(s));
+    for (unsigned i = 0; i < out->distinct_sources; i++) {
         pw_tally_t t;
-        tally_source(e, start_us, sources[s], &t);
-        if (t.hits > dom.hits) {
-            dom = t;
-            memcpy(out->src, sources[s], 6);
+        tally_source(w->e, w->start_us, sources[i], &t);
+        if (t.hits > s.dom.hits) {
+            s.dom = t;
+            memcpy(out->src, sources[i], 6);
         }
     }
 
-    /* WHICH NETWORK IS THIS ABOUT?
-     *
-     * Usually the dominant transmitter IS the answer: the frames wear an
-     * access point's address and that access point's row is what they are
-     * tested against. But half of a two-way flood, and every frame of a
-     * phone saying goodbye, has a STATION as its transmitter - and judging
-     * those by their sender alone asked a phone why it had never beaconed,
-     * while the access point's own row, with the order violations already
-     * counted on it, went unread.
-     *
-     * So when the dominant transmitter is not an access point we know, look
-     * at who it is talking to. If that address is sending disconnects in
-     * this window too, those are the frames to judge - they are the ones
-     * that claim to be the network - and the verdict is the same whichever
-     * direction happened to have one frame more. If it is not, the station
-     * is only leaving: the network is named and nothing is held against
-     * frames nobody sent in its name. */
-    const pw_ap_t *claimed = ap_known(e, out->src);
-    if (!claimed) {
-        uint8_t peer[6];
-        if (station_peer(e, start_us, out->src, peer)) {
-            pw_tally_t ap_side;
-            tally_source(e, start_us, peer, &ap_side);
-            claimed = ap_known(e, peer);
-            if (ap_side.hits) {
-                dom = ap_side;
-                memcpy(out->src, peer, 6);
-            }
+    s.ap = ap_known(w->e, out->src);
+    uint8_t peer[6];
+    if (!s.ap && station_peer(w->e, w->start_us, out->src, peer)) {
+        pw_tally_t ap_side;
+        tally_source(w->e, w->start_us, peer, &ap_side);
+        s.ap = ap_known(w->e, peer);
+        if (ap_side.hits) {
+            s.dom = ap_side;
+            memcpy(out->src, peer, 6);
         }
     }
-    /* Do the tallied frames wear the address of the access point they are
-     * about to be compared with? */
-    const bool worn = claimed && mac_eq(claimed->bssid, out->src);
-    const uint32_t ap_hits = worn ? dom.hits : 0u;
-    const uint32_t ap_unprotected = worn ? dom.unprotected : 0u;
-    const uint32_t ap_unexcused = worn ? dom.unexcused : 0u;
-    const int32_t ap_rssi_avg = ap_hits ? (dom.rssi_sum / (int32_t)ap_hits) : 0;
-    out->seq_distinct = (uint8_t)dom.n_seqs;
+    s.worn = s.ap && mac_eq(s.ap->bssid, out->src);
+    out->seq_distinct = (uint8_t)s.dom.n_seqs;
+    return s;
+}
 
-    uint16_t best_reason_hits = 0;
-    for (unsigned r = 0; r < n_reasons; r++) {
-        if (reason_hits[r] > best_reason_hits) {
-            best_reason_hits = reason_hits[r];
-            out->dominant_reason = reasons[r];
-        }
-    }
-    out->dominant_reason_pct =
-        sample ? (uint8_t)clamp_u32((uint32_t)best_reason_hits * 100u / sample, 0, 100) : 0;
-
-    /* --- elapsed and rate ---------------------------------------------- */
-    uint32_t elapsed_ms = window_ms;
-    if (e->last_us > e->first_us) {
-        const uint64_t span_ms = (e->last_us - e->first_us) / 1000ull;
+/* How long we have really been listening, and the rate that implies. */
+static void estimate_rate(const pw_window_t *w, pw_verdict_t *out)
+{
+    uint32_t elapsed_ms = w->window_ms;
+    if (w->e->last_us > w->e->first_us) {
+        const uint64_t span_ms = (w->e->last_us - w->e->first_us) / 1000ull;
         if (span_ms < (uint64_t)elapsed_ms) {
             elapsed_ms = (uint32_t)(span_ms ? span_ms : 1u);
         }
@@ -891,19 +927,22 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
      * But it needs a denominator that was actually observed. See
      * PW_MIN_CHANNEL_MS: below that much time on the channel there is nothing
      * to divide by and the quotient is noise wearing a number's clothes. */
-    const uint32_t heard_ms = (uint32_t)(((uint64_t)elapsed_ms * dwell) / 1000ull);
+    const uint32_t heard_ms = (uint32_t)(((uint64_t)elapsed_ms * w->dwell) / 1000ull);
     if (heard_ms < PW_MIN_CHANNEL_MS) {
         out->notes |= PW_NOTE_NO_RATE;
         out->est_per_s_x100 = 0;
     } else {
         const uint64_t num =
-            (uint64_t)counted * 100ull * 1000ull * 1000ull * 1000ull;
+            (uint64_t)out->observed * 100ull * 1000ull * 1000ull * 1000ull;
         const uint64_t den =
-            (uint64_t)elapsed_ms * (uint64_t)dwell * (uint64_t)yield;
+            (uint64_t)elapsed_ms * (uint64_t)w->dwell * (uint64_t)w->yield;
         out->est_per_s_x100 = (uint32_t)(den ? (num / den) : 0ull);
     }
+}
 
-    /* --- FAMILY 1: rate ------------------------------------------------ */
+/* --- FAMILY 1: rate ---------------------------------------------------- */
+static void score_rate(pw_verdict_t *out)
+{
     /* Anchored on Kismet's DEAUTHFLOOD defaults so the words mean what a WIDS
      * operator expects: ~0.08/s (5/min) is where "notable" starts and 2/s is a
      * burst worth an alert. Above that we are into tool territory. */
@@ -915,246 +954,312 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
     /* The peak second is a measurement, not an extrapolation - it needs no
      * duty correction and it catches short bursts a ten-second mean flattens
      * into nothing. Take whichever reading is stronger. */
-    if (peak >= 2u) {
+    if (out->peak_second >= 2u) {
         static const uint32_t peak_x[] = { 2, 5, 15, 40, 120 };
         static const uint32_t peak_y[] = { 8, 15, 22, 28, 34 };
-        const uint32_t c_peak = interp(peak, peak_x, peak_y, 5);
+        const uint32_t c_peak = interp(out->peak_second, peak_x, peak_y, 5);
         if (c_peak > c_rate) {
             c_rate = c_peak;
         }
     }
     out->c_rate = (uint8_t)clamp_u32(c_rate, 0, 34);
+}
 
-    /* --- FAMILY 2: targeting shape ------------------------------------- */
+/* --- FAMILY 2: targeting shape ----------------------------------------- */
+static void score_shape(pw_verdict_t *out)
+{
     uint32_t shape = ((uint32_t)out->broadcast_permil * 10u) / 1000u; /* 0..10 */
-    if (n_victims >= 5) {
+    if (out->distinct_victims >= 5) {
         shape += 6;
-    } else if (n_victims >= 2) {
+    } else if (out->distinct_victims >= 2) {
         shape += 3;
     }
     /* The burst signature. A run of eight at one address inside half a second
      * is not something a healthy access point does. */
-    if (best_run >= 16) {
+    if (out->max_burst >= 16) {
         shape += 8;
-    } else if (best_run >= 8) {
+    } else if (out->max_burst >= 8) {
         shape += 5;
-    } else if (best_run >= 4) {
+    } else if (out->max_burst >= 4) {
         shape += 2;
     }
     out->c_shape = (uint8_t)clamp_u32(shape, 0, 22);
+}
 
-    /* --- FAMILY 3: forgery --------------------------------------------- */
-    uint32_t forge = 0;
-    bool hard = false;
+/* --- FAMILY 3: forgery -------------------------------------------------
+ *
+ * Each test below asks one question about the suspect's frames, marks what it
+ * found in out->forgery and returns the points it is worth. A finding that is
+ * a contradiction and not an estimate also sets PW_NOTE_HARD. */
 
-    if (!worn && dom.as_network > 0u) {
-        /* It presents itself as a network and we never heard that network
-         * beacon. Suggestive of a forged source, but while hopping we very
-         * plausibly just missed the beacons, so the points are scaled by how
-         * much of the channel we actually heard.
-         *
-         * Asked only of a sender that claims to BE the network. A frame
-         * addressed to the BSSID it names is a station's, and a station that
-         * never beaconed is every station there is: eight phones leaving a
-         * meeting lit this, and with it the corroboration the alarm band
-         * depends on, on frames nobody forged. */
-        const uint32_t ghost = (14u * dwell) / 1000u;
-        if (ghost) {
-            out->forgery |= PW_FORGE_GHOST;
-            forge += ghost;
-        }
+/* It presents itself as a network and we never heard that network
+ * beacon. Suggestive of a forged source, but while hopping we very
+ * plausibly just missed the beacons, so the points are scaled by how
+ * much of the channel we actually heard.
+ *
+ * Asked only of a sender that claims to BE the network. A frame
+ * addressed to the BSSID it names is a station's, and a station that
+ * never beaconed is every station there is: eight phones leaving a
+ * meeting lit this, and with it the corroboration the alarm band
+ * depends on, on frames nobody forged. */
+static uint32_t forged_ghost(const pw_window_t *w, const pw_suspect_t *s,
+                             pw_verdict_t *out)
+{
+    if (s->worn || s->dom.as_network == 0u) {
+        return 0;
     }
-    if (claimed) {
-        /* 802.11w contradiction. This is the strongest thing a passive
-         * receiver can find, and it is a contradiction rather than an
-         * estimate: if the network REQUIRES protected management frames, an
-         * unprotected disconnect claiming that BSSID cannot have come from
-         * it. Hearing it during a short visit makes it no less impossible.
-         *
-         * Unless it is one of the disconnects no network can protect - see
-         * reason_needs_no_key(). Those are housekeeping, and only a hint. */
-        if (claimed->rsn_flags &
-            (PHAROS_RSN_F_MFP_REQUIRED | PHAROS_RSN_F_MFP_CAPABLE)) {
-            out->notes |= PW_NOTE_MFP_TARGET;
-        }
-        if ((claimed->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) &&
-            ap_unexcused >= 2) {
-            out->forgery |= PW_FORGE_MFP_PROOF;
-            forge += 24;
-            hard = true;
-        } else if ((claimed->rsn_flags & PHAROS_RSN_F_MFP_CAPABLE) &&
-                   ap_unprotected >= 4) {
-            /* Capable but not required: a client that never negotiated
-             * protection can legitimately be disconnected in the clear, so
-             * this is a hint and it is not hard evidence. */
-            out->forgery |= PW_FORGE_MFP_HINT;
-            forge += 10;
-        }
-
-        /* Sequence order. Needs beacons either side to mean anything, which is
-         * why it wants two of them before it will speak.
-         *
-         * AND THE FRESHNESS RULE IS APPLIED HERE, ON THE READ PATH. Ageing
-         * the counters only where they are written would clear them only when
-         * a NEW violation arrives - and what follows an attack being switched
-         * off is silence, so the flag would stand for as long as the access
-         * point kept its slot. That is the fault Rival was fixed for in
-         * v3.5.1, in a table one file over.
-         *
-         * They still survive HOPPING, which is what the note below means: a
-         * violation is a contradiction, not a rate, so it is never divided by
-         * a dwell. It just stops being the present once it is older than the
-         * window the rest of this verdict is computed over. */
-        const uint32_t viol_sec = (uint32_t)(now_us / 1000000ull);
-        const bool viol_fresh =
-            claimed->viol_sec != 0u && viol_sec >= claimed->viol_sec &&
-            (viol_sec - claimed->viol_sec) < PW_WINDOW_SLOTS;
-        const uint32_t viol =
-            viol_fresh ? ((uint32_t)claimed->seq_back + claimed->seq_fwd) : 0u;
-        out->seq_violations = (uint16_t)clamp_u32(viol, 0, 0xFFFF);
-        /* And say so when the question could not be asked. An attacker who
-         * drives the bound out of range can take the conclusion away; they
-         * cannot take away the fact that it was taken away. */
-        if (claimed->unjudged_sec != 0u && viol_sec >= claimed->unjudged_sec &&
-            (viol_sec - claimed->unjudged_sec) < PW_WINDOW_SLOTS) {
-            out->notes |= PW_NOTE_UNJUDGED;
-        }
-        if (claimed->beacons >= 3 && viol >= 3) {
-            out->forgery |= PW_FORGE_SEQ_ORDER;
-            forge += 12 + clamp_u32(viol - 3u, 0, 8);
-            hard = true; /* order violations survive hopping: they are not rates */
-        }
-
-        /* Level. Compared against the beacon's own spread rather than a flat
-         * threshold: three times the deviation, floored at 8 dB so a very
-         * stable beacon does not make the test hair-trigger. Only frames
-         * that wear the access point's address have a level to compare: a
-         * station is supposed to be heard somewhere else. */
-        const int32_t beacon_rssi = claimed->rssi_ewma_x4 / 4;
-        const int32_t spread = claimed->rssi_dev_x4 / 4;
-        const int32_t delta = ap_hits ? iabs32(beacon_rssi - ap_rssi_avg) : 0;
-        out->rssi_delta = (int8_t)clamp_u32((uint32_t)delta, 0, 127);
-        out->rssi_spread = (int8_t)clamp_u32((uint32_t)spread, 0, 127);
-        int32_t threshold = spread * 3;
-        if (threshold < 8) threshold = 8;
-        if (claimed->beacons >= 4 && ap_hits >= 3 && delta >= threshold) {
-            out->forgery |= PW_FORGE_RSSI_SPLIT;
-            forge += 10u + clamp_u32((uint32_t)(delta - threshold), 0, 6);
-        }
+    const uint32_t ghost = (14u * w->dwell) / 1000u;
+    if (ghost) {
+        out->forgery |= PW_FORGE_GHOST;
     }
+    return ghost;
+}
 
-    /* A frozen counter is a property of the sender, so it is tested whether or
-     * not we ever heard the claimed AP beacon. Judged on NON-RETRY frames
-     * only - see the note where they are counted. */
-    if (dom.nonretry >= 8 && dom.n_seqs <= 2) {
-        out->forgery |= PW_FORGE_SEQ_FROZEN;
-        forge += 12;
+/* 802.11w contradiction. This is the strongest thing a passive
+ * receiver can find, and it is a contradiction rather than an
+ * estimate: if the network REQUIRES protected management frames, an
+ * unprotected disconnect claiming that BSSID cannot have come from
+ * it. Hearing it during a short visit makes it no less impossible.
+ *
+ * Unless it is one of the disconnects no network can protect - see
+ * reason_needs_no_key(). Those are housekeeping, and only a hint. */
+static uint32_t forged_unprotected(const pw_suspect_t *s, pw_verdict_t *out)
+{
+    const uint8_t rsn = s->ap->rsn_flags;
+    if (rsn & (PHAROS_RSN_F_MFP_REQUIRED | PHAROS_RSN_F_MFP_CAPABLE)) {
+        out->notes |= PW_NOTE_MFP_TARGET;
     }
-
-    out->c_forgery = (uint8_t)clamp_u32(forge, 0, 30);
-    if (hard) {
+    if (!s->worn) {
+        return 0;
+    }
+    if ((rsn & PHAROS_RSN_F_MFP_REQUIRED) && s->dom.unexcused >= 2) {
+        out->forgery |= PW_FORGE_MFP_PROOF;
         out->notes |= PW_NOTE_HARD;
+        return 24;
     }
+    if ((rsn & PHAROS_RSN_F_MFP_CAPABLE) && s->dom.unprotected >= 4) {
+        /* Capable but not required: a client that never negotiated
+         * protection can legitimately be disconnected in the clear, so
+         * this is a hint and it is not hard evidence. */
+        out->forgery |= PW_FORGE_MFP_HINT;
+        return 10;
+    }
+    return 0;
+}
 
-    /* --- FAMILY 4: aftermath ------------------------------------------- */
-    /* Did it work? Clients that are knocked off come straight back, so a real
-     * disconnection event is followed within a couple of seconds by a spike of
-     * authentication and association requests. Correlating the stampede with
-     * the burst that caused it is the one test that still works on the
-     * low-volume TARGETED attacks that volume thresholds miss. */
-    uint32_t rejoins_after = 0;
-    if (peak >= 2u && rejoins > 0u) {
-        const uint32_t burst_min = (peak / 4u) > 2u ? (peak / 4u) : 2u;
-        /* EACH REJOIN ONCE, AND THE BURST'S OWN SECOND INCLUDED.
-         *
-         * This used to walk the bursts and add up the three seconds after
-         * each one. A flood that lasted three seconds therefore counted one
-         * client's return three times - more rejoins "after a burst" than
-         * there were rejoins - and a client back within the same clock
-         * second as the burst was not counted at all, so the same air scored
-         * differently depending on where the second happened to tick.
-         *
-         * Walked from the rejoins instead: a second's rejoins count, once,
-         * if a burst lies in the three seconds before it. Failing that, if
-         * the burst is in this very second, the ones heard after its last
-         * disconnect count - the slot keeps that tally as the frames come
-         * in, because the totals alone cannot say which came first. */
-        for (unsigned i = 0; i < PW_WINDOW_SLOTS; i++) {
-            const pw_slot_t *s = &e->slots[i];
-            if (s->sec > now_sec || (now_sec - s->sec) >= win_s) continue;
-            if (s->rejoins == 0u) continue;
-            bool follows = false;
-            for (uint32_t d = 1; d <= 3u && d <= s->sec; d++) {
-                const uint32_t sec = s->sec - d;
-                if ((now_sec - sec) >= win_s) break;
-                const pw_slot_t *pv = &e->slots[sec % PW_WINDOW_SLOTS];
-                if (pv->sec == sec && pv->disconnects >= burst_min) {
-                    follows = true;
-                    break;
-                }
-            }
-            if (follows) {
-                rejoins_after += s->rejoins;
-            } else if (s->disconnects >= burst_min) {
-                rejoins_after += s->rejoins_since;
+/* Did this second fall inside the ring of slots? 0 is "never happened". */
+static bool sec_is_fresh(uint32_t sec, uint32_t now_sec)
+{
+    return sec != 0u && now_sec >= sec && (now_sec - sec) < PW_WINDOW_SLOTS;
+}
+
+/* Sequence order. Needs beacons either side to mean anything, which is
+ * why it wants two of them before it will speak.
+ *
+ * AND THE FRESHNESS RULE IS APPLIED HERE, ON THE READ PATH. Ageing
+ * the counters only where they are written would clear them only when
+ * a NEW violation arrives - and what follows an attack being switched
+ * off is silence, so the flag would stand for as long as the access
+ * point kept its slot. That is the fault Rival was fixed for in
+ * v3.5.1, in a table one file over.
+ *
+ * They still survive HOPPING, which is what the note below means: a
+ * violation is a contradiction, not a rate, so it is never divided by
+ * a dwell. It just stops being the present once it is older than the
+ * window the rest of this verdict is computed over. */
+static uint32_t forged_order(const pw_window_t *w, const pw_ap_t *ap,
+                             pw_verdict_t *out)
+{
+    const uint32_t viol = sec_is_fresh(ap->viol_sec, w->now_sec)
+                              ? ((uint32_t)ap->seq_back + ap->seq_fwd) : 0u;
+    out->seq_violations = (uint16_t)clamp_u32(viol, 0, 0xFFFF);
+    /* And say so when the question could not be asked. An attacker who
+     * drives the bound out of range can take the conclusion away; they
+     * cannot take away the fact that it was taken away. */
+    if (sec_is_fresh(ap->unjudged_sec, w->now_sec)) {
+        out->notes |= PW_NOTE_UNJUDGED;
+    }
+    if (ap->beacons < 3 || viol < 3) {
+        return 0;
+    }
+    out->forgery |= PW_FORGE_SEQ_ORDER;
+    /* order violations survive hopping: they are not rates */
+    out->notes |= PW_NOTE_HARD;
+    return 12 + clamp_u32(viol - 3u, 0, 8);
+}
+
+/* Level. Compared against the beacon's own spread rather than a flat
+ * threshold: three times the deviation, floored at 8 dB so a very
+ * stable beacon does not make the test hair-trigger. Only frames
+ * that wear the access point's address have a level to compare: a
+ * station is supposed to be heard somewhere else. */
+static uint32_t forged_level(const pw_suspect_t *s, pw_verdict_t *out)
+{
+    const uint32_t hits = s->worn ? s->dom.hits : 0u;
+    const int32_t beacon_rssi = s->ap->rssi_ewma_x4 / 4;
+    const int32_t spread = s->ap->rssi_dev_x4 / 4;
+    const int32_t delta =
+        hits ? iabs32(beacon_rssi - s->dom.rssi_sum / (int32_t)hits) : 0;
+    out->rssi_delta = (int8_t)clamp_u32((uint32_t)delta, 0, 127);
+    out->rssi_spread = (int8_t)clamp_u32((uint32_t)spread, 0, 127);
+    int32_t threshold = spread * 3;
+    if (threshold < 8) threshold = 8;
+    if (s->ap->beacons < 4 || hits < 3 || delta < threshold) {
+        return 0;
+    }
+    out->forgery |= PW_FORGE_RSSI_SPLIT;
+    return 10u + clamp_u32((uint32_t)(delta - threshold), 0, 6);
+}
+
+/* A frozen counter is a property of the sender, so it is tested whether or
+ * not we ever heard the claimed AP beacon. Judged on NON-RETRY frames
+ * only - see the note where they are counted. */
+static uint32_t forged_frozen(const pw_suspect_t *s, pw_verdict_t *out)
+{
+    if (s->dom.nonretry < 8 || s->dom.n_seqs > 2) {
+        return 0;
+    }
+    out->forgery |= PW_FORGE_SEQ_FROZEN;
+    return 12;
+}
+
+static void score_forgery(const pw_window_t *w, const pw_suspect_t *s,
+                          pw_verdict_t *out)
+{
+    uint32_t forge = forged_ghost(w, s, out);
+    if (s->ap) {
+        forge += forged_unprotected(s, out);
+        forge += forged_order(w, s->ap, out);
+        forge += forged_level(s, out);
+    }
+    forge += forged_frozen(s, out);
+    out->c_forgery = (uint8_t)clamp_u32(forge, 0, 30);
+}
+
+/* --- FAMILY 4: aftermath ----------------------------------------------- */
+
+/* EACH REJOIN ONCE, AND THE BURST'S OWN SECOND INCLUDED.
+ *
+ * This used to walk the bursts and add up the three seconds after
+ * each one. A flood that lasted three seconds therefore counted one
+ * client's return three times - more rejoins "after a burst" than
+ * there were rejoins - and a client back within the same clock
+ * second as the burst was not counted at all, so the same air scored
+ * differently depending on where the second happened to tick.
+ *
+ * Walked from the rejoins instead: a second's rejoins count, once,
+ * if a burst lies in the three seconds before it. Failing that, if
+ * the burst is in this very second, the ones heard after its last
+ * disconnect count - the slot keeps that tally as the frames come
+ * in, because the totals alone cannot say which came first. */
+static uint32_t rejoins_after_burst(const pw_window_t *w, uint32_t peak)
+{
+    const uint32_t burst_min = (peak / 4u) > 2u ? (peak / 4u) : 2u;
+    uint32_t n = 0;
+    for (unsigned i = 0; i < PW_WINDOW_SLOTS; i++) {
+        const pw_slot_t *s = &w->e->slots[i];
+        if (!in_window(w, s) || s->rejoins == 0u) continue;
+        bool follows = false;
+        for (uint32_t d = 1; d <= 3u && d <= s->sec; d++) {
+            const uint32_t sec = s->sec - d;
+            if ((w->now_sec - sec) >= w->win_s) break;
+            const pw_slot_t *pv = &w->e->slots[sec % PW_WINDOW_SLOTS];
+            if (pv->sec == sec && pv->disconnects >= burst_min) {
+                follows = true;
+                break;
             }
         }
+        if (follows) {
+            n += s->rejoins;
+        } else if (s->disconnects >= burst_min) {
+            n += s->rejoins_since;
+        }
     }
-    out->rejoins_after = rejoins_after;
+    return n;
+}
 
+/* Did it work? Clients that are knocked off come straight back, so a real
+ * disconnection event is followed within a couple of seconds by a spike of
+ * authentication and association requests. Correlating the stampede with
+ * the burst that caused it is the one test that still works on the
+ * low-volume TARGETED attacks that volume thresholds miss. */
+static void score_aftermath(const pw_window_t *w, pw_verdict_t *out)
+{
+    if (out->peak_second >= 2u && out->rejoins > 0u) {
+        out->rejoins_after = rejoins_after_burst(w, out->peak_second);
+    }
     uint32_t after = 0;
-    if (rejoins_after >= 3u) {
+    if (out->rejoins_after >= 3u) {
         /* Both the size of the stampede and how much of ALL the rejoin traffic
          * in the window it accounts for. A network where clients associate all
          * day scores nothing here; one that went quiet and then all came back
          * at once scores the maximum. */
         static const uint32_t re_x[] = { 3, 6, 12, 30 };
         static const uint32_t re_y[] = { 5, 9, 13, 15 };
-        after = interp(rejoins_after, re_x, re_y, 4);
-        const uint32_t share = rejoins ? (rejoins_after * 100u) / rejoins : 0u;
+        after = interp(out->rejoins_after, re_x, re_y, 4);
+        const uint32_t share =
+            out->rejoins ? (out->rejoins_after * 100u) / out->rejoins : 0u;
         if (share >= 75u) {
             after += 3;
         }
     }
     out->c_aftermath = (uint8_t)clamp_u32(after, 0, 18);
+}
 
-    /* --- reason-code monoculture (a modifier, never a family) ----------- */
-    /* Deliberately small and deliberately strict. Kismet retired its own
-     * invalid-reason-code alert because modern access points emit odd codes
-     * routinely; monoculture across a large sample is a hint that one hand
-     * built every frame, and nothing more. */
+/* --- reason-code monoculture (a modifier, never a family) --------------
+ *
+ * Deliberately small and deliberately strict. Kismet retired its own
+ * invalid-reason-code alert because modern access points emit odd codes
+ * routinely; monoculture across a large sample is a hint that one hand
+ * built every frame, and nothing more. */
+static void score_reason(pw_verdict_t *out)
+{
     uint32_t reason_pts = 0;
-    if (sample >= 12 && out->dominant_reason_pct >= 92) {
+    if (out->shape_sample >= 12 && out->dominant_reason_pct >= 92) {
         reason_pts = 6;
         if (out->dominant_reason == 7 || out->dominant_reason == 1) {
             reason_pts += 4; /* class-3-frame / unspecified: the tool defaults */
         }
     }
     out->c_reason = (uint8_t)clamp_u32(reason_pts, 0, 10);
+}
 
-    /* --- which families are actually speaking -------------------------- */
+/* Which families are actually speaking. */
+static unsigned find_families(pw_verdict_t *out)
+{
     if (out->c_rate >= 12)      out->families |= PW_FAM_RATE;
     if (out->c_shape >= 8)      out->families |= PW_FAM_SHAPE;
     if (out->c_forgery >= 10)   out->families |= PW_FAM_FORGERY;
     if (out->c_aftermath >= 8)  out->families |= PW_FAM_AFTERMATH;
 
-    uint32_t raw = (uint32_t)out->c_rate + out->c_shape + out->c_forgery +
-                   out->c_aftermath + out->c_reason;
-    raw = clamp_u32(raw, 0, 100);
-    out->raw_score = (uint8_t)raw;
-
-    /* --- caps ----------------------------------------------------------- */
-    uint32_t score = raw;
-
-    unsigned family_count = 0;
+    unsigned n = 0;
     for (unsigned b = 0; b < 4; b++) {
-        if (out->families & (1u << b)) family_count++;
+        if (out->families & (1u << b)) n++;
     }
-    if (family_count < 2 && score > PW_CAP_ONE_FAMILY) {
-        score = PW_CAP_ONE_FAMILY;   /* one loud signal is not a case */
+    return n;
+}
+
+static uint32_t at_most(uint32_t score, uint32_t cap)
+{
+    return score > cap ? cap : score;
+}
+
+/* The families added up, then held down by everything that says "not so
+ * fast": too few of them, no corroboration, too short a look, and last the
+ * ceiling on what this much listening could ever prove. */
+static void settle_score(pw_verdict_t *out)
+{
+    const unsigned families = find_families(out);
+    uint32_t score = (uint32_t)out->c_rate + out->c_shape + out->c_forgery +
+                     out->c_aftermath + out->c_reason;
+    score = clamp_u32(score, 0, 100);
+    out->raw_score = (uint8_t)score;
+
+    if (families < 2) {
+        score = at_most(score, PW_CAP_ONE_FAMILY); /* one loud signal is not a case */
     }
-    if (family_count < 3 && score > PW_CAP_TWO_FAMILIES) {
-        score = PW_CAP_TWO_FAMILIES; /* two is a lead, not a conclusion */
+    if (families < 3) {
+        score = at_most(score, PW_CAP_TWO_FAMILIES); /* a lead, not a conclusion */
     }
     /* THE COROLLARY OF THE WHOLE DESIGN. Volume and targeting shape describe
      * how much traffic there is and where it is pointed - both of which a busy,
@@ -1169,13 +1274,11 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
      * is only the current arithmetic that happens to deliver it. Add a fifth
      * volume-shaped family and the arithmetic stops being sufficient while
      * this line keeps the promise intact. */
-    const bool corroborated =
-        (out->families & (PW_FAM_FORGERY | PW_FAM_AFTERMATH)) != 0;
-    if (!corroborated && score > PW_CAP_NO_CORROBORATION) {
-        score = PW_CAP_NO_CORROBORATION;
+    if (!(out->families & (PW_FAM_FORGERY | PW_FAM_AFTERMATH))) {
+        score = at_most(score, PW_CAP_NO_CORROBORATION);
     }
-    if ((out->notes & PW_NOTE_SHORT_WINDOW) && score > PW_CAP_SHORT_WINDOW) {
-        score = PW_CAP_SHORT_WINDOW;
+    if (out->notes & PW_NOTE_SHORT_WINDOW) {
+        score = at_most(score, PW_CAP_SHORT_WINDOW);
     }
 
     /* The confidence ceiling. A dwell-independent contradiction - a frame that
@@ -1183,27 +1286,69 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
      * thing that made it true does not depend on how long we listened. It is
      * still capped below 100: there is no posture in which this firmware
      * claims certainty. */
-    if (hard && out->ceiling < PW_CEILING_HARD_EVIDENCE) {
+    if ((out->notes & PW_NOTE_HARD) && out->ceiling < PW_CEILING_HARD_EVIDENCE) {
         out->ceiling = PW_CEILING_HARD_EVIDENCE;
     }
-    if (score > out->ceiling) {
-        score = out->ceiling;
-    }
-
-    out->score = (uint8_t)score;
+    out->score = (uint8_t)at_most(score, out->ceiling);
     out->band = band_of(out->score);
+}
 
+/* Name the network under pressure, if we ever heard it introduce itself, and
+ * say where to camp. */
+static void name_network(const pw_ap_t *ap, pw_verdict_t *out)
+{
     /* Camp where the network IS, not where its frames leaked to: the
      * pressure channel is the receiver's, the claimed AP's is its own. */
-    if (claimed && claimed->channel) {
-        out->channel = claimed->channel;
+    if (ap->channel) {
+        out->channel = ap->channel;
     }
-    /* Name the network under pressure, if we ever heard it introduce itself. */
-    if (claimed && claimed->ssid_len) {
-        const uint8_t n = claimed->ssid_len > PHAROS_EV_SSID_MAX
-                              ? PHAROS_EV_SSID_MAX : claimed->ssid_len;
-        memcpy(out->ssid, claimed->ssid, n);
-        out->ssid[n] = '\0';
+    const uint8_t n = ap->ssid_len > PHAROS_EV_SSID_MAX
+                          ? PHAROS_EV_SSID_MAX : ap->ssid_len;
+    memcpy(out->ssid, ap->ssid, n);
+    out->ssid[n] = '\0';
+}
+
+/* THE VERDICT. Four families of evidence, each scored on its own by the
+ * functions above, then settled together. This is only the order they are
+ * asked in. */
+void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
+                 pw_verdict_t *out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!e || !ctx) {
+        return;
+    }
+
+    const pw_window_t w = window_open(e, now_us, ctx);
+    out->ceiling = pw_ceiling(ctx);
+    if (w.dwell < 500) out->notes |= PW_NOTE_THIN_DWELL;
+    if (w.yield < 950) out->notes |= PW_NOTE_LOSSY;
+    out->last_hostile_us = e->last_hostile_us;
+
+    uint8_t sources[PW_MAX_SOURCES][6];
+    count_seconds(&w, out);
+    read_shape(&w, sources, out);
+    if (out->observed == 0 && out->shape_sample == 0) {
+        out->band = PW_BAND_QUIET;
+        return;
+    }
+
+    out->channel = pw_pressure_channel(e, now_us, w.window_ms);
+    const pw_suspect_t suspect = find_suspect(&w, sources, out);
+    estimate_rate(&w, out);
+
+    score_rate(out);
+    score_shape(out);
+    score_forgery(&w, &suspect, out);
+    score_aftermath(&w, out);
+    score_reason(out);
+    settle_score(out);
+
+    if (suspect.ap) {
+        name_network(suspect.ap, out);
     }
 }
 
