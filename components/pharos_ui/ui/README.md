@@ -18,7 +18,7 @@ changed is that each file is one topic you can read on its own.
 | `ui_page_lists.inc` | The list pages: place sheets, the drawer, what I found, quick settings, while you were away, a detector's own rows. |
 | `ui_page_card.inc` | The card pages: a finding explained, a check's own page, and WHO AND WHAT behind both. |
 | `ui_guide.inc` | The first-run tour. |
-| `ui_nav.inc` | Navigation: every tap, swipe, hold and button press, and where each one goes. |
+| `ui_nav.inc` | Navigation: every tap, swipe, hold and button press, and where each one goes. One `nav_*()` handler per page; `nav_apply()` is only the order they are asked in. |
 
 What stays in `pharos_ui.c`: the includes, `paint()` (which page to draw),
 `build_dial()` and `pharos_ui_run()` (the main loop).
@@ -26,7 +26,8 @@ What stays in `pharos_ui.c`: the includes, `paint()` (which page to draw),
 ## Where does X go?
 
 - A new page: its painter in the matching `ui_page_*.inc`, one line in
-  `paint()`, its gestures in `nav_apply()` in `ui_nav.inc`.
+  `paint()`, its own `nav_*()` handler in `ui_nav.inc` and a line for it in
+  `nav_apply()`.
 - A new shared variable: `ui_state.inc`, with a sentence saying why.
 - Anything that draws LVGL widgets: not here - that is `../hud/`
   (see its README).
