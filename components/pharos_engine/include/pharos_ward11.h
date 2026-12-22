@@ -35,6 +35,13 @@
  *                   algorithm 3 and sequence 1. Many of them to one AP is a
  *                   brute-force attempt. Like auth flood, fires within one
  *                   turn.
+ *
+ *   DOWNGRADE       A known AP that previously advertised a strong security
+ *                   posture (RSN with MFP, SAE, etc.) is now seen beaconing
+ *                   with weaker security. The engine ratchets the high-water
+ *                   mark: once WPA3 is seen, a beacon without SAE is a
+ *                   downgrade. One frame is enough — the contradiction is
+ *                   between the same BSSID then and now.
  */
 #ifndef PHAROS_WARD11_H
 #define PHAROS_WARD11_H
@@ -57,6 +64,7 @@ extern "C" {
 #define PW11_FAM_MALFORMED (1u << 1)
 #define PW11_FAM_AUTH      (1u << 2)
 #define PW11_FAM_SAE       (1u << 3)
+#define PW11_FAM_DOWNGRADE (1u << 4)
 
 /* CSA anomaly reasons. */
 #define PW11_CSA_NON_AP     (1u << 0) /* sender never beaconed */
@@ -88,15 +96,18 @@ typedef struct {
     uint8_t c_malformed;
     uint8_t c_auth;
     uint8_t c_sae;
+    uint8_t c_downgrade;
 
     uint16_t csa_count;
     uint16_t malformed_count;
     uint16_t auth_burst;      /* distinct sources in the window */
     uint16_t sae_commits;     /* SAE commit frames in the window */
+    uint16_t downgrade_count;
 
     uint8_t csa_target_chan;  /* what channel the CSA is directing to */
     uint8_t csa_src[6];      /* source of the anomalous CSA */
     uint8_t auth_target[6];  /* AP being auth-flooded */
+    uint8_t downgrade_src[6]; /* BSSID that was downgraded */
     uint64_t last_anomaly_us;
 } pw11_verdict_t;
 
@@ -105,7 +116,9 @@ typedef struct {
     uint8_t bssid[6];
     uint8_t channel;
     uint8_t rsn_flags;
+    uint8_t rsn_high;      /* ratcheted high-water mark of rsn_flags */
     uint16_t beacons;
+    uint16_t downgrades;   /* beacons weaker than rsn_high */
     uint64_t last_beacon_us;
     bool in_use;
 } pw11_ap_t;
@@ -135,6 +148,8 @@ typedef struct {
     uint16_t malformed_total;
     uint16_t auth_total;
     uint16_t sae_total;
+    uint16_t downgrade_total;
+    uint8_t  downgrade_bssid[6];
 
     uint64_t first_us;
     uint64_t last_us;

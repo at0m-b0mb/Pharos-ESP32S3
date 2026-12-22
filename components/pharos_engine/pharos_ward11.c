@@ -50,6 +50,12 @@ static pw11_ap_t *ap_insert(pw11_engine_t *e, const uint8_t bssid[6],
     return oldest;
 }
 
+/* Bits that represent security strength — losing one is a downgrade. */
+#define RSN_STRENGTH_MASK (PHAROS_RSN_F_PRESENT     | \
+                           PHAROS_RSN_F_MFP_CAPABLE | \
+                           PHAROS_RSN_F_MFP_REQUIRED| \
+                           PHAROS_RSN_F_SAE)
+
 static void ap_learn(pw11_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
 {
     pw11_ap_t *ap = ap_find(e, f->a3);
@@ -59,8 +65,22 @@ static void ap_learn(pw11_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us
     if (!ap) return;
     ap->channel = f->ap_channel ? f->ap_channel : f->channel;
     ap->rsn_flags = f->rsn_flags;
+    ap->rsn_high |= f->rsn_flags;
     if (ap->beacons < UINT16_MAX) ap->beacons++;
     ap->last_beacon_us = t_us;
+
+    /* Downgrade: a strength bit in the high-water mark is absent now.
+     * Require ≥ 3 beacons so the baseline is real, not a single spoof. */
+    if (ap->beacons >= 3) {
+        uint8_t lost = (ap->rsn_high & RSN_STRENGTH_MASK) &
+                       ~(f->rsn_flags & RSN_STRENGTH_MASK);
+        if (lost) {
+            if (ap->downgrades < UINT16_MAX) ap->downgrades++;
+            if (e->downgrade_total < UINT16_MAX) e->downgrade_total++;
+            memcpy(e->downgrade_bssid, f->a3, 6);
+            e->last_anomaly_us = t_us;
+        }
+    }
 }
 
 /* ---- auth tracking ----------------------------------------------------- */
@@ -230,6 +250,14 @@ static uint8_t score_sae(const pw11_engine_t *e, uint64_t now_us,
     return 55;
 }
 
+static uint8_t score_downgrade(const pw11_engine_t *e)
+{
+    if (e->downgrade_total == 0) return 0;
+    if (e->downgrade_total >= 5) return 55;
+    if (e->downgrade_total >= 2) return 45;
+    return 35;
+}
+
 static unsigned popcount8(uint8_t v)
 {
     unsigned n = 0;
@@ -262,9 +290,12 @@ void pw11_evaluate(const pw11_engine_t *e, uint64_t now_us,
     out->c_malformed = score_malformed(e);
     out->c_auth = score_auth(e, now_us, &out->auth_burst, out->auth_target);
     out->c_sae = score_sae(e, now_us, &out->sae_commits);
+    out->c_downgrade = score_downgrade(e);
 
     out->csa_count = e->csa_bad;
     out->malformed_count = e->malformed_total;
+    out->downgrade_count = e->downgrade_total;
+    memcpy(out->downgrade_src, e->downgrade_bssid, 6);
     out->last_anomaly_us = e->last_anomaly_us;
 
     uint8_t families = 0;
@@ -272,10 +303,11 @@ void pw11_evaluate(const pw11_engine_t *e, uint64_t now_us,
     if (out->c_malformed > 0)  families |= PW11_FAM_MALFORMED;
     if (out->c_auth > 0)      families |= PW11_FAM_AUTH;
     if (out->c_sae > 0)       families |= PW11_FAM_SAE;
+    if (out->c_downgrade > 0)  families |= PW11_FAM_DOWNGRADE;
     out->families = families;
 
     uint16_t raw = (uint16_t)out->c_csa + out->c_malformed +
-                   out->c_auth + out->c_sae;
+                   out->c_auth + out->c_sae + out->c_downgrade;
     if (raw > 255u) raw = 255u;
     out->raw_score = (uint8_t)raw;
 

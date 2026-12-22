@@ -510,6 +510,133 @@ static void test_ward11_ie_well_formed(void)
 }
 
 /* ======================================================================== */
+/*  Known-AP downgrade detection.                                           */
+/* ======================================================================== */
+
+static void test_ward11_downgrade_rsn_lost(void)
+{
+    banner("ward11: AP that drops RSN fires downgrade");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    uint8_t strong = PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_MFP_REQUIRED |
+                     PHAROS_RSN_F_MFP_CAPABLE | PHAROS_RSN_F_SAE;
+    feed_beacons(&e, AP1, 6, strong, 5, T0);
+
+    pharos_ev_dot11_t f = mk_beacon(AP1, 6, 0, -50);
+    pw11_observe(&e, &f, T0 + 1000000ull);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 1000000ull, 1000, &v);
+    CHECK(v.c_downgrade >= 30, "RSN drop scores >= 30, got %u", v.c_downgrade);
+    CHECK(v.families & PW11_FAM_DOWNGRADE, "downgrade family flagged");
+    CHECK(v.downgrade_count >= 1, "downgrade count >= 1");
+}
+
+static void test_ward11_downgrade_sae_lost(void)
+{
+    banner("ward11: AP that drops SAE (WPA3 -> WPA2) fires downgrade");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    uint8_t wpa3 = PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_SAE |
+                   PHAROS_RSN_F_MFP_REQUIRED | PHAROS_RSN_F_MFP_CAPABLE;
+    feed_beacons(&e, AP1, 6, wpa3, 5, T0);
+
+    uint8_t wpa2 = PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK;
+    pharos_ev_dot11_t f = mk_beacon(AP1, 6, wpa2, -50);
+    pw11_observe(&e, &f, T0 + 1000000ull);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 1000000ull, 1000, &v);
+    CHECK(v.c_downgrade >= 30, "SAE drop scores >= 30, got %u", v.c_downgrade);
+    CHECK(v.families & PW11_FAM_DOWNGRADE, "downgrade family flagged");
+}
+
+static void test_ward11_downgrade_escalation(void)
+{
+    banner("ward11: repeated downgrades escalate");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    uint8_t strong = PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_SAE |
+                     PHAROS_RSN_F_MFP_REQUIRED | PHAROS_RSN_F_MFP_CAPABLE;
+    feed_beacons(&e, AP1, 6, strong, 5, T0);
+
+    for (int i = 0; i < 6; i++) {
+        pharos_ev_dot11_t f = mk_beacon(AP1, 6, 0, -50);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 100000ull);
+    }
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 1600000ull, 1000, &v);
+    CHECK(v.c_downgrade >= 50, "6 downgrades escalate to >= 50, got %u",
+          v.c_downgrade);
+}
+
+/* NEGATIVE: an AP that always beacons the same RSN is not a downgrade. */
+static void test_ward11_downgrade_stable(void)
+{
+    banner("ward11: stable AP security is quiet");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    uint8_t rsn = PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_SAE |
+                  PHAROS_RSN_F_MFP_REQUIRED | PHAROS_RSN_F_MFP_CAPABLE;
+    feed_beacons(&e, AP1, 6, rsn, 20, T0);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 2000000ull, 1000, &v);
+    CHECK(v.c_downgrade == 0, "stable AP has no downgrades, got %u",
+          v.c_downgrade);
+    CHECK(!(v.families & PW11_FAM_DOWNGRADE), "downgrade family NOT flagged");
+}
+
+/* NEGATIVE: an open AP that stays open is not a downgrade. */
+static void test_ward11_downgrade_open_stays_open(void)
+{
+    banner("ward11: open AP that stays open is quiet");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    feed_beacons(&e, AP1, 6, 0, 20, T0);
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 2000000ull, 1000, &v);
+    CHECK(v.c_downgrade == 0, "open AP has no downgrades");
+    CHECK(!(v.families & PW11_FAM_DOWNGRADE), "downgrade family NOT flagged");
+}
+
+/* NEGATIVE: an AP that upgrades (adds SAE) is not a downgrade. */
+static void test_ward11_downgrade_upgrade_ok(void)
+{
+    banner("ward11: AP that gains security is quiet");
+
+    pw11_engine_t e;
+    pw11_reset(&e);
+
+    uint8_t wpa2 = PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK;
+    feed_beacons(&e, AP1, 6, wpa2, 5, T0);
+
+    uint8_t wpa3 = PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_SAE |
+                   PHAROS_RSN_F_MFP_REQUIRED | PHAROS_RSN_F_MFP_CAPABLE;
+    for (int i = 0; i < 5; i++) {
+        pharos_ev_dot11_t f = mk_beacon(AP1, 6, wpa3, -50);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 100000ull);
+    }
+
+    pw11_verdict_t v;
+    pw11_evaluate(&e, T0 + 1500000ull, 1000, &v);
+    CHECK(v.c_downgrade == 0, "upgrade is not a downgrade, got %u",
+          v.c_downgrade);
+}
+
+/* ======================================================================== */
 /*  Combined: CSA + malformed from the same source.                         */
 /* ======================================================================== */
 
@@ -553,6 +680,12 @@ void test_ward11(void)
     test_ward11_auth_normal();
     test_ward11_sae_brute();
     test_ward11_sae_normal();
+    test_ward11_downgrade_rsn_lost();
+    test_ward11_downgrade_sae_lost();
+    test_ward11_downgrade_escalation();
+    test_ward11_downgrade_stable();
+    test_ward11_downgrade_open_stays_open();
+    test_ward11_downgrade_upgrade_ok();
     test_ward11_corroboration();
     test_ward11_ceiling();
     test_ward11_reset();

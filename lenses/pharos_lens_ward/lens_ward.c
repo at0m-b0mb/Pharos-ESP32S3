@@ -500,7 +500,7 @@ static void ward_adopt_strongest(void)
          *
          * Adoption picks the loudest access point from the CENSUS list, which
          * is empty until Census has run. Start Ward from a cold boot and the
-         * detail row says "tap centre to adopt nearest" - and the tap does
+         * detail row says "Tap GUARD NEAREST" - and the tap does
          * nothing at all, with no explanation. The operator's reasonable
          * conclusion is that the touch screen is broken.
          *
@@ -704,13 +704,13 @@ static bool k_ward_row(unsigned index, struct pharos_lens_row *out)
             return true;
         }
         if (s_n_seen) {
-            snprintf(out->left, sizeof(out->left), "tap centre to adopt");
+            snprintf(out->left, sizeof(out->left), "Tap GUARD NEAREST");
             snprintf(out->right, sizeof(out->right), "%u seen",
                      s_n_seen > 99u ? 99u : s_n_seen);
             out->tone = PHAROS_TONE_NEUTRAL;
             return true;
         }
-        snprintf(out->left, sizeof(out->left), "tap centre to adopt");
+        snprintf(out->left, sizeof(out->left), "Tap GUARD NEAREST");
             snprintf(out->right, sizeof(out->right), "nearest");
             out->tone = PHAROS_TONE_DIM;
             return true;
@@ -845,6 +845,12 @@ static bool k_ward_row(unsigned index, struct pharos_lens_row *out)
                  (unsigned)w11.sae_commits);
         out->tone = (w11.sae_commits >= 6u) ? PHAROS_TONE_BAD
                    : w11.sae_commits ? PHAROS_TONE_WARN : PHAROS_TONE_GOOD;
+        return true;
+    case 15:
+        snprintf(out->left, sizeof(out->left), "sec downgrade");
+        snprintf(out->right, sizeof(out->right), "%u",
+                 (unsigned)w11.downgrade_count);
+        out->tone = w11.downgrade_count ? PHAROS_TONE_BAD : PHAROS_TONE_GOOD;
         return true;
     default:
         return false;
