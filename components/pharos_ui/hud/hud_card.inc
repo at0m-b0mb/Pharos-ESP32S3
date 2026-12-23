@@ -61,8 +61,24 @@ void pharos_hud_card(const struct pharos_hud_card *c)
      * one, and the second page was "manage it." alone on the glass, which
      * reads as a broken screen; three and two reads as a sentence. */
     const unsigned per = n ? (n + pages - 1u) / pages : CARD_LINES;
-    const unsigned page = (pages > 1u)
-        ? (unsigned)((lv_tick_get() / CARD_PAGE_MS) % pages) : 0u;
+    /* Counted from when THIS text went up (or came back after a second
+     * away), not from boot: a card could open on its second page, or turn
+     * half a second after it appeared. */
+    static uint32_t s_text_from, s_text_seen, s_text_key;
+    uint32_t key = 2166136261u;
+    for (const char *p = c->explain ? c->explain : ""; *p; p++) {
+        key = (key ^ (uint8_t)*p) * 16777619u;
+    }
+    for (const char *p = c->title ? c->title : ""; *p; p++) {
+        key = (key ^ (uint8_t)*p) * 16777619u;
+    }
+    const uint32_t tick = lv_tick_get();
+    if (key != s_text_key || tick - s_text_seen > 1000u) {
+        s_text_key = key;
+        s_text_from = tick;
+    }
+    s_text_seen = tick;
+    const unsigned page = ph_card_page(tick - s_text_from, CARD_PAGE_MS, pages);
     for (unsigned i = 0; i < CARD_LINES; i++) {
         const unsigned at = page * per + i;
         if (i >= per || at >= n) {

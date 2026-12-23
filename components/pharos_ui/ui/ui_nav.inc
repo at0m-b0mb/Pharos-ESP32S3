@@ -119,9 +119,11 @@ static void home_apply(void)
     if ((unsigned)want >= s_home_map_n) {
         return;
     }
+    /* A light is a question, and its page is the place of that name on the
+     * row: the answer, then the checks behind it. The ring keeps turning
+     * under a family page, so asking costs no listening. */
     s_home_sel = (unsigned)want;
-    s_stop = -1;
-    home_open(s_home_map[want]);
+    go_stop((int)UI_MODE_OF_GROUP(s_home_map[want]), 1);
 }
 
 static void row_apply(void)
@@ -131,6 +133,14 @@ static void row_apply(void)
     if (want >= 0 && s_view == VIEW_BROWSE && s_browse_tools && s_order_n) {
         drawer_open(((s_cursor % s_order_n) / PHAROS_HUD_ROWS) * PHAROS_HUD_ROWS +
                     (unsigned)want);
+        return;
+    }
+    if (want >= 0 && s_view == VIEW_HOME) {
+        /* The console's `tap N` on the home page presses light N, so a
+         * bench walk can open a question the way a finger does. Same path
+         * from here on as a touch; only the hit test is not exercised. */
+        s_home_tap = want;
+        home_apply();
         return;
     }
     if (want >= 0 && s_view == VIEW_FAMILY) {
@@ -225,14 +235,25 @@ static void row_apply(void)
     }
 }
 
+/* LEAVING A PAGE PUTS THE RING BACK AS ITS OWNER CHOSE IT.
+ *
+ * Every way out of a check set the ring running, and going home forgot the
+ * pause as well, so the one pause the owner can choose - the top row of the
+ * Ring page - lasted exactly until they left that page. A pause chosen
+ * there now stands until the front page's "tap me to start watching", the
+ * same row, or a restart. */
+static bool ring_wanted(void)
+{
+    return !s_ring_paused_by_hand;
+}
+
 /* HOME, PROPERLY. Setting VIEW_HOME alone left whatever lens was running
  * still holding the radio under a ring that said "not watching", and the
  * row position pointing at the place it came from. */
 static void go_home(void)
 {
     lens_halt();
-    s_ring_paused_by_hand = false;
-    s_tower_on = true;
+    s_tower_on = ring_wanted();
     s_browse_tools = false;
     s_view = VIEW_HOME;
     s_stop = 0;
@@ -274,7 +295,7 @@ static void go_stop(int to, int dir)
         to = (int)(((unsigned)(to + (int)UI_MODE_N)) % UI_MODE_N);
         if (to == 0) {
             lens_halt();
-            s_tower_on = true;
+            s_tower_on = ring_wanted();
             s_browse_tools = false;
             s_view = VIEW_HOME;
             s_stop = 0;
@@ -284,7 +305,7 @@ static void go_stop(int to, int dir)
             /* A family page reads the watchtower, so the ring keeps turning
              * underneath it; whatever lens was open by hand is let go. */
             lens_halt();
-            s_tower_on = true;
+            s_tower_on = ring_wanted();
             s_browse_tools = false;
             s_view = VIEW_FAMILY;
             s_stop = to;
@@ -323,6 +344,75 @@ static void check_open_more(const pharos_lens_t *live)
     s_detail_page = 0;
     s_detail_cursor = 0;
     s_view = VIEW_DETAIL;
+}
+
+/* HOW FAR BELOW HOME A PAGE IS, for telling "back" from "on" (ph_travel).
+ * Home, then the pages one move away (a place, what I found, the pull-down),
+ * then a check's face or a find's card, and down through its pages. */
+static int view_depth(view_t v)
+{
+    switch (v) {
+    case VIEW_HOME:   return 0;
+    case VIEW_LIVE:
+    case VIEW_ITEM:
+    case VIEW_ALERT:  return 2;
+    case VIEW_ADVICE:
+    case VIEW_TECH:   return 3;
+    case VIEW_DETAIL: return 4;
+    case VIEW_OPENED: return 5;
+    default:          return 1;
+    }
+}
+
+/* TELL THE FACE WHICH WAY THIS PAGE WAS ARRIVED AT, just before painting
+ * it, so its heading can settle in from that side (pharos_hud_travel).
+ *
+ * Asked at PAINT time, from what was last painted, and not when the input
+ * is applied. The first version compared before and after the input - and
+ * half the handlers paint the new page themselves, at once, so the page
+ * was already on the glass when the direction was worked out, and the
+ * heading set off a quarter of a second late, on the next repaint. What
+ * was painted last is the only "before" every painter agrees on.
+ *
+ * Only for a change somebody made. A page turning within itself or simply
+ * repainting has not changed view or place, so nothing is said. An alert
+ * putting itself in front is nobody going anywhere: it cuts in. */
+static void travel_tell(void)
+{
+    const view_t v0 = s_painted_view;
+    const unsigned fam0 = s_painted_fam;
+    if (s_view == v0 && s_fam == fam0) {
+        return;
+    }
+    const int nav = s_travel_nav;
+    s_painted_view = s_view;
+    s_painted_fam = s_fam;
+    s_travel_nav = -1;
+    if (s_view == VIEW_ALERT) {
+        return;
+    }
+    const bool prev = (nav == (int)PHAROS_NAV_PREV || nav == (int)PHAROS_NAV_SWIPE_PREV);
+    const bool next = (nav == (int)PHAROS_NAV_NEXT || nav == (int)PHAROS_NAV_SWIPE_NEXT);
+    /* AN EDGE OR A SWIPE GOES THE WAY IT POINTS, wherever it leads: to the
+     * place before or after, back out of an opened page (a swipe right),
+     * or from a check's face straight on to the next place. THE ROOM is a
+     * place on the row like the others, so stepping round onto it is a move
+     * along and not "up". Everything else - a row or a light pressed, the
+     * hold for home - is told by depth: down is on, up is back. */
+    const int dir = (prev || next)
+                        ? ph_travel(1, 1, prev ? -1 : 1)
+                        : ph_travel(view_depth(v0), view_depth(s_view), 0);
+    if (dir) {
+        pharos_hud_travel(dir);
+    }
+}
+
+/* What every page painter calls once it holds the display: say which way
+ * we came, then make sure there is a face to paint on. */
+static void face_begin(void)
+{
+    travel_tell();
+    pharos_hud_create();
 }
 
 /* BACK, ONE STEP, from any page below a place. */
@@ -545,6 +635,35 @@ static void nav_quick(pharos_nav_t nav, bool swipe)
  * swipe, puts the operator back where they were. */
 static void nav_card(pharos_nav_t nav)
 {
+    /* THE CARD'S OWN BUTTON (card_action_for). */
+    if (nav == PHAROS_NAV_ACTION) {
+        const char *act = card_action_for(s_item);
+        if (!act) {
+            return; /* no button is drawn: nothing was pressed */
+        }
+        psg_item_t *it = &s_sight.it[s_item];
+        const char *said = "cleared";
+        if (it->cat == PCAT_TRACKER) {
+            if (!pharos_lens_vigil_mark_known_addr(it->addr)) {
+                if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+                    pharos_hud_toast("could not save that");
+                    pharos_bsp_display_unlock();
+                }
+                return;
+            }
+            /* Yours: off every list and count, not only the front page. */
+            psg_retire(&s_sight, s_item);
+            said = "marked as yours";
+        }
+        psg_dismiss(&s_sight, s_item);
+        ESP_LOGI(TAG, "finding %d: %s", s_item, said);
+        if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+            pharos_hud_toast(said);
+            pharos_bsp_display_unlock();
+        }
+        close_card();
+        return;
+    }
     /* AN ATTACK'S CARD. While it is live the press opens the numbers;
      * once it has stopped the same press clears it and goes home - the
      * card's own hint line says which. The bottom strip is still
@@ -676,7 +795,7 @@ static bool nav_row(pharos_nav_t nav, bool swipe)
     if (nav == PHAROS_NAV_PREV && s_view == VIEW_LIVE && s_stop > 0 &&
         (unsigned)s_stop < UI_MODE_N && k_modes[s_stop].members) {
         lens_halt();
-        s_tower_on = true;
+        s_tower_on = ring_wanted();
         s_browse_tools = false;
         s_fam = (unsigned)s_stop;
         s_view = VIEW_FAMILY;
@@ -752,6 +871,7 @@ static void nav_home(pharos_nav_t nav)
          * away. Now it clears only while the line offers to. With an
          * attack nobody has answered it opens that attack's card. */
         if (!s_tower_on) {
+            s_ring_paused_by_hand = false; /* "tap me to start watching" */
             s_tower_on = true;
             return;
         }
@@ -908,7 +1028,7 @@ static void mode_open(void)
          * the device does when nobody has asked it for anything in
          * particular, and the only screen that sees all of it. */
         lens_halt();
-        s_tower_on = true;
+        s_tower_on = ring_wanted();
         s_view = VIEW_HOME;
         return;
     }

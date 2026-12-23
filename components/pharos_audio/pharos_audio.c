@@ -50,6 +50,8 @@ static bool s_present;
 static bool s_enabled = true;
 static uint8_t s_volume = 70;
 static volatile pharos_alert_t s_pending = PHAROS_ALERT_NONE;
+static volatile pharos_alert_t s_playing = PHAROS_ALERT_NONE;
+static portMUX_TYPE s_alert_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t s_task;
 
 /* ---- the vocabulary -------------------------------------------------
@@ -154,7 +156,13 @@ static void audio_task(void *arg)
     uint32_t idle_ms = 0;
 
     for (;;) {
+        /* What waits becomes what plays, in one step, so a request made in
+         * between is weighed against the right one. */
+        portENTER_CRITICAL(&s_alert_mux);
         const pharos_alert_t want = s_pending;
+        s_pending = PHAROS_ALERT_NONE;
+        s_playing = want;
+        portEXIT_CRITICAL(&s_alert_mux);
         if (want == PHAROS_ALERT_NONE) {
             vTaskDelay(pdMS_TO_TICKS(50));
             if (open) {
@@ -184,12 +192,17 @@ static void audio_task(void *arg)
             }
             if (open) {
                 for (const note_t *n = seq; n->hz || n->ms; n++) {
+                    /* Something louder is waiting: it does not wait for
+                     * this one to finish. */
+                    if (s_pending != PHAROS_ALERT_NONE) {
+                        break;
+                    }
                     play_note(n->hz, n->ms, 9000);
                 }
             }
         }
         idle_ms = 0;
-        s_pending = PHAROS_ALERT_NONE;
+        s_playing = PHAROS_ALERT_NONE;
     }
 }
 
@@ -259,11 +272,16 @@ void pharos_audio_alert(pharos_alert_t which)
     if (!s_present || !s_enabled || which == PHAROS_ALERT_NONE) {
         return;
     }
-    /* Dropped, not queued: an alarm backlog is only a longer alarm, and the
-     * caller is often the UI task, which must never wait on a sound. */
-    if (s_pending == PHAROS_ALERT_NONE) {
+    /* Taken only when it is louder than what is playing and what is waiting
+     * (pharos_audio_takes); the audio task cuts over at its next note.
+     * Anything else is dropped, not queued: an alarm backlog is only a
+     * longer alarm, and the caller is often the UI task, which must never
+     * wait on a sound. */
+    portENTER_CRITICAL(&s_alert_mux);
+    if (pharos_audio_takes(which, s_pending, s_playing)) {
         s_pending = which;
     }
+    portEXIT_CRITICAL(&s_alert_mux);
 }
 
 void pharos_audio_set_enabled(bool on)

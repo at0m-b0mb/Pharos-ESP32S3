@@ -85,6 +85,9 @@ static bool s_tower_on;
 /* The operator paused the ring from its own labelled row: that choice stands
  * until they undo it, unlike a check merely left open (see the idle block). */
 static bool s_ring_paused_by_hand;
+/* When a background watch last asked for the radio and a paused ring could
+ * not give it (ptw_left_open_lead), or 0. */
+static uint64_t s_lead_waiting_us;
 static const char *s_tower_pending; /* lens the rotation wants next */
 static unsigned s_home_sel;         /* which dot the side zones point at */
 static int s_home_tap = -1;         /* a dot touched on the glass, or -1 */
@@ -282,27 +285,32 @@ typedef struct {
     const char *const *members; /* a family, NULL-terminated   */
 } ui_mode_t;
 
-static const char *const k_fam_attacked[] = {
-    "wifi.watch", "wifi.twin", "wifi.karma", "wifi.mirage", "wifi.harvest",
-    "wifi.squall", NULL };
-static const char *const k_fam_followed[] = {
-    "ble.vigil", "rf.rival", "mic.whisper", NULL };
-static const char *const k_fam_place[] = {
-    "wifi.census", "wifi.sentinel", "wifi.ward", "net.roster", "wifi.probe",
-    "wifi.spectrum", "sys.survey", NULL };
+/* THE FOUR QUESTIONS ARE pharos_halo.c'S (ph_group_members): the front
+ * page's four lights and these four pages read one table, so a light and the
+ * page it opens cannot list different checks. Place 1 + g is question g.
+ *
+ * What is NOT a question lives in MORE: the settings (the Ring's arming is a
+ * row of System now, and the session's grade a row of the report under THIS
+ * PLACE), walking to a transmitter, and grading your own tools. FIND IT was
+ * a place of its own and opened by hand on arrival, which stopped the ring
+ * for as long as somebody rested on it. */
 static const char *const k_fam_more[] = {
-    "sys.audit", "sys.ring", "train.footprint", "sys.aegis", NULL };
+    "sys.audit", "wifi.locate", "train.footprint", NULL };
 
 static const ui_mode_t k_modes[] = {
-    { "THE ROOM",   "what is around me",          NULL,          NULL },
-    { "ATTACKED?",  "is anyone attacking",        NULL,          k_fam_attacked },
-    { "FOLLOWED?",  "is anything following me",   NULL,          k_fam_followed },
-    { "THIS PLACE", "what is here, is it safe",   NULL,          k_fam_place },
-    { "FIND IT",    "walk me to it",              "wifi.locate", NULL },
-    { "MORE",       "settings, drills, session",  NULL,          k_fam_more },
+    { "THE ROOM",    "what is around me",          NULL, NULL },
+    { "ATTACKED?",   "is anyone attacking",        NULL, ph_group_attack },
+    { "FOLLOWED?",   "is anything following me",   NULL, ph_group_follow },
+    { "HACK TOOLS?", "is hacking gear nearby",     NULL, ph_group_tools },
+    { "THIS PLACE",  "what is here, is it safe",   NULL, ph_group_place },
+    { "MORE",        "settings and tools",       NULL, k_fam_more },
 };
 #define UI_MODE_N ((unsigned)(sizeof(k_modes) / sizeof(k_modes[0])))
 #define UI_MODE_TOOLS (UI_MODE_N - 1u)
+/* The place a question's light opens. */
+#define UI_MODE_OF_GROUP(g) (1u + (unsigned)(g))
+_Static_assert(sizeof(k_modes) / sizeof(k_modes[0]) == (unsigned)PH_GROUP_N + 2u,
+               "one place per question, plus THE ROOM and MORE");
 
 static unsigned s_mode_cursor;
 /* THE FAMILY PAGE. Which place, which page of its rows, when it was last
@@ -331,6 +339,11 @@ static bool s_browse_tools;
 #define PHAROS_PAINT_LOCK_MS 70
 
 static view_t s_view = VIEW_HOME;
+/* What was last PAINTED, and the gesture since, for telling the face which
+ * way a page change went (travel_tell in ui_nav.inc). */
+static view_t s_painted_view = VIEW_HOME;
+static unsigned s_painted_fam;
+static int s_travel_nav = -1;
 static unsigned s_detail_page;
 /* Which row the centre tap would open, as an absolute index across the whole
  * list. The page shown follows it, so moving the cursor off the bottom turns
@@ -539,6 +552,9 @@ unsigned pharos_ui_ring_count(void) { return s_tower.n; }
 
 uint32_t pharos_ui_ring_lap_ms(void) { return ptw_lap_ms(&s_tower); }
 bool pharos_ui_ring_running(void) { return s_tower_on; }
+/* What the owner chose, which is not the same thing while a page is open by
+ * hand: any open page holds the ring still, whatever was chosen. */
+bool pharos_ui_ring_chosen(void) { return !s_ring_paused_by_hand; }
 
 /* Hand the radio round the ring.
  *

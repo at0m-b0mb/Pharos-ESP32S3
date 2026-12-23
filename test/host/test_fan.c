@@ -268,8 +268,40 @@ static void test_fan_one_handler_hears_once(void)
     CHECK_EQ(s_w_events, 3u);
 }
 
+/* A LENS THAT CANNOT HEAR HAS NO OPINION.
+ *
+ * The face a lens paints when its receiver would not restart reached the
+ * ring as an elevated state - a finding - and a finding is what the front
+ * page calls an attack. It must carry no score, no hostile-frame time and no
+ * request for the radio, and it must say so in a field the ring can read. */
+static void test_fan_radio_down_is_not_a_finding(void)
+{
+    banner("lens: a dead receiver is the device's state, not an attack");
+    struct pharos_lens_display d;
+    memset(&d, 0, sizeof(d));
+    /* What a detector had on its face a moment before. */
+    d.score = 77;
+    d.has_score = true;
+    d.hostile_us = 123456789ull;
+    d.hold = true;
+    pharos_lens_radio_down(&d);
+    CHECK(d.deaf, "the face says it is not a reading");
+    CHECK(!d.has_score, "no score");
+    CHECK_EQ(d.score, 0);
+    CHECK_EQ((long)d.hostile_us, 0);
+    CHECK(!d.hold, "a deaf lens does not ask for the radio");
+    CHECK(strcmp(d.band, "RADIO DOWN") == 0, "band: %s", d.band);
+    CHECK_BAND_WORD(d.band);
+    /* The honest twin: an ordinary reading is not deaf. */
+    struct pharos_lens_display q;
+    memset(&q, 0, sizeof(q));
+    CHECK(!q.deaf, "a reading is a reading");
+    pharos_lens_radio_down(NULL); /* and nothing to fill is not a crash */
+}
+
 void test_fan(void)
 {
+    test_fan_radio_down_is_not_a_finding();
     test_fan_one_handler_hears_once();
     test_fan_classes();
     test_fan_registry();

@@ -469,13 +469,314 @@ static void test_there_is_no_counter_for_what_we_cannot_see(void)
     }
 }
 
+/* THE MAKERS ADDED FROM THE REGISTRY, AND THE ONES THAT LOOK LIKE THEM.
+ *
+ * The table grew from 35 rows to a few hundred in one go, every row cut
+ * from the IEEE registry by registrant. A table that size is where a
+ * confident mistake hides, so the mistakes worth fearing are written down
+ * here as addresses that must NOT match:
+ *
+ *   - a company with nearly the same NAME and a different business. The
+ *     rival project's audit found Sonos speakers filed as plate readers;
+ *     the same trap is open here twice over. "WatchGuard Video" makes body
+ *     cameras and "WatchGuard Technologies" makes firewalls. "Axon
+ *     Enterprise" makes body cameras and "Axon Networks" makes network
+ *     equipment.
+ *   - a company that owns a camera brand and makes a hundred other things.
+ *     Blink belongs to Amazon, and an Echo is not a camera. Only the block
+ *     the registry gives to "Blink by Amazon" may say Blink.
+ *   - a maker in the same family whose product has no lens and no rotors:
+ *     DJI's gimbal company is not DJI's drone company. */
+static const pcat_sig_t *sig_for(uint8_t a, uint8_t b, uint8_t c)
+{
+    const uint8_t mac[6] = { a, b, c, 0x10, 0x20, 0x30 };
+    return pcat_lookup(mac);
+}
+
+static void test_makers_from_the_registry_and_their_lookalikes(void)
+{
+    banner("catalogue: the makers added from the registry, and their look-alikes");
+
+    static const struct {
+        uint8_t oui[3];
+        const char *word;   /* must be in the name on the glass */
+        uint8_t cat, conf;
+    } k_is[] = {
+        { { 0x00, 0xBC, 0x99 }, "Hikvision", PCAT_CAMERA, PH_CONF_HIGH },
+        { { 0x08, 0xED, 0xED }, "Dahua",     PCAT_CAMERA, PH_CONF_HIGH },
+        { { 0x3C, 0xA0, 0x70 }, "Blink",     PCAT_CAMERA, PH_CONF_HIGH },
+        { { 0x00, 0xB4, 0x63 }, "Ring",      PCAT_CAMERA, PH_CONF_MED },
+        { { 0x98, 0x59, 0x49 }, "glasses",   PCAT_CAMERA, PH_CONF_MED },
+        { { 0x38, 0x1D, 0x14 }, "Skydio",    PCAT_DRONE,  PH_CONF_HIGH },
+        { { 0x04, 0xA8, 0x5A }, "DJI",       PCAT_DRONE,  PH_CONF_MED },
+    };
+    for (unsigned i = 0; i < sizeof k_is / sizeof k_is[0]; i++) {
+        const pcat_sig_t *g = sig_for(k_is[i].oui[0], k_is[i].oui[1], k_is[i].oui[2]);
+        CHECK(g != NULL, "%s: its registered block is not in the table", k_is[i].word);
+        if (g) {
+            CHECK(strstr(g->name, k_is[i].word) != NULL,
+                  "%s: the glass would say \"%s\"", k_is[i].word, g->name);
+            CHECK_EQ(g->cat, k_is[i].cat);
+            CHECK_EQ(g->conf, k_is[i].conf);
+        }
+    }
+
+    /* THE BENIGN TWINS. Each of these is a real block, registered to the
+     * company named, and none of them is a camera or a drone. */
+    static const struct {
+        uint8_t oui[3];
+        const char *who;
+    } k_is_not[] = {
+        { { 0x00, 0x01, 0x21 }, "WatchGuard Technologies (firewalls)" },
+        { { 0x00, 0x58, 0x28 }, "Axon Networks (not Axon Enterprise)" },
+        { { 0x78, 0x28, 0xCA }, "Sonos (a speaker)" },
+        { { 0x84, 0x28, 0x59 }, "Amazon Technologies (not Blink)" },
+        { { 0x64, 0x16, 0x66 }, "Nest Labs (thermostats too)" },
+        { { 0x24, 0x91, 0x23 }, "DJI Ronin (a gimbal)" },
+        { { 0x2C, 0x26, 0x17 }, "Oculus VR (a headset)" },
+        { { 0xD4, 0x8A, 0xFC }, "Espressif (this board's maker)" },
+    };
+    for (unsigned i = 0; i < sizeof k_is_not / sizeof k_is_not[0]; i++) {
+        const pcat_sig_t *g =
+            sig_for(k_is_not[i].oui[0], k_is_not[i].oui[1], k_is_not[i].oui[2]);
+        CHECK(g == NULL, "%s was named \"%s\"", k_is_not[i].who, g ? g->name : "");
+    }
+}
+
+/* A LARGE TABLE HAS ITS OWN WAYS TO BE WRONG. Three, asserted over every
+ * row so that the next two hundred rows are held to them as well. */
+static void test_a_large_table_keeps_its_own_rules(void)
+{
+    banner("catalogue: no block twice, a hedged grade has a hedged name, "
+           "a drone can be found");
+
+    unsigned n = 0;
+    const pcat_sig_t *t = pcat_table(&n);
+
+    /* The table is what a rival would be measured by, so its size is a
+     * claim too: more than two hundred blocks, every one from the registry. */
+    CHECK(n >= 200u, "the table holds %u blocks", n);
+
+    unsigned drones = 0;
+    for (unsigned i = 0; i < n; i++) {
+        /* NO BLOCK TWICE. The lookup returns the first match, so a second
+         * row for the same three bytes can never be reached - and if the
+         * two rows disagree, which one is on the glass depends on the order
+         * of a list nobody reads in order. */
+        for (unsigned j = i + 1u; j < n; j++) {
+            CHECK(memcmp(t[i].oui, t[j].oui, 3) != 0,
+                  "%02X:%02X:%02X is listed twice, as \"%s\" and \"%s\"",
+                  t[i].oui[0], t[i].oui[1], t[i].oui[2], t[i].name, t[j].name);
+        }
+
+        /* A HEDGED GRADE HAS A HEDGED NAME. MEDIUM means the block is right
+         * and the product is an inference. The grade is a number on a
+         * detail page; the name is what is read. So the doubt has to be in
+         * the words: a question mark, or "kit" where the honest claim is
+         * "part of a security installation" and not "a camera". */
+        if (t[i].conf == PH_CONF_MED) {
+            const size_t len = strlen(t[i].name);
+            const bool asks = strchr(t[i].name, '?') != NULL;
+            const bool kit = len >= 4u && strcmp(t[i].name + len - 4u, " kit") == 0;
+            CHECK(asks || kit, "\"%s\" is graded MEDIUM and says it flatly",
+                  t[i].name);
+        }
+        /* ...and a certain grade does not ask. */
+        if (t[i].conf == PH_CONF_HIGH) {
+            CHECK(strchr(t[i].name, '?') == NULL,
+                  "\"%s\" is graded HIGH and its name doubts itself", t[i].name);
+        }
+        if (t[i].cat == PCAT_DRONE) {
+            drones++;
+        }
+    }
+
+    /* EVERY CATEGORY ON THE FRONT PAGE MUST HAVE SOMETHING THAT CAN FILL
+     * IT. The skimmer counter was removed for reading a zero it could never
+     * leave; the DRONES counter was the same thing with a better excuse,
+     * because nothing in this firmware could ever put a drone in it. A
+     * drone maker's registered block can. */
+    CHECK(drones > 0u, "nothing in the table can ever fill the DRONES counter");
+}
+
+/* A DEVICE FIND CAN BE CLEARED, COMES BACK, AND STOPS BEING THE HEADLINE.
+ *
+ * "Flipper Zero, 3h ago / WORTH A LOOK" stayed on the front page for the
+ * rest of the session: a device with an address could not be cleared by any
+ * press and never aged. The reason a device is not cleared by the whole-book
+ * "seen it" stands (it is a thing still out there); a press on its OWN card
+ * is a different, deliberate act, and a thing unheard for half an hour of
+ * listening is not the front page's first sentence. Neither forgets it: it
+ * stays in the lists, and comes back when it does. */
+static void test_a_device_find_can_be_cleared_and_ages(void)
+{
+    banner("book: a device find can be cleared, comes back, and ages off the front page");
+    const uint64_t MIN = 60000000ull, S = 1000000ull;
+    uint8_t cam[6] = { 0x2c, 0xaa, 0x8e, 1, 2, 3 }, tag[6] = { 0xd0, 1, 2, 3, 4, 5 };
+    psg_t b;
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, 1 * MIN);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "on the front page");
+    psg_acknowledge(&b);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL,
+          "the whole-book press still leaves a device where it is");
+    psg_dismiss(&b, 0);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "the press on its own card clears it");
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_FILTER_DEFAULT), 1);
+    /* Still in the room, heard every few seconds: it stays cleared. */
+    uint64_t t = 1 * MIN;
+    for (unsigned i = 0; i < 240u; i++) {
+        t += 5 * S;
+        psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, t);
+    }
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "heard again and again: still cleared");
+    /* The twin: quiet for exactly as long as is allowed, then heard. */
+    t += PSG_RETURN_US;
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, t);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "a short absence is not a return");
+    /* Away for longer than that, and back: a new visit, announced as new. */
+    t += PSG_RETURN_US + 1u;
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, t);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "it left and came back");
+    CHECK(b.it[0].alerted_us == 0, "and may be announced again");
+    CHECK(b.it[0].first_us == t, "dated from its return");
+
+    /* A cleared tag that turns out to be following is not kept quiet. */
+    psg_note(&b, PCAT_TRACKER, PH_CONF_MED, "AirTag nearby", tag, t);
+    const int ti = psg_find(&b, PCAT_TRACKER, NULL, tag);
+    CHECK(ti >= 0, "the tag is in the book");
+    psg_dismiss(&b, ti);
+    CHECK(b.it[ti].acked, "cleared");
+    psg_note(&b, PCAT_TRACKER, PH_CONF_HIGH, "AirTag following you", tag, t + 5 * S);
+    CHECK(!b.it[ti].acked, "a worse grade takes the clearing back");
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == &b.it[ti], "and it leads");
+
+    psg_dismiss(&b, -1);
+    psg_dismiss(&b, 99);
+    psg_dismiss(NULL, 0);
+
+    /* THE SAME FOR A THING FILED BY NAME. A Flipper has no address in the
+     * book (it changes its own), and an entry without one was un-cleared by
+     * its very next sighting: "seen it" was pressed, the card closed, and
+     * the front page said WORTH A LOOK again within the second (seen on the
+     * board, 2026-12-22). */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_TOOL, PH_CONF_MED, "Flipper Zero", NULL, 1 * MIN);
+    psg_dismiss(&b, 0);
+    for (unsigned i = 1; i <= 60u; i++) {
+        psg_note(&b, PCAT_TOOL, PH_CONF_MED, "Flipper Zero", NULL, 1 * MIN + i * 5 * S);
+    }
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "a named thing stays cleared while it stays");
+    psg_note(&b, PCAT_TOOL, PH_CONF_MED, "Flipper Zero", NULL, 6 * MIN + PSG_RETURN_US + 1u);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "and comes back when it does");
+    /* The twin: the whole-book press is still undone by the next sighting
+     * of a named thing, as it always was - only the press on the thing's
+     * own card holds. */
+    psg_acknowledge(&b);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "the whole-book press clears it");
+    psg_note(&b, PCAT_TOOL, PH_CONF_MED, "Flipper Zero", NULL, 6 * MIN + PSG_RETURN_US + 5 * S);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "until it is heard again");
+
+    /* AGE. Half an hour unheard, with the receiver listening the while. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, 1 * MIN);
+    psg_age(&b, 1 * MIN + PSG_GONE_US, 1);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "exactly the limit: still the headline");
+    psg_age(&b, 1 * MIN + PSG_GONE_US + 1u, 1);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "past it: off the front page");
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_FILTER_DEFAULT), 1);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, 2 * MIN + PSG_GONE_US);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "heard again: back");
+
+    /* WAS THE RECEIVER THERE TO HEAR IT. Time spent deaf ages nothing: the
+     * clock runs from when listening resumed, and not at all while it has
+     * not (hearing_since 0). */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, 1 * MIN);
+    psg_age(&b, 90 * MIN, 0);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "not listening: nothing ages");
+    psg_age(&b, 90 * MIN, 89 * MIN);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "a minute of listening is not thirty");
+    psg_age(&b, 89 * MIN + PSG_GONE_US + 1u, 89 * MIN);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "thirty of listening is");
+
+    /* An attack does not age here: it has its own STOPPED, and is cleared
+     * by a person. With or without its victim's address. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "someone is deauthing", NULL, 1 * MIN);
+    psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "Deauth: Home-WiFi ch6", cam, 1 * MIN);
+    psg_age(&b, 600 * MIN, 1);
+    CHECK(!b.it[0].acked && !b.it[1].acked, "an attack aged off the front page");
+    psg_age(NULL, 1, 1);
+}
+
+/* A TAG THAT IS FOLLOWING YOU OUTRANKS A CAMERA. Trackers sat below cameras
+ * because a tag in the book is usually a stranger's keys - true of one that
+ * is merely nearby, and backwards for the one finding this device exists to
+ * make: the front page said "Wyze camera" over a tag that had travelled with
+ * its owner across three places, and a full book let a camera push it out. */
+static void test_a_following_tracker_outranks_a_camera(void)
+{
+    banner("book: a tag that is following you outranks a camera");
+    const uint64_t S = 1000000ull;
+    uint8_t cam[6] = { 0x2c, 0xaa, 0x8e, 1, 2, 3 }, tag[6] = { 0xd0, 1, 2, 3, 4, 5 };
+    psg_t b;
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_TRACKER, PH_CONF_HIGH, "AirTag following you", tag, 50 * S);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, 100 * S);
+    const psg_item_t *w = psg_worst(&b, PH_FILTER_DEFAULT);
+    CHECK(w && w->cat == PCAT_TRACKER, "the camera led a tag that is following");
+    /* The twin: a tag that is only there does not outrank it. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_TRACKER, PH_CONF_MED, "AirTag nearby", tag, 100 * S);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_MED, "a camera", cam, 50 * S);
+    w = psg_worst(&b, PH_FILTER_DEFAULT);
+    CHECK(w && w->cat == PCAT_CAMERA, "a tag merely nearby led a camera");
+    /* Something being done to you still comes first. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_ATTACK, PH_CONF_MED, "someone is deauthing", NULL, 10 * S);
+    psg_note(&b, PCAT_TRACKER, PH_CONF_HIGH, "AirTag following you", tag, 100 * S);
+    w = psg_worst(&b, PH_FILTER_DEFAULT);
+    CHECK(w && w->cat == PCAT_ATTACK, "an attack still leads");
+    /* A full book of cameras takes the following tag, and keeps it. */
+    psg_reset(&b, 0);
+    for (unsigned i = 0; i < PSG_MAX; i++) {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 9, 9, (uint8_t)i };
+        psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", a, (i + 1u) * S);
+    }
+    CHECK(psg_note(&b, PCAT_TRACKER, PH_CONF_HIGH, "AirTag following you", tag, 200 * S),
+          "a full book of cameras refused a tag that is following");
+    {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 7, 7, 7 };
+        (void)psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", a, 300 * S);
+    }
+    CHECK(psg_find(&b, PCAT_TRACKER, NULL, tag) >= 0, "and a later camera pushed it out");
+    /* The twin: a tag merely nearby still makes way for a camera. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_TRACKER, PH_CONF_LOW, "AirTag nearby", tag, 1 * S);
+    for (unsigned i = 1; i < PSG_MAX; i++) {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 9, 9, (uint8_t)i };
+        psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", a, (i + 1u) * S);
+    }
+    {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 7, 7, 7 };
+        CHECK(psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", a, 300 * S),
+              "a camera was refused for a stranger's keys");
+    }
+    CHECK(psg_find(&b, PCAT_TRACKER, NULL, tag) < 0, "the nearby tag made way");
+}
+
 void test_catalogue(void)
 {
+    test_a_device_find_can_be_cleared_and_ages();
+    test_a_following_tracker_outranks_a_camera();
     test_a_full_book_still_takes_what_matters();
     test_acknowledged_findings_step_aside();
     test_a_rehearsals_finds_leave_the_lists();
     test_there_is_no_counter_for_what_we_cannot_see();
     test_no_row_claims_our_own_chip();
+    test_makers_from_the_registry_and_their_lookalikes();
+    test_a_large_table_keeps_its_own_rules();
     test_every_grade_is_legal_for_its_source();
     test_a_randomised_address_matches_nothing();
     test_the_book_counts_things_not_frames();

@@ -16,6 +16,7 @@ INCLUDES := \
   -I$(ROOT)/components/pharos_engine/include \
   -I$(ROOT)/components/pharos_radio/include \
   -I$(ROOT)/components/pharos_ui/include \
+  -I$(ROOT)/components/pharos_audio/include \
   -I$(ROOT)/components/pharos_engine/include
 
 SRCS := \

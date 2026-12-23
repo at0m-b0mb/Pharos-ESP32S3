@@ -46,7 +46,7 @@ Each of these has code and tests. None of them does anything on the device today
 | The Spectrum waterfall | `lens_spectrum.c` | The history is recorded. The page shows channel load as rows. |
 | Orientation | `pharos_bsp_orientation` | A stub. Stillness and steps work; wrist-raise does not exist. |
 | Capability tokens beyond the radio | `pharos_caps.h` | Receive, channel control and Bluetooth scan are refused to a lens that did not declare them. The microphone, motion, speaker, storage and battery tokens are declared and checked nowhere, and there is no card that shows them. |
-| Drones | the `DRONE` card and tally | A Remote ID decoder is being written and is not in the firmware. Nothing can raise a drone finding. |
+| Drones | the `DRONE` card and tally, filled by a drone maker's registered Wi-Fi address block (three makers) | A Remote ID decoder is being written and is not in the firmware: no serial number, height or pilot position, and a drone that is not on Wi-Fi raises nothing. |
 
 One known thin spot that is connected: Probe's device fingerprint is built from the frame header (flags and rate), not from the order of the frame's elements, so it corroborates a link between two addresses and cannot make one alone.
 

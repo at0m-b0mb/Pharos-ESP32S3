@@ -90,7 +90,13 @@ def main():
         for url in REGISTRIES:
             dest = os.path.join(tmp, os.path.basename(url))
             sys.stderr.write("fetching %s\n" % url)
-            urllib.request.urlretrieve(url, dest)
+            # The registry answers "418" to Python's default User-Agent and
+            # 200 to any other, so this says plainly what it is.
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "oui-registry-check/1"})
+            with urllib.request.urlopen(req, timeout=120) as r, \
+                    open(dest, "wb") as f:
+                f.write(r.read())
             paths.append(dest)
 
     reg = load_registry(paths)

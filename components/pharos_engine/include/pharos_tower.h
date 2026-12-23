@@ -166,6 +166,11 @@ typedef struct {
     uint64_t ep_us;
     uint64_t ep_began_us;
     bool ep_over; /* ended: the next evidence with frames is a new episode */
+
+    /* WHEN ITS READING CAME BACK DOWN. The time of the first reading below
+     * ELEVATED since the last one at or above it; 0 while it is asserting,
+     * and before it ever has. See ptw_standing_over(). */
+    uint64_t calm_us;
 } ptw_watch_t;
 
 typedef struct {
@@ -289,8 +294,39 @@ typedef enum {
     PTW_IDLE_BUSY,
     PTW_IDLE_RETURN,
 } ptw_idle_t;
+/* The same, when a watch that overheard something is asking for the radio
+ * (`lead_waiting`): a page nobody has touched for PTW_LEAD_IDLE_US is given
+ * up for it, instead of after the whole `limit_us`. The two things somebody
+ * is doing keep the excuse ptw_left_open gives them. */
+#define PTW_LEAD_IDLE_US 15000000ull
+ptw_idle_t ptw_left_open_lead(bool ring_on, bool paused_by_hand, const char *open_id,
+                              uint64_t idle_us, uint64_t limit_us, bool lead_waiting);
 ptw_idle_t ptw_left_open(bool ring_on, bool paused_by_hand, const char *open_id,
                          uint64_t idle_us, uint64_t limit_us);
+/* How many limits "busy" is good for. The exemption had no end: the caller
+ * forgave another limit each time, so FIND IT left open stopped the ring for
+ * good. `idle_us` is now the true time since a touch, and past this many
+ * limits even a busy page is a page somebody left. */
+#define PTW_BUSY_LIMITS 5u
+
+/* A CHECK WITH NO FRAME CLOCK, SEEN TO HAVE STOPPED.
+ *
+ * Squall, Whisper and Sentinel count no hostile frames, so the front page
+ * had nothing to tell "still happening" from "happened": their finding read
+ * ACT ON THIS until somebody cleared it. ptw_calm_for() is how long the
+ * watch's reading has stayed below ELEVATED since it last was not (0 while
+ * it asserts, before it ever did, and once acknowledged); ptw_standing_over()
+ * is true when that has lasted PTW_STANDING_QUIET_US and the watch has no
+ * frame clock of its own.
+ *
+ * Two minutes, not the fifteen seconds a frame clock gets: these checks
+ * speak only on their turn, so this is "it looked again and found nothing",
+ * and a reading judged from thin evidence that dips for a minute and comes
+ * back has not stopped. It is a thing to SHOW. It does not end the episode:
+ * a standing fact is still announced once, until it is acknowledged. */
+#define PTW_STANDING_QUIET_US 120000000ull
+uint64_t ptw_calm_for(const ptw_state_st *s, unsigned i, uint64_t now_us);
+bool ptw_standing_over(const ptw_state_st *s, unsigned i, uint64_t now_us);
 
 /* CHOOSING WHAT THE RING WATCHES.
  *
@@ -324,6 +360,10 @@ void ptw_summarise(const ptw_state_st *s, uint64_t now_us, ptw_summary_t *out);
  * somebody having looked. The episode in progress is cleared with it, so
  * whatever is heard next is announced as new. */
 void ptw_acknowledge(ptw_state_st *s);
+/* The same, for one watch. A drill clearing up after itself acknowledged
+ * every watch, so a real finding latched on another check during the drill
+ * lost its mark on the ring with the rehearsal's. */
+void ptw_acknowledge_one(ptw_state_st *s, const char *id);
 
 /* A watch heard a hostile frame at `us`; the newest is kept. */
 void ptw_hostile(ptw_state_st *s, const char *id, uint64_t us);

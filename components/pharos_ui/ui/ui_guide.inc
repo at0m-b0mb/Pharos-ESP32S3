@@ -13,7 +13,7 @@ static void paint_guide(void)
         return;
     }
     s_paints++;
-    pharos_hud_create();
+    face_begin();
     theme_sync();
     batt_apply();
     {

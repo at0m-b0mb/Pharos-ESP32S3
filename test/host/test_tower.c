@@ -753,8 +753,91 @@ static void test_tower_peak_only_rises(void)
     CHECK(sum.latched_index == -1, "a merely noted reading does not latch");
 }
 
+/* A CHECK WITH NO FRAME CLOCK CAN STILL BE SEEN TO HAVE STOPPED.
+ *
+ * Squall, Whisper and Sentinel count no hostile frames, so nothing could
+ * ever say their finding was over: the front page read ACT ON THIS about a
+ * jammer that had left an hour ago. The tower now dates the moment such a
+ * check's reading came back down, and how long it has stayed down. That is
+ * a thing to SHOW - it does not end the episode, which for a standing fact
+ * like a copied network still takes an acknowledgement (a reading judged
+ * from thin evidence dips and returns all day, and must not re-announce). */
+static void test_tower_a_clockless_check_can_be_seen_to_stop(void)
+{
+    banner("tower: a check with no frame clock can be seen to have stopped");
+    ptw_state_st s;
+    ptw_reset(&s, 5000);
+    ptw_arm(&s, "wifi.squall", "SQUALL");
+    const uint64_t Q = PTW_STANDING_QUIET_US;
+
+    CHECK_EQ((long)ptw_calm_for(&s, 0, T0), 0);          /* never said anything */
+    ptw_report(&s, "wifi.squall", PTW_QUIET, 0, 60, T0);
+    CHECK_EQ((long)ptw_calm_for(&s, 0, T0 + SEC), 0);    /* quiet, and never was not */
+
+    ptw_report(&s, "wifi.squall", PTW_ALARM, 80, 88, T0 + 10 * SEC);
+    CHECK_EQ((long)ptw_calm_for(&s, 0, T0 + 500 * SEC), 0); /* its last word stands */
+    CHECK(!ptw_standing_over(&s, 0, T0 + 500 * SEC), "still asserting: not over");
+
+    /* It comes back down. Calm is dated from the first reading that said so. */
+    ptw_report(&s, "wifi.squall", PTW_QUIET, 3, 60, T0 + 100 * SEC);
+    ptw_report(&s, "wifi.squall", PTW_NOTED, 21, 60, T0 + 104 * SEC);
+    CHECK_EQ((long)ptw_calm_for(&s, 0, T0 + 130 * SEC), (long)(30 * SEC));
+    CHECK(!ptw_standing_over(&s, 0, T0 + 130 * SEC), "half a minute is a dip");
+    CHECK(!ptw_standing_over(&s, 0, T0 + 100 * SEC + Q - 1), "not quite");
+    CHECK(ptw_standing_over(&s, 0, T0 + 100 * SEC + Q), "calm long enough: it stopped");
+    /* ...and that did not end the episode or lower the latch. */
+    CHECK_EQ(s.w[0].ep_state, PTW_ALARM);
+    CHECK(!s.w[0].ep_over, "showing STOPPED is not a new episode waiting");
+
+    /* THE HONEST TWIN: a reading that dips and returns is not stopped, and
+     * the calm starts again from nothing. */
+    ptw_report(&s, "wifi.squall", PTW_ELEVATED, 50, 88, T0 + 150 * SEC);
+    CHECK_EQ((long)ptw_calm_for(&s, 0, T0 + 1000 * SEC), 0);
+    CHECK(!ptw_standing_over(&s, 0, T0 + 1000 * SEC), "it came back");
+    ptw_report(&s, "wifi.squall", PTW_QUIET, 0, 60, T0 + 160 * SEC);
+    CHECK(!ptw_standing_over(&s, 0, T0 + 160 * SEC + Q - 1), "counted from the new calm");
+    CHECK(ptw_standing_over(&s, 0, T0 + 160 * SEC + Q), "and over again in its turn");
+
+    /* A check that DOES count frames answers by its frames, not by this. */
+    ptw_arm(&s, "wifi.watch", "WATCH");
+    ptw_hostile(&s, "wifi.watch", T0 + 10 * SEC);
+    ptw_report(&s, "wifi.watch", PTW_ALARM, 80, 88, T0 + 10 * SEC);
+    ptw_report(&s, "wifi.watch", PTW_QUIET, 0, 60, T0 + 20 * SEC);
+    CHECK(!ptw_standing_over(&s, 1, T0 + 5000 * SEC), "a frame clock is its own answer");
+
+    /* Seen: nothing left to call stopped. */
+    ptw_acknowledge(&s);
+    CHECK(!ptw_standing_over(&s, 0, T0 + 5000 * SEC), "acknowledged");
+    CHECK(!ptw_standing_over(NULL, 0, T0), "no tower");
+    CHECK(!ptw_standing_over(&s, 99, T0), "no such watch");
+    CHECK_EQ((long)ptw_calm_for(NULL, 0, T0), 0);
+}
+
+static void test_tower_one_watch_can_be_acknowledged(void)
+{
+    banner("tower: clearing one check's finding leaves the others latched");
+    ptw_state_st s;
+    arm_six(&s);
+    ptw_report(&s, "wifi.watch", PTW_ALARM, 88, 88, T0);  /* the drill's */
+    ptw_report(&s, "wifi.karma", PTW_ALARM, 80, 88, T0);  /* the room's  */
+    ptw_acknowledge_one(&s, "wifi.watch");
+    CHECK_EQ(s.w[ptw_find(&s, "wifi.watch")].peak_state, PTW_UNKNOWN);
+    CHECK_EQ(s.w[ptw_find(&s, "wifi.watch")].ep_state, PTW_UNKNOWN);
+    CHECK_EQ(s.w[ptw_find(&s, "wifi.karma")].peak_state, PTW_ALARM);
+    CHECK_EQ(s.w[ptw_find(&s, "wifi.karma")].ep_state, PTW_ALARM);
+    ptw_summary_t sum;
+    ptw_summarise(&s, T0 + SEC, &sum);
+    CHECK(sum.latched_index == ptw_find(&s, "wifi.karma"), "the real one still leads");
+    ptw_acknowledge_one(&s, "no.such");
+    ptw_acknowledge_one(&s, NULL);
+    ptw_acknowledge_one(NULL, "wifi.watch");
+    CHECK_EQ(s.w[ptw_find(&s, "wifi.karma")].peak_state, PTW_ALARM);
+}
+
 void test_tower(void)
 {
+    test_tower_one_watch_can_be_acknowledged();
+    test_tower_a_clockless_check_can_be_seen_to_stop();
     /* The ring's own five words are on the glass too. */
     for (int st = PTW_UNKNOWN; st <= PTW_ALARM; st++) {
         CHECK_BAND_WORD(ptw_state_name((ptw_state_t)st));

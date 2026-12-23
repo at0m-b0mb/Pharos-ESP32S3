@@ -23,6 +23,30 @@ int cli_air(int argc, char **argv)
         printf("air: counters zeroed\n");
         return 0;
     }
+    /* THE BENCH'S TWO FAULTS. `air stall` stops the running capture
+     * delivering frames and tells nothing else, which is the fault the
+     * silence watchdog exists for: it should restart the receiver after
+     * twenty seconds of listening. `air stall hard` leaves a receiver that
+     * would not restart, until the next lens starts one. `air ears` only
+     * changes what the front page says, to photograph it. */
+    if (argc > 1 && strcmp(argv[1], "stall") == 0) {
+        const bool hard = argc > 2 && strcmp(argv[2], "hard") == 0;
+        pharos_radio_bench_stall(hard);
+        printf("air: the receiver will stall at its next hop (%s)\n",
+               hard ? "and will not restart" : "silently");
+        return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "ears") == 0) {
+        int e = -1;
+        if (argc > 2 && strcmp(argv[2], "off") == 0) e = (int)PAIR_EARS_OFF;
+        else if (argc > 2 && strcmp(argv[2], "silent") == 0) e = (int)PAIR_EARS_SILENT;
+        pharos_ui_ears_force(e);
+        printf("air: the front page %s\n",
+               e < 0 ? "tells the truth about the receiver again"
+                     : e == (int)PAIR_EARS_OFF ? "now says the receiver is off (it is not)"
+                                               : "now says nothing is heard (not so)");
+        return 0;
+    }
     static pharos_radio_meter_t m; /* too big for this task's stack */
     pharos_radio_meter(&m);
     uint32_t total_ms = 0;
@@ -75,6 +99,18 @@ int cli_air(int argc, char **argv)
     printf("switch    : mean %lu us, max %lu us over %lu hops\n",
            (unsigned long)(m.sw_n ? m.sw_us_sum / m.sw_n : 0),
            (unsigned long)m.sw_us_max, (unsigned long)m.sw_n);
+    /* Said only when it is not nothing: a retune the driver refused, by
+     * channel, and frames it stamped with a channel the hopper was not on. */
+    if (m.sw_refused || m.ch_other) {
+        printf("  refused : %lu switches, on channels", (unsigned long)m.sw_refused);
+        for (unsigned c = 1; c < 16u; c++) {
+            if (m.sw_refused_mask & (1u << c)) {
+                printf(" %u", c);
+            }
+        }
+        printf("%s; %lu frames stamped with another channel\n",
+               m.sw_refused_mask ? "" : " none", (unsigned long)m.ch_other);
+    }
     printf("lens swap : stop last %lu ms max %lu ms (hop wait max %lu ms), "
            "start last %lu ms max %lu ms\n",
            (unsigned long)m.stop_ms_last, (unsigned long)m.stop_ms_max,
@@ -85,6 +121,19 @@ int cli_air(int argc, char **argv)
         printf("deaf      : %lu ms in %lu starts (%u%% of uptime)\n",
                (unsigned long)m.deaf_ms_total, (unsigned long)m.starts,
                (unsigned)(pair_share_permil(m.deaf_ms_total, up_ms) / 10u));
+        pharos_radio_health_t h;
+        pharos_radio_health(&h);
+        static const char *const ears[] = { "hearing", "SILENT", "OFF" };
+        printf("ears      : %s - %s%s, last frame %lu ms of listening ago, off %lu ms"
+               " (now %lu ms)\n",
+               ears[pair_ears(h.on, h.off_ms, h.unheard_ms, h.refused_run)],
+               h.on ? "receiver on" : "receiver off",
+               h.background ? " (background sweep)" : "",
+               (unsigned long)h.unheard_ms, (unsigned long)h.off_ms,
+               (unsigned long)m.deaf_open_ms);
+        printf("  starts  : %lu failed, %lu restarts after silence (%lu would not)\n",
+               (unsigned long)m.start_fail, (unsigned long)m.revives,
+               (unsigned long)m.revive_fail);
     }
     {
         uint32_t ev = 0, over = 0, pass = 0;

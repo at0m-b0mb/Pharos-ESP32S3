@@ -469,6 +469,21 @@ bool pharos_lens_vigil_mark_known(void)
     return ok;
 }
 
+/* The same, for the tag a card on the glass is about - "this is mine",
+ * pressed where the finding is explained rather than typed at a console. */
+bool pharos_lens_vigil_mark_known_addr(const uint8_t addr[6])
+{
+    if (!addr || !s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(20)) != pdTRUE) {
+        return false;
+    }
+    const bool ok = pv_mark_known(&s_engine, addr);
+    xSemaphoreGive(s_lock);
+    if (ok) {
+        ESP_LOGI(TAG, "a tag was marked as yours from its card; it is now excluded");
+    }
+    return ok;
+}
+
 bool pharos_lens_vigil_report(char *buf, size_t cap, prt_redact_t redact, uint32_t salt)
 {
     prt_t w;
