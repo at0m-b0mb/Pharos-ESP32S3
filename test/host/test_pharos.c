@@ -682,6 +682,7 @@ int main(void)
     test_ie_offsets();
     test_vigil();
     test_ward11();
+    test_tamper();
 
     printf("\n%u checks, %u failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

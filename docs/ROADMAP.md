@@ -16,7 +16,7 @@ This page is written from the source, not from the plan. [CHANGELOG.md](../CHANG
 |---|---|
 | Transmit fence | Four mechanisms. The source is audited on every commit and the linked image is audited in CI (`tools/check_tx_fence.sh build/pharos.elf`). |
 | Radio | 2.4 GHz promiscuous receive. The receive callback reads the header and the elements a detector needs (name, security, WPS, channel, the sign-in handshake's message number) into one fixed-size event. A passive Bluetooth Low Energy observer runs in the background for 10 ms in every 87. Both are measured on the board; the figures are in `pharos_radio.h`. |
-| The watchtower | Sixteen detectors take five-second turns on the one receiver. Nine are armed at first boot. The choice and each detector's cadence are saved. |
+| The watchtower | Seventeen detectors take five-second turns on the one receiver. Ten are armed at first boot. The choice and each detector's cadence are saved. |
 | Always-on listening | Every frame is handed to each armed detector that asked for that kind of frame, whichever one holds the radio, and those detectors are judged four times a second. A detector that overhears something may ask for the radio out of turn, on a budget. |
 | Detectors | Watch, Twin, Mirage, Karma, Harvest, Rival, Roster, Census, Vigil, Ward, Probe, Squall, Whisper, Sentinel, Spectrum and Footprint on the ring; Locate, Aegis, Survey, System and Ring as pages. |
 | The front page | The keeper, **What I found**, three levels of warning, one rule for what may interrupt, and an attack that is named, held and declared over. |

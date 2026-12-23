@@ -32,7 +32,7 @@ The rule lives in one place in the firmware and is short:
 
 1. Only two kinds of finding can interrupt: an **attack** and a **tracker**.
 2. An attack interrupts only at HIGH confidence, which means its detector latched at ALARM. A detector that peaked at elevated files a **POSSIBLE ATTACK**, which waits on the front page. Bluetooth spam (`rf.rival`) is the one exception: it is filed as possible and interrupts anyway, once the detector's own scan has confirmed it.
-3. Only nine detectors can file an attack at all (table below). The rest can never produce one, whatever they read.
+3. Only ten detectors can file an attack at all (table below). The rest can never produce one, whatever they read.
 4. A tracker interrupts only as "*kind* following you", which Vigil files at HIGH. "*kind* nearby" is filed at LOW and is hidden by the default filter (MEDIUM).
 5. Each finding is announced once. It is announced again if its confidence rises, or if a closed episode starts again. An episode is closed when the detector has heard none of the frames it counts for 15 seconds and its reading has come back below elevated; the next rise is a new episode, announced and graded on its own evidence even if it scores no higher than the last one. An attack that is simply still going on, or a standing finding heard again when the radio comes back to its channel, is not announced twice. **What I found** holds 32 entries. When it is full, a new finding displaces the longest-unheard entry of a lesser kind, or of its own kind if that one has been acknowledged or is graded less surely; a tracker graded "following you" is therefore never turned away by a book full of tags that were merely nearby.
 6. Nothing interrupts during the first-run guide. An unanswered alert steps aside after 45 seconds and stays on the front page and in **What I found**.
@@ -46,6 +46,7 @@ Attack interrupts play the alarm chime; tracker interrupts play the softer "susp
 | Mirage | `fake networks flooding` | Yes |
 | Karma | `a radio answering all` | Yes |
 | Harvest | `handshakes being taken` | Yes |
+| Tamper | `a network tampered with` | Yes, with three kinds of evidence at one network and a receiver that stayed on its channel; otherwise a possible attack |
 | Squall | `the band is jammed` | As a possible attack only: see Squall's limits (off by default) |
 | Whisper | `a silent tracking tone` | Yes (off by default) |
 | Sentinel | `this site has changed` | No: tops out at elevated, so a possible attack only |
@@ -79,7 +80,7 @@ Bluetooth is heard in the background for 10 ms in every 87 while a Wi-Fi detecto
 
 ## 2. The detectors
 
-Sixteen detectors sit on the ring. Nine are armed on first boot; the choice is yours on the **Ring** page (**More**, **System**, *checks I run*) and is remembered by detector: an update that adds a detector keeps your choice for the others, and the new one starts as it ships. The home page does not show sixteen of anything: it shows four lights, one per question, each lit by the worst of the armed detectors behind it.
+Seventeen detectors sit on the ring. Ten are armed on first boot; the choice is yours on the **Ring** page (**More**, **System**, *checks I run*) and is remembered by detector: an update that adds a detector keeps your choice for the others, and the new one starts as it ships. The home page does not show seventeen of anything: it shows four lights, one per question, each lit by the worst of the armed detectors behind it.
 
 | On the device | Lens | Listens on | Armed at first boot | Warns about | Loudest it gets |
 |---|---|---|---|---|---|
@@ -90,6 +91,7 @@ Sixteen detectors sit on the ring. Nine are armed on first boot; the choice is y
 | Devices around you | Roster | Wi-Fi + Bluetooth | Yes | What is here and what each device exposes | Noted |
 | Bait network | Karma | Wi-Fi | Yes | A radio answering to names it never announced, or one address announcing and answering to three or more names | Interrupt |
 | Password grab | Harvest | Wi-Fi | Yes | Sign-in handshakes or PMKIDs being collected | Interrupt |
+| Network tampering | Tamper | Wi-Fi | Yes | Forged channel moves, malformed frames, sign-in floods, WPA3 guessing and a weaker copy, at any network in range | Interrupt (rarely: see its section); possible attack |
 | Weak networks | Census | Wi-Fi | Yes | How breakable each nearby network is, A+ to F | Noted; camera cards |
 | Trackers following you | Vigil | Bluetooth (+ Wi-Fi, motion) | Yes | A tracker tag that stays with you between places | Interrupt (tracker) |
 | Guard one network | Ward | Wi-Fi, one channel | No | Deauthentication or an impostor aimed at one chosen network | Row in What I found |
@@ -303,7 +305,7 @@ Limits. Tags rotate their addresses, so Vigil undercounts and says so on every v
 
 Tap `GUARD NEAREST` to adopt the strongest network. Ward then camps on its channel and runs Watch's engine on that network's frames only, so the bands and hints are Watch's. It also asks Twin about any other radio announcing the guarded name: "wearing your name" reads `no one`, `N, one net`, `MIXED`, `ODD ONE OUT` or `TWIN LIKELY`.
 
-Ward also checks each of that network's frames on its own, and shows whichever of the two scores is higher. Bands: `QUIET` 0-19, `NOTED` 20-39, `SUSPICIOUS` 40-69, `ATTACK LIKELY` 70-100. One family caps at 45, two at 66.
+Ward also checks each of that network's frames on its own (the same five checks Tamper runs on every network, with the rules a chosen network allows), and shows whichever of the two scores is higher. Bands: `QUIET` 0-19, `NOTED` 20-39, `SUSPICIOUS` 40-69, `ATTACK LIKELY` 70-100. One family caps at 45, two at 66.
 
 - **Channel switch.** Counted as bad: a switch to channel 0 or past 233; one from an address not heard beaconing; and, on a network that requires protected management frames, a switch sent as an Action frame with neither encryption nor the integrity element. A switch announced in the network's own beacons, or as an Action frame from the access point on a network without that requirement, is what routers do and is not counted.
 - **Malformed frame.** An element that claims more bytes than the frame holds.
@@ -315,6 +317,23 @@ Ward also checks each of that network's frames on its own, and shows whichever o
 Limits. A forged channel switch in the access point's name on a network that does not require protected management frames looks the same as a real one and is not flagged; neither is one announced to a channel that exists. Twenty clients rejoining a WPA3 network inside five seconds after a restart read `NOTED`. If you lower your own network's security, release the guard and adopt it again.
 
 With nothing chosen it says "no network chosen" and grades nothing. If the guarded network cannot be heard it says "not heard yet: are you in range?" rather than reporting quiet. Ward takes the whole radio while it has its turn and does not interrupt.
+
+### Tamper - "Network tampering"
+
+The five single-frame checks Ward runs on its one network, run on every network in range, all the time. Tamper listens under whichever detector holds the radio and keeps a row for each network (48 rows). Each network is judged by itself and networks are never added together: the page names the one with the most to answer for and says how many others have something odd. Bands and caps are Ward's: `QUIET` 0-19, `NOTED` 20-39, `SUSPICIOUS` 40-69, `ATTACK LIKELY` 70-100; one family caps at 45, two at 66. The ceiling is 60 while the receiver is passing through the network's channel, 88 with most of its time there and 96 camped, so a finding asks for the radio and camps while it is still happening.
+
+Its rules are stricter than Ward's, because Ward's owner chose the network and a street did not:
+
+- A network is **known** once it has been heard beaconing three times. An announcement about a network that is not known is counted as "heard, not judged" and scores nothing.
+- **Channel move.** Counted: a move to channel 0 or past 233; an Action-frame announcement sent by an address that is not the access point; and, on a network that requires protected management frames, an Action-frame announcement in the clear. An announcement in the network's own beacons is judged on its channel only, so a network first heard in the middle of an honest move is quiet. An ad-hoc network, where every station speaks, is left alone.
+- **Malformed frame.** Counted only when the same kind of frame (beacon, probe response, other) from the same network has been well formed three times before. A device whose frames were never well formed is listed as "always malformed" and scores nothing: that is its maker's flaw. A phone's flawed frame is not the network's.
+- **Sign-in flood** and **WPA3 guessing.** Ward's numbers, counted for each network separately, with each network remembering its own sixteen most recent senders.
+- **Weaker beside stronger.** Beacons offering less security within five seconds of beacons offering more are two transmitters under one address, and each time the two meet is counted. Once reads `NOTED` (a setting changed while Pharos listened) and is forgotten after a minute; twice or more is 45. An owner who makes a network weaker, or stronger, and leaves it that way is quiet. Only beacons are compared.
+- Counts stop being said a minute after their last frame; sign-ins after five seconds.
+
+Limits. A forger who writes a correct announcement in the access point's own name, on a network without protected management frames, is not seen, and neither is a move announced to a channel that exists. Nothing is claimed about a network Tamper has no row for: with more than 48 networks in range the rest are turned away, and the page says "more here than I watch". A row is given up only by a network unheard for two minutes or one that never became known. A network already being flooded with malformed beacons when it is first heard is "always malformed" until three sound beacons have arrived. A hopping receiver hears a beacon or two of each network a lap, so "weaker beside stronger" takes about two laps to reach 45. Twenty clients rejoining after a restart read `NOTED`.
+
+Not yet run for hours on ordinary air: the host suite plays a two-hour street at it and it stays at 0, and that is a simulation.
 
 ### Probe - "What phones give away"
 
@@ -531,10 +550,11 @@ On the serial console:
 | 8 | Pairing spam | Rival | Overheard prompts are a lead; Rival's own turn is the judge |
 | 9 | Handshake grab | Harvest | A disconnect then a handshake, repeated, is a capture |
 | 10 | PMKID harvest | Harvest | Silence only counts when the receiver stayed to hear it |
+| 11 | Network tampering | Tamper | One odd frame is noted; three kinds at one network are somebody's hand |
 
 What to expect:
 
-- Everything a drill raises is marked. Card titles are prefixed `DRILL - `, the card says "this is only a drill" and the front page says "this is a drill - all is well". In scenarios 0-5 the networks are named `DRILL-NET`.
+- Everything a drill raises is marked. Card titles are prefixed `DRILL - `, the card says "this is only a drill" and the front page says "this is a drill - all is well". In scenarios 0-5 and 11 the networks are named `DRILL-NET`.
 - A drill is heard by the detector on screen and by every armed detector. A scenario aimed at a detector that is switched off (Probe, by default) raises nothing until you arm it or open it.
 - The interrupt rule in section 1 applies unchanged, so the pairing-spam drill ends as a possible attack on the front page, not an interrupt.
 - The two handshake drills play on networks of their own (`DRILL-NET 1` to `4`), which announce no management-frame protection. The other drills' home network announces it, and Harvest discounts a forced rejoin on a network that does, for ten minutes: on one shared address the handshake grab was never called after another drill.

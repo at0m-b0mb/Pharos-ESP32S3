@@ -409,6 +409,7 @@ ph_prop_t ph_prop_of(unsigned cat, const char *name)
          * noted before the change is still an entry. */
         if (has_word(name, "tracking tone", "Whisper") ||
             has_word(name, "inaudible", "Inaudible")) return PH_PROP_WHISPER;
+        if (has_word(name, "tampered", "Tamper"))   return PH_PROP_TAMPER;
         if (has_word(name, "Bluetooth", "bluetooth")) return PH_PROP_SPAM;
         if (has_word(name, "radio", "Radio"))       return PH_PROP_TOOLBOX;
         return PH_PROP_ATTACK;
@@ -2190,6 +2191,9 @@ const char *ph_attack_advice(ph_prop_t kind)
     case PH_PROP_WHISPER:
         return "A tone you cannot hear is playing, the kind used to track "
                "phones. Close apps using the mic.";
+    case PH_PROP_TAMPER:
+        return "Someone is sending forged frames at a network here. If it "
+               "is yours, use a cable or mobile data.";
     case PH_PROP_SPAM:
         return "Phones here are being sent fake Bluetooth popups. Turn "
                "Bluetooth off and accept nothing.";
@@ -2222,6 +2226,9 @@ static const ph_check_t k_checks[] = {
     { "wifi.harvest", "Password grab",
       "I look for someone collecting Wi-Fi sign-ins to crack them later.",
       PH_PROP_HARVEST },
+    { "wifi.tamper", "Network tampering",
+      "I look for forged and broken frames aimed at any network near you.",
+      PH_PROP_TAMPER },
     { "wifi.sentinel", "What changed here",
       "I compare this place with the last time you swept it.",
       PH_PROP_CHANGED },
@@ -2256,7 +2263,7 @@ static const ph_check_t k_checks[] = {
 
 const char *const ph_group_attack[] = {
     "wifi.watch", "wifi.twin", "wifi.karma", "wifi.mirage", "wifi.harvest",
-    "wifi.ward", "wifi.squall", NULL };
+    "wifi.tamper", "wifi.ward", "wifi.squall", NULL };
 const char *const ph_group_follow[] = { "ble.vigil", "mic.whisper", NULL };
 const char *const ph_group_tools[] = { "rf.rival", NULL };
 const char *const ph_group_place[] = {
@@ -2709,6 +2716,8 @@ const char *ph_attack_say(const char *watch_id)
         { "wifi.twin",     "an evil twin" },
         { "wifi.squall",   "the band is jammed" },
         { "wifi.harvest",  "handshakes being taken" },
+        /* Forged or broken frames at one network, whichever network. */
+        { "wifi.tamper",   "a network tampered with" },
         { "wifi.sentinel", "this site has changed" },
         { "rf.rival",      "Bluetooth spam" },
         { "mic.whisper",   "a silent tracking tone" },

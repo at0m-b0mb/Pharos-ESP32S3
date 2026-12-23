@@ -1643,6 +1643,9 @@ static void test_the_keeper_says_something_useful(void)
     CHECK(ph_prop_of(PCAT_ATTACK, "a silent tracking tone") == PH_PROP_WHISPER, "whisper");
     CHECK(ph_prop_of(PCAT_ATTACK, "an inaudible tracker") == PH_PROP_WHISPER, "whisper, as it was named");
     CHECK(ph_prop_of(PCAT_ATTACK, "Bluetooth spam") == PH_PROP_SPAM, "spam");
+    CHECK(ph_prop_of(PCAT_ATTACK, "a network tampered with") == PH_PROP_TAMPER, "tamper");
+    CHECK(ph_prop_of(PCAT_ATTACK, ph_attack_say("wifi.tamper")) == PH_PROP_TAMPER,
+          "and by the words the detector files it under");
     CHECK(ph_prop_of(PCAT_ATTACK, "Twin: Bluetooth Cafe ch1") == PH_PROP_TWIN,
           "a network called Bluetooth is not spam");
     CHECK(ph_prop_of(PCAT_ATTACK, "somebody else's radio") == PH_PROP_TOOLBOX, "a foreign radio");
@@ -1838,6 +1841,7 @@ static void test_every_check_has_plain_words_that_fit(void)
     CHECK(ph_check_of("wifi.mirage")->prop == PH_PROP_FLOOD, "mirage: the heap");
     CHECK(ph_check_of("wifi.karma")->prop == PH_PROP_KARMA, "karma: the hook");
     CHECK(ph_check_of("wifi.harvest")->prop == PH_PROP_HARVEST, "harvest: lock and key");
+    CHECK(ph_check_of("wifi.tamper")->prop == PH_PROP_TAMPER, "tamper: the spanner");
     /* EVERY CHECK HAS A PICTURE. Five of them find no one thing - a grade,
      * a guard, a list, a load, a direction - and their pages showed the
      * small line glyph while the rest showed a model. Each has its own
@@ -2861,6 +2865,7 @@ static void test_halo_four_questions_cover_every_check(void)
     }
     CHECK(ph_group_members(PH_GROUP_N) == NULL, "a fifth question");
     CHECK_EQ(ph_group_of("wifi.ward"), PH_GROUP_ATTACK);
+    CHECK_EQ(ph_group_of("wifi.tamper"), PH_GROUP_ATTACK);
     CHECK_EQ(ph_group_of("rf.rival"), PH_GROUP_TOOLS);
     CHECK_EQ(ph_group_of("ble.vigil"), PH_GROUP_FOLLOW);
     CHECK_EQ(ph_group_of("wifi.census"), PH_GROUP_PLACE);

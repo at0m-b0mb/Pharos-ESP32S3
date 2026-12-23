@@ -168,8 +168,8 @@ static void tower_arm_all(void)
      * and is missed if you are elsewhere; a STANDING FACT changes over minutes
      * and is none the worse for being checked every other lap. Adding more
      * surveys now costs the event detectors nothing. */
-    /* `on` is whether it ships ARMED. All sixteen are available and one tap
-     * away in the Ring lens; NINE are on to begin with (count the `true`s
+    /* `on` is whether it ships ARMED. All seventeen are available and one tap
+     * away in the Ring lens; TEN are on to begin with (count the `true`s
      * below - this comment has been wrong about the number three times).
      *
      * The history, because the reasoning still holds even though the number
@@ -222,6 +222,9 @@ static void tower_arm_all(void)
          * fourth lap; it takes the radio out of turn when it has something
          * to judge. */
         { "wifi.harvest", 4, true  }, /* handshake and PMKID collection    */
+        /* Listens under every other watch and needs one frame or a few, so
+         * its own turn (to camp where something was heard) is rare. */
+        { "wifi.tamper",  4, true  }, /* forged frames at any network      */
         { "wifi.ward",    1, false }, /* one network, guarded specifically */
 
         /* Standing facts: every other lap is plenty. */

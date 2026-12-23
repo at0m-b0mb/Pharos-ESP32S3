@@ -197,6 +197,7 @@ typedef enum {
     PH_PROP_HARVEST,  /* a padlock and its key being lifted              */
     PH_PROP_CHANGED,  /* an access point with a warning triangle         */
     PH_PROP_WHISPER,  /* a speaker and a tone nobody hears               */
+    PH_PROP_TAMPER,   /* forged frames at a network: an AP and a spanner */
     PH_PROP_SPAM,     /* Bluetooth spam: a phone buried in popups        */
     /* One per check that finds no one thing - a grade, a guard, a list, a
      * load, a direction - so its page has a picture too (see k_checks).

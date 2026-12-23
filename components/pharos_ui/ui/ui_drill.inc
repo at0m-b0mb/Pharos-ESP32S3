@@ -36,6 +36,10 @@ static uint64_t drill_tail_us(void)
         return 130000000ull;
     case PR_SCENARIO_PAIR_SPAM:
         return 60000000ull;
+    case PR_SCENARIO_TAMPER:
+        /* Tamper says a count for a minute after its last frame
+         * (PTM_FORGET_S); ten more for the lens to notice it has gone. */
+        return 70000000ull;
     case PR_SCENARIO_BEACON_FLOOD:
         /* Mirage halves what it has counted every twelve seconds, and the
          * drill's seven hundred names take until 111 s after the last one
@@ -57,7 +61,7 @@ static bool drill_names_its_nets(void)
 {
     const unsigned sc = (unsigned)s_drill.cfg.scenario;
     return sc < PR_SCENARIO_LESSONS || sc == (unsigned)PR_SCENARIO_HS_GRAB ||
-           sc == (unsigned)PR_SCENARIO_PMKID;
+           sc == (unsigned)PR_SCENARIO_PMKID || sc == (unsigned)PR_SCENARIO_TAMPER;
 }
 
 /* A finding belongs to the drill if it was noted while frames were being

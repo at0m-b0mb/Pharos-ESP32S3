@@ -168,6 +168,7 @@ void test_console_dispatch(void)
         { "scan", "wifi.spectrum" }, { "census", "wifi.census" },
         { "twin", "wifi.twin" }, { "karma", "wifi.karma" },
         { "mirage", "wifi.mirage" }, { "probe", "wifi.probe" },
+        { "tamper", "wifi.tamper" },
         { "sentinel", "wifi.sentinel" },
         { "harvest", "wifi.harvest" },
         { "squall", "wifi.squall" },

@@ -181,4 +181,7 @@ void test_fix_plumbing(void);
 /* Suite defined in test_ward11.c */
 void test_ward11(void);
 
+/* Suite defined in test_tamper.c */
+void test_tamper(void);
+
 #endif /* PHAROS_TEST_SUPPORT_H */

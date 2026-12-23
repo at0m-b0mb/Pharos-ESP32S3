@@ -34,7 +34,7 @@ The other tasks are small: a motion sampler, the speaker, the microphone reader 
 
 ## 2. One radio, many detectors
 
-There is one Wi-Fi receiver and sixteen detectors that want it. Three mechanisms share it out.
+There is one Wi-Fi receiver and seventeen detectors that want it. Three mechanisms share it out.
 
 **Turns.** The watchtower (`pharos_tower.c`, driven from `ui/ui_tower.inc`) gives each armed detector a five-second turn. Some take one every lap and some every second, third or fourth lap. While a detector holds the radio it chooses the channels.
 
