@@ -48,7 +48,39 @@ void pq_observe(pq_state_table_t *t, const pq_dwell_t *d)
     h->fcs_fail = d->fcs_fail;
     h->busy_permil = d->busy_permil;
     h->noise_floor = d->noise_floor;
+    h->peak_rssi = d->frames ? d->peak_rssi : 0;
     t->hist_at[d->channel] = (uint8_t)((t->hist_at[d->channel] + 1u) % PQ_HISTORY);
+
+    /* The strongest frame that decoded, over the visits still remembered:
+     * see PQ_FAINT_DBM. */
+    {
+        const unsigned held = c->visits < PQ_HISTORY ? (unsigned)c->visits : PQ_HISTORY;
+        int8_t best = 0;
+        for (unsigned k = 0; k < held; k++) {
+            const int8_t p = t->hist[d->channel][k].peak_rssi;
+            if (p != 0 && (best == 0 || p > best)) {
+                best = p;
+            }
+        }
+        c->peak_best = best;
+    }
+
+    /* How busy this channel usually is, and for how many visits running
+     * nothing on it has decoded: see PQ_NOTE_WENT_SILENT. A visit too short
+     * to have heard a busy channel says nothing either way - one frame in
+     * five milliseconds is not two hundred a second, and none in five is
+     * not silence. Broken frames do not end the run: noise sets off the odd
+     * false start, and a channel that only breaks is not carrying traffic. */
+    if (d->frames) {
+        c->silent_run = 0;
+    }
+    if (d->dwell_ms >= PQ_SILENT_MIN_MS) {
+        const uint32_t fps = (uint32_t)(((uint64_t)d->frames * 1000ull) / d->dwell_ms);
+        c->usual_x16 = c->usual_x16 - c->usual_x16 / 16u + fps;
+        if (d->frames == 0u && c->silent_run < 255u) {
+            c->silent_run++;
+        }
+    }
 
     c->frames_total += d->frames;
     c->retries_total += d->retries;
@@ -154,7 +186,25 @@ static void classify(pq_channel_t *c)
     const bool measurable = heard >= 40u;
     const bool unresolvable = broken >= 500u;
 
-    if (measurable && unresolvable && barren) {
+    /* FAINT IS NOT JAMMED: see PQ_FAINT_DBM. With something decoding, ask
+     * how strong the strongest of it was. With nothing decoding there is no
+     * level to ask about, so ask how fast the breakage is arriving: a far
+     * network breaks a few frames a second, and nobody is far enough away
+     * to break a hundred. */
+    const uint32_t broken_per_s =
+        (uint32_t)(((uint64_t)c->fcs_fail_total * 1000ull) / secs);
+    const bool faint = c->peak_best != 0 ? c->peak_best < PQ_FAINT_DBM
+                                         : broken_per_s < PQ_BROKEN_STORM_PER_S;
+    c->fringe = false;
+    c->went_silent = c->silent_run >= PQ_MIN_SAMPLES && (c->usual_x16 / 16u) >= 20u;
+
+    if (measurable && unresolvable && barren && faint) {
+        /* Heard, would not resolve, and nothing here is strong enough that
+         * it should have. Distance. */
+        c->state = PQ_STATE_QUIET;
+        c->severity = 0;
+        c->fringe = true;
+    } else if (measurable && unresolvable && barren) {
         /* Heard, and would not resolve. */
         c->state = PQ_STATE_DENIAL;
         c->severity = (uint8_t)clamp_u32(70u + (broken - 500u) / 25u, 70, 95);
@@ -204,6 +254,8 @@ void pq_evaluate(const pq_state_table_t *t, const pq_context_t *ctx, pq_verdict_
     memcpy(local, t->ch, sizeof(local));
 
     uint32_t frames = 0, retries = 0;
+    unsigned n_silent = 0, n_alive = 0;
+    uint8_t silent_channel = 0;
     uint8_t worst_sev = 0;
     bool any_floor = false;
 
@@ -255,6 +307,18 @@ void pq_evaluate(const pq_state_table_t *t, const pq_context_t *ctx, pq_verdict_
             continue;
         }
         out->n_graded++;
+        if (c->fringe) {
+            out->notes |= PQ_NOTE_FRINGE;
+        }
+        if (c->went_silent) {
+            n_silent++;
+            if (!silent_channel) {
+                silent_channel = c->channel;
+            }
+        } else if (c->dwell_ms_total &&
+                   ((uint64_t)c->frames_total * 1000ull) / c->dwell_ms_total >= 10u) {
+            n_alive++; /* still carrying traffic */
+        }
         frames += c->frames_total;
         retries += c->retries_total;
         if (c->state == PQ_STATE_DENIAL) {
@@ -316,6 +380,20 @@ void pq_evaluate(const pq_state_table_t *t, const pq_context_t *ctx, pq_verdict_
     }
 
     uint32_t score = worst_sev;
+
+    /* --- THE BAND WENT SILENT: see PQ_NOTE_WENT_SILENT ------------------
+     *
+     * Two or more channels that were carrying traffic have given nothing
+     * for three visits running, and nothing else in view is still carrying
+     * any. Said as DEGRADED and held below the denial line: this radio
+     * cannot see the noise, only that everything stopped together. */
+    if (n_silent >= 2u && n_alive == 0u && score < PQ_SCORE_WENT_SILENT) {
+        score = PQ_SCORE_WENT_SILENT;
+        out->worst = PQ_STATE_DEGRADED;
+        out->worst_channel = silent_channel;
+        out->families |= PQ_FAM_SPREAD;
+        out->notes |= PQ_NOTE_WENT_SILENT;
+    }
 
     /* --- families ------------------------------------------------------ */
     if (out->n_denial) {
@@ -392,7 +470,10 @@ void pq_evaluate(const pq_state_table_t *t, const pq_context_t *ctx, pq_verdict_
         out->headline = "The band is loud and nothing is decoding: this is what a jam looks like";
         break;
     case PQ_STATE_DEGRADED:
-        out->headline = energy_only
+        out->headline = (out->notes & PQ_NOTE_WENT_SILENT)
+                            ? "Everything on the air here stopped at once: the router is off, "
+                              "or noise is drowning the band"
+                        : energy_only
                             ? "Energy here that will not decode: could be a device, not an attack"
                             : "Frames are suffering; the cause is not established";
         break;
@@ -400,7 +481,9 @@ void pq_evaluate(const pq_state_table_t *t, const pq_context_t *ctx, pq_verdict_
         out->headline = "Busy, and working: a loud building rather than a problem";
         break;
     case PQ_STATE_QUIET:
-        out->headline = "Very little here: quiet air, or a radio hearing nothing";
+        out->headline = (out->notes & PQ_NOTE_FRINGE)
+                            ? "Only faint signals here, breaking up with distance"
+                            : "Very little here: quiet air, or a radio hearing nothing";
         break;
     case PQ_STATE_HEALTHY:
     default:

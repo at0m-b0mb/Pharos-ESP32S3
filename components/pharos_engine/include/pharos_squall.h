@@ -103,6 +103,49 @@ typedef enum {
 #define PQ_NOTE_NOFLOOR  (1u << 3) /* no noise-floor estimate available   */
 #define PQ_NOTE_OVERLAP  (1u << 4) /* unresolvable frames beside a busy ch */
 
+/* FAINT IS NOT JAMMED.
+ *
+ * A jam is "most of what arrives is broken and almost nothing decodes" - and
+ * so is a house at the edge of its neighbours' range, where the only signals
+ * are faint ones and faint frames break. That read as a jam at 90, with
+ * advice to walk to it.
+ *
+ * What tells them apart is the strongest frame that DID decode, over the
+ * visits still remembered. Through a jam the frames that survive are the
+ * nearest transmitter's, and they are strong. Where the strongest thing
+ * heard is fainter than this, breakage is distance and the channel is
+ * QUIET, with this note. Where nothing decodes at all there is no level to
+ * read, and the rate of breakage is asked instead: under
+ * PQ_BROKEN_STORM_PER_S a second is a far-off network, and more than that
+ * is not something distance does.
+ *
+ * It has a cost, and it is written down: a jam of a place whose only
+ * network is itself this faint reads as a fringe site. */
+#define PQ_NOTE_FRINGE   (1u << 5)
+#define PQ_FAINT_DBM          (-78)
+#define PQ_BROKEN_STORM_PER_S  10u
+
+/* THE BAND WENT SILENT.
+ *
+ * A jammer that sends plain noise sends nothing a radio can try to decode:
+ * every station hears the channel busy and waits. No frames arrive and none
+ * arrive broken, which to every test above is an empty channel - the most
+ * complete denial there is, reported as the calmest air.
+ *
+ * This radio has no noise meter (see PQ_NOTE_NOFLOOR), so the noise cannot
+ * be seen. What can be seen is channels that WERE carrying traffic all
+ * decoding nothing, three visits running, with nothing else in view still
+ * carrying any. Each channel keeps a slow average of how busy it usually
+ * is for exactly this and nothing else; it follows the silence down, so a
+ * band that has been silent for a while is simply a quiet band again.
+ *
+ * It is also what a router being switched off looks like where it is the
+ * only one in range. So it is said as DEGRADED at PQ_SCORE_WENT_SILENT,
+ * under the denial line, and the headline names both. */
+#define PQ_NOTE_WENT_SILENT (1u << 6)
+#define PQ_SCORE_WENT_SILENT 58u
+#define PQ_SILENT_MIN_MS 200u /* a shorter visit proves nothing about silence */
+
 typedef struct {
     uint16_t dwell_permil; /* share of time on the channel being judged */
     bool camped;
@@ -138,6 +181,11 @@ typedef struct {
     uint32_t busy_sum;
     pq_state_t state;
     uint8_t severity;    /* 0..100 for this channel   */
+    int8_t peak_best;    /* strongest decoded frame remembered; 0 = none */
+    uint8_t silent_run;  /* latest visits running with nothing decoded   */
+    uint32_t usual_x16;  /* slow average of frames a second, times 16    */
+    bool fringe;         /* PQ_NOTE_FRINGE, for this channel             */
+    bool went_silent;    /* was busy, and has stopped                    */
 } pq_channel_t;
 
 /* One remembered visit: what it added to the sums, so that it can be taken
@@ -149,6 +197,7 @@ typedef struct {
     uint16_t fcs_fail;
     uint16_t busy_permil;
     int8_t noise_floor;
+    int8_t peak_rssi; /* strongest decoded frame; 0 = none decoded */
 } pq_visit_t;
 
 /* THE TABLE REMEMBERS THE LAST PQ_HISTORY VISITS TO A CHANNEL AND NO MORE.
