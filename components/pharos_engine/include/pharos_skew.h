@@ -40,6 +40,18 @@
  * how busy the CPU was.
  *
  * ---------------------------------------------------------------------------
+ * WHICH END THAT IS, because the engine had it backwards until 2026-12-23.
+ * What is stored is (their clock) minus (ours). A late stamp makes OURS
+ * larger, so the sample that was delayed least is the LARGEST of those
+ * differences, not the smallest. The code kept the smallest - the most
+ * delayed frame in every bucket, which is the one number in it that says
+ * most about the processor and least about the crystal. Through a receiver
+ * that stalls for a few milliseconds four times in a hundred, one steady
+ * crystal was accused of changing in 4 sessions of 20, 328 readings of 400
+ * were more than 6 ppm out, and a radio that really was swapped was caught
+ * in 6 of 20. "Minimum" above means the minimum DELAY.
+ *
+ * ---------------------------------------------------------------------------
  * WHAT IT CANNOT DO, STATED UP FRONT
  *
  * A determined attacker can read the real AP's TSF and synchronise to it; the
@@ -58,6 +70,9 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+
+#include "pharos_dot11.h"
+#include "pharos_event.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -175,8 +190,9 @@ typedef struct {
     uint8_t bssid[6];
     bool used;
 
-    /* Per-second buckets: the smallest (tsf - local) seen in each. */
-    int64_t min_off[PSK_SLOTS];
+    /* One per bucket: the LEAST DELAYED sample seen in it, which is the
+     * LARGEST (tsf - local). See "which end that is" above. */
+    int64_t best_off[PSK_SLOTS];
     uint64_t slot_local[PSK_SLOTS];
     bool slot_used[PSK_SLOTS];
     uint8_t slot_n;
@@ -229,6 +245,22 @@ typedef struct {
 } psk_verdict_t;
 
 void psk_reset(psk_engine_t *e);
+
+/* ONLY A BEACON IS A CLOCK READING.
+ *
+ * A probe response carries a timestamp in the same place, and the lens used
+ * to hand over anything that had one. On a great many access points a
+ * beacon is stamped by the hardware as it leaves and a probe response is
+ * stamped when it is QUEUED - then waits for the air, and is sent again
+ * with the same stamp if nobody acknowledges it. A reply that waited 400 ms
+ * is a second timeline behind the same address: two of them inside a
+ * minute read "two at once", in red, against a router doing nothing wrong,
+ * and every one of them threw the samples away so the crystal was never
+ * measured at all.
+ *
+ * This is the door frames come in by. It takes the frame summary, measures
+ * a beacon, and ignores everything else. */
+void psk_observe_frame(psk_engine_t *e, const pharos_ev_dot11_t *f, uint64_t local_us);
 
 /* One beacon. `tsf` is the 64-bit timestamp from the frame body, `local_us`
  * the receiver's own clock when it was handed over. */
