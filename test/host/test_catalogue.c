@@ -764,6 +764,41 @@ static void test_a_following_tracker_outranks_a_camera(void)
               "a camera was refused for a stranger's keys");
     }
     CHECK(psg_find(&b, PCAT_TRACKER, NULL, tag) < 0, "the nearby tag made way");
+
+    /* THE FAULT AS IT WAS WRITTEN DOWN (2026-12-22): forty low guesses at a
+     * camera evict a tag graded HIGH. The tag first, then the guesses. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_TRACKER, PH_CONF_HIGH, "AirTag following you", tag, 1 * S);
+    unsigned taken = 0;
+    for (unsigned i = 0; i < 40; i++) {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 5, 5, (uint8_t)i };
+        taken += psg_note(&b, PCAT_CAMERA, PH_CONF_LOW, "may be a camera", a, (i + 2u) * S);
+    }
+    CHECK(psg_find(&b, PCAT_TRACKER, NULL, tag) >= 0,
+          "forty low camera guesses pushed out a tag that is following");
+    CHECK(taken == PSG_MAX - 1u && b.full, "and the book took %u of the forty, and says full",
+          taken);
+    w = psg_worst(&b, PH_FILTER_DEFAULT);
+    CHECK(w && w->cat == PCAT_TRACKER, "and the tag still leads");
+    /* The other order: the guesses fill the book while the tag is only
+     * nearby, push it out, and it is then graded as following. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_TRACKER, PH_CONF_LOW, "AirTag nearby", tag, 1 * S);
+    for (unsigned i = 0; i < 40; i++) {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 5, 5, (uint8_t)i };
+        psg_note(&b, PCAT_CAMERA, PH_CONF_LOW, "may be a camera", a, (i + 2u) * S);
+    }
+    CHECK(psg_find(&b, PCAT_TRACKER, NULL, tag) < 0, "a stranger's keys made way for the guesses");
+    psg_note(&b, PCAT_TRACKER, PH_CONF_HIGH, "AirTag following you", tag, 100 * S);
+    w = psg_worst(&b, PH_FILTER_DEFAULT);
+    CHECK(psg_find(&b, PCAT_TRACKER, NULL, tag) >= 0 && w && w->cat == PCAT_TRACKER,
+          "pushed out while nearby, the tag could not come back as following");
+    for (unsigned i = 40; i < 80; i++) {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 5, 5, (uint8_t)i };
+        psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", a, (i + 100u) * S);
+    }
+    CHECK(psg_find(&b, PCAT_TRACKER, NULL, tag) >= 0,
+          "forty CONFIRMED cameras pushed out a tag that is following");
 }
 
 void test_catalogue(void)
