@@ -19,167 +19,81 @@ static int pager_at(void)
     }
 }
 
+/* ONE LIGHT PER QUESTION, NOT ONE DOT PER CHECK.
+ *
+ * The ring drew a dot for every armed check - sixteen on the owner's board -
+ * with no names, because sixteen names never fitted, and the owner could not
+ * say what the dots were ("17 sensors"). It draws the four questions now
+ * (ph_group_t): each light is the WORST of the armed checks behind it, as
+ * fresh as the freshest reading that says so, and carries its name. Every
+ * check still takes its turn and still reports; this is only what is drawn.
+ *
+ * A question with nothing armed behind it KEEPS its light, unlit: the bare
+ * track a check draws before it has listened. A green light there would be
+ * a claim nobody is making, and no light at all would move the other three
+ * and hide that the question is going unasked. Its page says the checks are
+ * off. So there are always four, always in the same places, and the map
+ * from a tapped light to its question is the identity. */
 static void home_dots(struct pharos_hud_home *h, uint64_t now)
 {
-    /* ONLY THE ARMED WATCHES GET A DOT.
-     *
-     * A watch somebody switched off must not occupy a slot on the ring - the
-     * spacing is computed from the count, so leaving gaps would spread twelve
-     * dots over thirteen places and lie about what is being watched. The map
-     * carries display position back to tower index, because a tap arrives as
-     * the former and every other call here takes the latter. */
+    const pharos_lens_t *live = s_tower_on ? pharos_lens_active() : NULL;
     s_home_map_n = 0;
-    for (unsigned i = 0; i < s_tower.n && s_home_map_n < PHAROS_HUD_HOME_MAX; i++) {
-        if (!s_tower.w[i].armed) {
-            continue;
-        }
-        const unsigned d = s_home_map_n;
-        s_home_map[d] = (uint8_t)i;
-        h->label[d] = s_tower.w[i].name;
-        /* MAPPED, NOT POURED. The ring's states run unknown, quiet, noted,
-         * elevated, alarm (0..4) and the dot painter reads quiet, noted,
-         * finding, alarm (0..3): poured straight in, a quiet watch drew
-         * yellow, one that had never listened drew green, and an alarm drew
-         * grey. The headline got this mapping long ago; the dots did not
-         * (found in the 2026-12-01 interface review). 4 = not listened yet,
-         * which the painter draws as the bare track. */
-        {
-            const ptw_state_t ws = s_tower.w[i].state;
-            h->state[d] = (ws >= PTW_ALARM) ? 3u : (ws == PTW_ELEVATED) ? 2u
-                       : (ws == PTW_NOTED) ? 1u : (ws == PTW_QUIET) ? 0u : 4u;
-        }
-        h->fade[d] = (uint8_t)ptw_freshness(&s_tower, i, now);
-        h->score[d] = s_tower.w[i].score;
-        s_home_map_n++;
-    }
-    h->n = s_home_map_n;
     h->active = -1;
-    {
-        const pharos_lens_t *live = pharos_lens_active();
-        if (live && s_tower_on) {
-            const int idx = ptw_find(&s_tower, live->id);
-            for (unsigned d = 0; d < s_home_map_n; d++) {
-                if ((int)s_home_map[d] == idx) {
-                    h->active = (int)d;
-                    break;
+    for (unsigned g = 0; g < (unsigned)PH_GROUP_N; g++) {
+        bool any = false, holds = false;
+        uint8_t st = 4u, fade = 0, score = 0;
+        for (unsigned i = 0; i < s_tower.n; i++) {
+            if (!s_tower.w[i].armed || ph_group_of(s_tower.w[i].id) != g) {
+                continue;
+            }
+            /* GRADED BY THE PAGE'S OWN RULE (member_reading), so a light and
+             * the page it opens cannot say different things. The first
+             * build read the ring's stored state here while the page read
+             * the listening check's live face, and photographed seconds
+             * apart TOOLS was amber over a page that said "all quiet".
+             * Levels are quiet, noted, finding, alarm (0..3); a check that
+             * has not had a turn yet is 4. */
+            const pharos_lens_t *wl = pharos_lens_find(s_tower.w[i].id);
+            char wb[24], wa[16];
+            uint8_t lv = 0;
+            wb[0] = '\0';
+            if (wl) {
+                member_reading(wl, wb, sizeof wb, wa, sizeof wa, &lv, now);
+            }
+            const uint8_t ds = (!wl || strcmp(wb, "waiting its turn") == 0) ? 4u : lv;
+            const uint8_t f = (uint8_t)ptw_freshness(&s_tower, i, now);
+            if (!any || ph_light_fold(st, ds) != st) {
+                st = ph_light_fold(st, ds);
+                fade = f;
+                score = s_tower.w[i].score;
+            } else if (ds == st) {
+                if (f < fade) {
+                    fade = f;
+                }
+                if (s_tower.w[i].score > score) {
+                    score = s_tower.w[i].score;
                 }
             }
+            any = true;
+            holds = holds || (live && strcmp(live->id, s_tower.w[i].id) == 0);
+        }
+        if (!any) {
+            st = 4u;   /* nobody is asking this one */
+            fade = 3u;
+            score = 0;
+        }
+        const unsigned d = s_home_map_n++;
+        s_home_map[d] = (uint8_t)g;
+        h->label[d] = ph_group_light((ph_group_t)g);
+        h->label_on[d] = true;
+        h->state[d] = st;
+        h->fade[d] = fade;
+        h->score[d] = score;
+        if (holds) {
+            h->active = (int)d;
         }
     }
-}
-
-/* WHICH DOTS GET A NAME.
- *
- * The dial holds twelve labels, and fourteen watches
- * were being drawn anyway - the two that did not fit went through the
- * headline. Rather than shrink the text until nothing is readable, the
- * ring names what matters and leaves the rest as dots:
- *
- *   1. whichever watch holds the radio, so "what am I listening to" never
- *      needs a tap;
- *   2. anything with something to report, because a coloured dot tells you
- *      something is wrong and the name tells you what;
- *   3. whatever the side controls have selected, so stepping round the
- *      ring names each one as you reach it.
- *
- * In a quiet room that is one or two labels and the dial is clean. When
- * something happens, the relevant watches name themselves. */
-static void home_names(struct pharos_hud_home *h)
-{
-    /* Sized by the names actually on the ring, not by the longest name in
-     * the project. Assuming every watch is nine characters wide - which
-     * only FOOTPRINT is - cost one label at eleven armed, and an unnamed
-     * dot among named ones reads as a fault rather than a decision. */
-    unsigned widest = 0;
-    for (unsigned d = 0; d < s_home_map_n; d++) {
-        const char *nm = s_tower.w[s_home_map[d]].name;
-        unsigned k = 0;
-        while (nm[k]) {
-            k++;
-        }
-        if (k > widest) {
-            widest = k;
-        }
-    }
-    /* MEASURED AGAINST THE FONT IT WILL ACTUALLY BE DRAWN IN.
-     *
-     * This was `widest * 7.6 + 4`, a per-character width that belongs to
-     * a 12 px face. The ring names are set at PS_TYPE_LABEL (16 px), and
-     * a layout that believes its text is narrower than the renderer draws
-     * it is precisely how SENTINEL once ended up written through the
-     * middle of the face. PS_EM_W is the house estimate and deliberately
-     * rounds UP: guessing narrow puts text through the edge of the glass,
-     * guessing wide only costs a few pixels of capacity. */
-    /* Clamped to what the ring actually draws - see PD_RING_NAME_MAX.
-     * Sizing the layout for a longer string than the HUD will render
-     * throws away capacity for text that never appears. */
-    if (widest > PD_RING_NAME_MAX) {
-        widest = PD_RING_NAME_MAX;
-    }
-    const int16_t lw = (int16_t)((widest ? widest : 7u) *
-                                 (unsigned)PS_EM_W(PS_TYPE_PX[PS_TYPE_LABEL]) + 6u);
-    /* Handed to the HUD so it sizes the ring against the same width this
-     * capacity was computed from - see pharos_hud_home::label_w. */
-    h->label_w = lw;
-    /* WHICH POSITIONS, NOT JUST HOW MANY.
-     *
-     * This counted a budget and then spent it by priority, with no idea
-     * which positions on the ring can actually carry a name. A
-     * seven-letter label clears its dot at the top of the ring and cannot
-     * at the sides, so a budget of seven was routinely spent on four
-     * usable positions and three unusable ones - the renderer refused the
-     * three, and those names simply did not appear. Asking the same
-     * question the renderer asks, here, means the budget is only ever
-     * spent where a name will really be drawn. */
-    pd_ring_t ring;
-    pd_ring_layout(s_home_map_n, lw, 14, 12, &ring);
-    bool placeable[PHAROS_HUD_HOME_MAX];
-    unsigned cap = 0;
-    for (unsigned d = 0; d < s_home_map_n && d < PHAROS_HUD_HOME_MAX; d++) {
-        placeable[d] = pd_ring_label_fits(&ring, d, s_home_map_n, lw, 14);
-        if (placeable[d]) {
-            cap++;
-        }
-    }
-    unsigned used = 0;
-    if (h->active >= 0 && (unsigned)h->active < s_home_map_n &&
-        placeable[h->active] && used < cap) {
-        h->label_on[h->active] = true;
-        used++;
-    }
-    if (s_home_sel < s_home_map_n && !h->label_on[s_home_sel] &&
-        placeable[s_home_sel] && used < cap) {
-        h->label_on[s_home_sel] = true;
-        used++;
-    }
-    /* Worst first, so if there are more findings than room the loudest
-     * ones keep their names. */
-    for (unsigned pass = PTW_ALARM; pass >= PTW_NOTED && used < cap; pass--) {
-        for (unsigned d = 0; d < s_home_map_n && used < cap; d++) {
-            if (!h->label_on[d] && placeable[d] &&
-                (unsigned)s_tower.w[s_home_map[d]].state == pass) {
-                h->label_on[d] = true;
-                used++;
-            }
-        }
-    }
-    /* Anything still placeable gets a name too - the budget IS the set of
-     * usable positions now, so leaving one empty wastes a place rather
-     * than protecting anything. */
-    for (unsigned d = 0; d < s_home_map_n && used < cap; d++) {
-        if (!h->label_on[d] && placeable[d]) {
-            h->label_on[d] = true;
-            used++;
-        }
-    }
-    /* If everything is quiet there is room to spare, so name as many as
-     * will fit rather than leaving a dial of anonymous dots. */
-    for (unsigned d = 0; d < s_home_map_n && used < cap; d++) {
-        if (!h->label_on[d]) {
-            h->label_on[d] = true;
-            used++;
-        }
-    }
+    h->n = s_home_map_n;
 }
 
 /* What the ring as a whole says, before the findings are asked. */
@@ -692,7 +606,6 @@ static void paint_home(void)
     struct pharos_hud_home h;
     memset(&h, 0, sizeof(h));
     home_dots(&h, now);
-    home_names(&h);
     home_room(&h, &sum);
     home_clock(&h, now);
     home_tally(&h);

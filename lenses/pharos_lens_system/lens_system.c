@@ -263,6 +263,10 @@ enum {
     ROW_REGION,
     ROW_GUIDE,
     ROW_BATTERY,
+    /* WHICH CHECKS RUN. The arming list was a page of its own (Ring) beside
+     * this one in the same menu: two settings pages. It is one row here now,
+     * and the press opens that list. */
+    ROW_CHECKS,
     ROW_EDITABLE_N, /* everything from here down is read-only */
 };
 
@@ -385,6 +389,20 @@ static bool k_system_row(unsigned index, struct pharos_lens_row *out)
         sh[k] = '\0';
         snprintf(out->right, sizeof(out->right), "%s", sh);
         out->tone = PHAROS_TONE_NEUTRAL;
+        return true;
+    }
+    case ROW_CHECKS: {
+        unsigned on = 0;
+        const unsigned n = pharos_ui_ring_count();
+        for (unsigned i = 0; i < n; i++) {
+            bool armed = false;
+            if (pharos_ui_ring_at(i, NULL, &armed, NULL, NULL) && armed) {
+                on++;
+            }
+        }
+        snprintf(out->left, sizeof(out->left), "checks I run");
+        snprintf(out->right, sizeof(out->right), "%u of %u", on, n);
+        out->tone = pharos_ui_ring_chosen() ? PHAROS_TONE_NEUTRAL : PHAROS_TONE_WARN;
         return true;
     }
     case ROW_EDITABLE_N + 0:
@@ -594,6 +612,10 @@ static bool k_system_row_edit(unsigned row)
         pharos_audio_alert(PHAROS_ALERT_ACK); /* the setting demonstrates itself */
         return true;
     }
+
+    case ROW_CHECKS:
+        /* The list itself: switch a check on or off there, or pause. */
+        return pharos_ui_request_lens("sys.ring");
 
     case ROW_REGION: {
         const pharos_region_t r = pharos_region_get();

@@ -285,27 +285,32 @@ typedef struct {
     const char *const *members; /* a family, NULL-terminated   */
 } ui_mode_t;
 
-static const char *const k_fam_attacked[] = {
-    "wifi.watch", "wifi.twin", "wifi.karma", "wifi.mirage", "wifi.harvest",
-    "wifi.squall", NULL };
-static const char *const k_fam_followed[] = {
-    "ble.vigil", "rf.rival", "mic.whisper", NULL };
-static const char *const k_fam_place[] = {
-    "wifi.census", "wifi.sentinel", "wifi.ward", "net.roster", "wifi.probe",
-    "wifi.spectrum", "sys.survey", NULL };
+/* THE FOUR QUESTIONS ARE pharos_halo.c'S (ph_group_members): the front
+ * page's four lights and these four pages read one table, so a light and the
+ * page it opens cannot list different checks. Place 1 + g is question g.
+ *
+ * What is NOT a question lives in MORE: the settings (the Ring's arming is a
+ * row of System now, and the session's grade a row of the report under THIS
+ * PLACE), walking to a transmitter, and grading your own tools. FIND IT was
+ * a place of its own and opened by hand on arrival, which stopped the ring
+ * for as long as somebody rested on it. */
 static const char *const k_fam_more[] = {
-    "sys.audit", "sys.ring", "train.footprint", "sys.aegis", NULL };
+    "sys.audit", "wifi.locate", "train.footprint", NULL };
 
 static const ui_mode_t k_modes[] = {
-    { "THE ROOM",   "what is around me",          NULL,          NULL },
-    { "ATTACKED?",  "is anyone attacking",        NULL,          k_fam_attacked },
-    { "FOLLOWED?",  "is anything following me",   NULL,          k_fam_followed },
-    { "THIS PLACE", "what is here, is it safe",   NULL,          k_fam_place },
-    { "FIND IT",    "walk me to it",              "wifi.locate", NULL },
-    { "MORE",       "settings, drills, session",  NULL,          k_fam_more },
+    { "THE ROOM",    "what is around me",          NULL, NULL },
+    { "ATTACKED?",   "is anyone attacking",        NULL, ph_group_attack },
+    { "FOLLOWED?",   "is anything following me",   NULL, ph_group_follow },
+    { "HACK TOOLS?", "is hacking gear nearby",     NULL, ph_group_tools },
+    { "THIS PLACE",  "what is here, is it safe",   NULL, ph_group_place },
+    { "MORE",        "settings and tools",       NULL, k_fam_more },
 };
 #define UI_MODE_N ((unsigned)(sizeof(k_modes) / sizeof(k_modes[0])))
 #define UI_MODE_TOOLS (UI_MODE_N - 1u)
+/* The place a question's light opens. */
+#define UI_MODE_OF_GROUP(g) (1u + (unsigned)(g))
+_Static_assert(sizeof(k_modes) / sizeof(k_modes[0]) == (unsigned)PH_GROUP_N + 2u,
+               "one place per question, plus THE ROOM and MORE");
 
 static unsigned s_mode_cursor;
 /* THE FAMILY PAGE. Which place, which page of its rows, when it was last

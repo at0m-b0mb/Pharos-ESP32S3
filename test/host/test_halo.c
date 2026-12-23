@@ -2789,8 +2789,189 @@ static void test_halo_an_alert_is_not_closed_by_a_stray_press(void)
           PS_DRILL != PS_GOOD, "a rehearsal has a colour no verdict uses");
 }
 
+/* FOUR QUESTIONS, AND EVERY CHECK BEHIND EXACTLY ONE OF THEM.
+ *
+ * The front page drew one unnamed dot per armed check - sixteen of them on
+ * the owner's board - and its owner could not say what any of them was.
+ * It draws one named light per QUESTION now, lit by the worst of the checks
+ * behind it. The same table is the family pages', so the light on the front
+ * page and the page it opens can never list different things. */
+static void test_halo_four_questions_cover_every_check(void)
+{
+    banner("halo: four questions, and every check is behind exactly one");
+    /* The one check that answers no question: a tool you walk with. */
+    static const char *const k_tool_only[] = { "wifi.locate" };
+    /* Members that are pages, not checks: they have no light of their own. */
+    static const char *const k_pages[] = { "sys.survey" };
+    for (unsigned i = 0; i < ph_check_count(); i++) {
+        const char *id = ph_check_at(i)->id;
+        unsigned in = 0;
+        for (unsigned g = 0; g < PH_GROUP_N; g++) {
+            const char *const *m = ph_group_members((ph_group_t)g);
+            for (unsigned k = 0; m && m[k]; k++) {
+                in += strcmp(m[k], id) == 0 ? 1u : 0u;
+            }
+        }
+        bool tool = false;
+        for (unsigned k = 0; k < sizeof k_tool_only / sizeof k_tool_only[0]; k++) {
+            tool = tool || strcmp(k_tool_only[k], id) == 0;
+        }
+        CHECK(in == (tool ? 0u : 1u), "%s is behind %u questions", id, in);
+        CHECK((ph_group_of(id) == PH_GROUP_NONE) == tool, "%s: the lookup disagrees", id);
+    }
+    for (unsigned g = 0; g < PH_GROUP_N; g++) {
+        const char *const *m = ph_group_members((ph_group_t)g);
+        unsigned checks = 0;
+        CHECK(m && m[0], "question %u has nothing behind it", g);
+        for (unsigned k = 0; m && m[k]; k++) {
+            CHECK_EQ(ph_group_of(m[k]), g);
+            if (ph_check_of(m[k])) {
+                checks++;
+                continue;
+            }
+            bool page = false;
+            for (unsigned p = 0; p < sizeof k_pages / sizeof k_pages[0]; p++) {
+                page = page || strcmp(k_pages[p], m[k]) == 0;
+            }
+            CHECK(page, "%s is neither a check nor a known page", m[k]);
+        }
+        CHECK(checks >= 1u, "question %u has no check behind it", g);
+        /* The light's name is drawn on the ring, which holds seven letters. */
+        const char *lt = ph_group_light((ph_group_t)g);
+        CHECK(lt && lt[0] && strlen(lt) <= PD_RING_NAME_MAX, "light %u: '%s'", g, lt ? lt : "");
+        for (unsigned o = 0; o < g; o++) {
+            CHECK(strcmp(lt, ph_group_light((ph_group_t)o)) != 0, "two lights are called %s", lt);
+        }
+    }
+    CHECK(ph_group_members(PH_GROUP_N) == NULL, "a fifth question");
+    CHECK_EQ(ph_group_of("wifi.ward"), PH_GROUP_ATTACK);
+    CHECK_EQ(ph_group_of("rf.rival"), PH_GROUP_TOOLS);
+    CHECK_EQ(ph_group_of("ble.vigil"), PH_GROUP_FOLLOW);
+    CHECK_EQ(ph_group_of("wifi.census"), PH_GROUP_PLACE);
+    CHECK_EQ(ph_group_of("sys.audit"), PH_GROUP_NONE);
+    CHECK_EQ(ph_group_of("no.such"), PH_GROUP_NONE);
+    CHECK_EQ(ph_group_of(NULL), PH_GROUP_NONE);
+
+    /* THE LIGHT IS ITS WORST MEMBER. Dot states: 0 quiet, 1 noted, 2 a
+     * finding, 3 alarm, 4 has not listened yet. "Not listened" is the least
+     * of them - one check that has had its turn and found nothing is an
+     * answer, and an unheard one beside it does not take that away - but a
+     * light none of whose checks has listened says so, and is not green. */
+    {
+        static const uint8_t k_order[5] = { 4, 0, 1, 2, 3 }; /* least to worst */
+        for (unsigned a = 0; a < 5u; a++) {
+            for (unsigned b = 0; b < 5u; b++) {
+                const uint8_t want = k_order[a > b ? a : b];
+                CHECK_EQ(ph_light_fold(k_order[a], k_order[b]), want);
+            }
+        }
+        CHECK_EQ(ph_light_fold(4, 4), 4);
+        CHECK_EQ(ph_light_fold(0, 3), 3);
+        CHECK_EQ(ph_light_fold(9, 2), 2);   /* nonsense in is "not listened" */
+        CHECK_EQ(ph_light_fold(2, 200), 2);
+    }
+}
+
+/* THE FOUR NAMES, WHERE THEY ARE DRAWN.
+ *
+ * The first photograph of four named lights had ATTACK and PLACE written
+ * through the ends of "WORTH A LOOK": the layout that was supposed to keep
+ * names off the headline modelled a ring the device stopped drawing long
+ * ago. So this asserts the positions the HUD really uses, against the
+ * things really on the home face. */
+static bool light_names_clear(int16_t name_r, char *why, size_t cap)
+{
+    const unsigned n = PH_GROUP_N;
+    const float h = (float)PS_TYPE_PX[PS_TYPE_LABEL];
+    float bx0[PH_GROUP_N], bx1[PH_GROUP_N], by0[PH_GROUP_N], by1[PH_GROUP_N];
+    why[0] = '\0';
+    for (unsigned i = 0; i < n; i++) {
+        const float w = (float)ps_text_w(PS_TYPE_LABEL,
+                            (unsigned)strlen(ph_group_light((ph_group_t)i)));
+        const pr_point_t c = pr_polar(name_r, ph_beam_deg(i, i, n, 0));
+        const float cx = (float)(c.x - PR_CX), cy = (float)(c.y - PR_CY);
+        const float x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - h / 2, y1 = cy + h / 2;
+        bx0[i] = x0; bx1[i] = x1; by0[i] = y0; by1[i] = y1;
+        /* On the glass, corners and all. */
+        const float fx = fabsf(x0) > fabsf(x1) ? fabsf(x0) : fabsf(x1);
+        const float fy = fabsf(y0) > fabsf(y1) ? fabsf(y0) : fabsf(y1);
+        if (sqrtf(fx * fx + fy * fy) > (float)PR_SAFE_R) {
+            snprintf(why, cap, "name %u leaves the glass", i);
+            return false;
+        }
+        /* Off its own light, at the size of the one that is listening
+         * (22 px across) and with four pixels of air. */
+        const pr_point_t d = pr_polar(PD_RING_DOT_R, ph_beam_deg(i, i, n, 0));
+        const float ddx = (float)(d.x - PR_CX), ddy = (float)(d.y - PR_CY);
+        const float px = ddx < x0 ? x0 : ddx > x1 ? x1 : ddx;
+        const float py = ddy < y0 ? y0 : ddy > y1 ? y1 : ddy;
+        if (sqrtf((ddx - px) * (ddx - px) + (ddy - py) * (ddy - py)) < 11.0f + 4.0f) {
+            snprintf(why, cap, "name %u is on its own light", i);
+            return false;
+        }
+        /* Off the verdict word, which runs the width of the face. */
+        const float word0 = (float)PH_HOME_WORD_Y - (float)PS_TYPE_PX[PS_TYPE_HERO] / 2;
+        const float word1 = (float)PH_HOME_WORD_Y + (float)PS_TYPE_PX[PS_TYPE_HERO] / 2;
+        if (y1 + 6.0f > word0 && y0 - 6.0f < word1) {
+            snprintf(why, cap, "name %u is on the verdict word", i);
+            return false;
+        }
+        /* Off the keeper: its WHOLE box, at both ends of its float. The top
+         * of the calm picture is only a lamp on a hat, and a name beside
+         * that looked clear in a photograph - but the keeper cheers, dances
+         * and juggles, and measured over all 138 frames it reaches 57 px
+         * either side of the middle right up to the top. */
+        const float ktop = (float)(PH_KEEPER_Y - PH_KEEPER_H / 2 - PH_KEEPER_FLOAT);
+        const float kbot = (float)(PH_KEEPER_Y + PH_KEEPER_H / 2 + PH_KEEPER_FLOAT);
+        const bool in_body = y1 > ktop && y0 < kbot &&
+                             x0 < (float)PH_KEEPER_W / 2 + 4.0f && x1 > -((float)PH_KEEPER_W / 2 + 4.0f);
+        if (in_body) {
+            snprintf(why, cap, "name %u is on the keeper", i);
+            return false;
+        }
+    }
+    for (unsigned i = 0; i < n; i++) {
+        for (unsigned k = i + 1u; k < n; k++) {
+            const float gx = (bx0[k] - bx1[i]) > (bx0[i] - bx1[k]) ? (bx0[k] - bx1[i]) : (bx0[i] - bx1[k]);
+            const float gy = (by0[k] - by1[i]) > (by0[i] - by1[k]) ? (by0[k] - by1[i]) : (by0[i] - by1[k]);
+            if ((gx > gy ? gx : gy) < 12.0f) {
+                snprintf(why, cap, "names %u and %u touch", i, k);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static void test_halo_the_four_names_are_clear_of_everything(void)
+{
+    banner("halo: the four names clear their lights, the keeper and the word");
+    char why[48];
+    CHECK(light_names_clear(PH_LIGHT_NAME_R, why, sizeof why), "%s", why);
+    /* The rule has teeth: further out a name is on its light, further in it
+     * is on the keeper. */
+    CHECK(!light_names_clear(PH_LIGHT_NAME_R + 14, why, sizeof why), "14 px out passed");
+    CHECK(!light_names_clear(PH_LIGHT_NAME_R - 20, why, sizeof why), "20 px in passed");
+    /* And the function the HUD calls is the position asserted. */
+    for (unsigned i = 0; i < PH_GROUP_N; i++) {
+        int16_t dx = 0, dy = 0;
+        ph_light_name_at(i, PH_GROUP_N, &dx, &dy);
+        const pr_point_t c = pr_polar(PH_LIGHT_NAME_R, ph_beam_deg(i, i, PH_GROUP_N, 0));
+        CHECK_EQ(dx, c.x - PR_CX);
+        CHECK_EQ(dy, c.y - PR_CY);
+    }
+    ph_light_name_at(9, PH_GROUP_N, NULL, NULL); /* survivable */
+    /* The lights do not move: a pair on each shoulder of the keeper. */
+    CHECK_NEAR(ph_beam_deg(0, 0, PH_GROUP_N, 0), 270.0, 0.01);
+    CHECK_NEAR(ph_beam_deg(1, 1, PH_GROUP_N, 0), 310.0, 0.01);
+    CHECK_NEAR(ph_beam_deg(2, 2, PH_GROUP_N, 0), 410.0, 0.01);
+    CHECK_NEAR(ph_beam_deg(3, 3, PH_GROUP_N, 0), 450.0, 0.01);
+}
+
 void test_halo(void)
 {
+    test_halo_four_questions_cover_every_check();
+    test_halo_the_four_names_are_clear_of_everything();
     test_halo_an_alert_is_not_closed_by_a_stray_press();
     test_halo_every_check_is_an_attack_or_not();
     test_halo_a_chime_follows_the_threat_not_the_number();

@@ -293,6 +293,43 @@ typedef struct {
 /* NULL for a lens that is a tool rather than a check (settings, the ring
  * editor, the trainers): those keep their own name and summary. */
 const ph_check_t *ph_check_of(const char *lens_id);
+
+/* ---- FOUR QUESTIONS, NOT SIXTEEN DOTS ---------------------------------
+ *
+ * A person asks four things of this device: is someone attacking the Wi-Fi,
+ * is something following me, is hacking gear nearby, how safe is this place.
+ * Every check answers exactly one of them (wifi.locate answers none: it is a
+ * tool you walk with). The front page shows one named light per question,
+ * lit by the worst of the checks behind it, and the family page a light
+ * opens lists those same checks - one table for both, so they cannot drift.
+ *
+ * Nothing is merged underneath. Each check keeps its own evidence, ceiling
+ * and tests, and a finding still names the check that raised it. This is
+ * only what the glass shows. */
+typedef enum {
+    PH_GROUP_ATTACK = 0, /* is someone attacking the Wi-Fi   */
+    PH_GROUP_FOLLOW,     /* is something following me        */
+    PH_GROUP_TOOLS,      /* is hacking gear nearby           */
+    PH_GROUP_PLACE,      /* how safe is this place           */
+    PH_GROUP_N,
+} ph_group_t;
+#define PH_GROUP_NONE 0xFFu
+/* What is behind a question, NULL-terminated, in the order its page lists
+ * them. Checks, and for THIS PLACE the report page. NULL past the last. */
+const char *const *ph_group_members(ph_group_t g);
+extern const char *const ph_group_attack[];
+extern const char *const ph_group_follow[];
+extern const char *const ph_group_tools[];
+extern const char *const ph_group_place[];
+/* Which question a lens is behind, or PH_GROUP_NONE. */
+uint8_t ph_group_of(const char *lens_id);
+/* The light's name on the ring: at most seven letters, which is what the
+ * ring holds (PD_RING_NAME_MAX). The page a light opens has its own title
+ * and caption, on the row of places in ui_state.inc. */
+const char *ph_group_light(ph_group_t g);
+/* The worse of two dot states (0 quiet, 1 noted, 2 finding, 3 alarm, 4 not
+ * listened yet, which is the least). Anything else counts as 4. */
+uint8_t ph_light_fold(uint8_t have, uint8_t add);
 unsigned ph_check_count(void);
 const ph_check_t *ph_check_at(unsigned i);
 
@@ -484,6 +521,34 @@ uint32_t ph_face_colour(ph_face_t f, const struct pharos_lens_display *d,
  * of the face, with the lamp turning among them. */
 #define PH_DOT_START  260
 #define PH_DOT_SWEEP  200
+
+/* ---- where the four question lights sit, and their names --------------
+ *
+ * The ring carries the four questions now (ph_group_t), each with its name
+ * written inside it, and four named lights are not spread like sixteen bare
+ * dots. Spread evenly, the end pair sat level with the verdict word and
+ * ATTACK and PLACE were written through the ends of "WORTH A LOOK"
+ * (photographed, 2026-12-22); pulled into a half circle, the middle pair's
+ * names sat where the keeper throws its arms when it cheers (measured over
+ * all 138 frames: the picture reaches 57 px either side of the middle up
+ * there, the whole width of its box).
+ *
+ * So they sit in two pairs, one on each shoulder of the keeper, at fixed
+ * bearings: nine and three o'clock, and fifty degrees either side of the
+ * top. A light never moves, whatever is armed - a question is always in the
+ * same place.
+ *
+ * A name is centred on its light's own bearing, PH_LIGHT_NAME_R out. One
+ * radius for all four. It is fixed by what a name must clear - its own
+ * light at the size of a listening one, the keeper's whole box, the verdict
+ * word, the edge of the glass - and test_halo.c asserts every one of those
+ * at the width the type scale allows a name, which is wider than it draws. */
+#define PH_LIGHT_DEG_0  270
+#define PH_LIGHT_DEG_1  310
+#define PH_LIGHT_DEG_2  410
+#define PH_LIGHT_DEG_3  450
+#define PH_LIGHT_NAME_R 126
+void ph_light_name_at(unsigned i, unsigned n, int16_t *dx, int16_t *dy);
 
 /* Is this bearing inside the gauge's opening? */
 bool ph_in_notch(float deg);

@@ -898,11 +898,32 @@ static float dot_deg(unsigned i, unsigned n)
      * which is where the lower row of counters is. See PH_DOT_SWEEP - they
      * span 200 degrees centred on the top now, which leaves the whole lower
      * third of the rim to the content that lives there. */
+    /* THE FOUR QUESTIONS HAVE PLACES OF THEIR OWN: two on each shoulder
+     * of the keeper, where their names clear it and the verdict word. See
+     * PH_LIGHT_DEG_0 in pharos_halo.h. Every other count keeps the even
+     * spread below, which is what a ring of bare dots wants. */
+    if (n == (unsigned)PH_GROUP_N) {
+        static const float k_light_deg[PH_GROUP_N] = {
+            (float)PH_LIGHT_DEG_0, (float)PH_LIGHT_DEG_1,
+            (float)PH_LIGHT_DEG_2, (float)PH_LIGHT_DEG_3 };
+        return k_light_deg[i < (unsigned)PH_GROUP_N ? i : 0u];
+    }
     if (n <= 1) {
         return (float)PH_DOT_START + (float)PH_DOT_SWEEP / 2.0f; /* top */
     }
     return (float)PH_DOT_START +
            (float)PH_DOT_SWEEP * (float)i / (float)(n - 1);
+}
+
+void ph_light_name_at(unsigned i, unsigned n, int16_t *dx, int16_t *dy)
+{
+    const pr_point_t p = pr_polar(PH_LIGHT_NAME_R, dot_deg(i < n ? i : 0u, n));
+    if (dx) {
+        *dx = (int16_t)(p.x - PR_CX);
+    }
+    if (dy) {
+        *dy = (int16_t)(p.y - PR_CY);
+    }
 }
 
 float ph_beam_deg(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
@@ -2205,6 +2226,59 @@ static const ph_check_t k_checks[] = {
       "Walk with me toward a flagged radio: hotter, colder, here.",
       PH_PROP_LOCATE },
 };
+
+const char *const ph_group_attack[] = {
+    "wifi.watch", "wifi.twin", "wifi.karma", "wifi.mirage", "wifi.harvest",
+    "wifi.ward", "wifi.squall", NULL };
+const char *const ph_group_follow[] = { "ble.vigil", "mic.whisper", NULL };
+const char *const ph_group_tools[] = { "rf.rival", NULL };
+const char *const ph_group_place[] = {
+    "wifi.census", "wifi.sentinel", "net.roster", "wifi.probe",
+    "wifi.spectrum", "sys.survey", NULL };
+
+static const struct {
+    const char *const *members;
+    const char *light;
+} k_groups[PH_GROUP_N] = {
+    [PH_GROUP_ATTACK] = { ph_group_attack, "ATTACK" },
+    [PH_GROUP_FOLLOW] = { ph_group_follow, "FOLLOW" },
+    [PH_GROUP_TOOLS]  = { ph_group_tools,  "TOOLS" },
+    [PH_GROUP_PLACE]  = { ph_group_place,  "PLACE" },
+};
+
+const char *const *ph_group_members(ph_group_t g)
+{
+    return (unsigned)g < PH_GROUP_N ? k_groups[g].members : NULL;
+}
+
+uint8_t ph_group_of(const char *lens_id)
+{
+    if (!lens_id) {
+        return PH_GROUP_NONE;
+    }
+    for (unsigned g = 0; g < PH_GROUP_N; g++) {
+        for (unsigned k = 0; k_groups[g].members[k]; k++) {
+            if (strcmp(k_groups[g].members[k], lens_id) == 0) {
+                return (uint8_t)g;
+            }
+        }
+    }
+    return PH_GROUP_NONE;
+}
+
+const char *ph_group_light(ph_group_t g)
+{
+    return (unsigned)g < PH_GROUP_N ? k_groups[g].light : "";
+}
+
+uint8_t ph_light_fold(uint8_t have, uint8_t add)
+{
+    /* 4 (not listened yet) is the least; then 0, 1, 2, 3. */
+    const int a = have > 4u ? -1 : have == 4u ? -1 : (int)have;
+    const int b = add > 4u ? -1 : add == 4u ? -1 : (int)add;
+    const int w = a > b ? a : b;
+    return w < 0 ? 4u : (uint8_t)w;
+}
 
 unsigned ph_check_count(void)
 {

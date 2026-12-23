@@ -119,9 +119,11 @@ static void home_apply(void)
     if ((unsigned)want >= s_home_map_n) {
         return;
     }
+    /* A light is a question, and its page is the place of that name on the
+     * row: the answer, then the checks behind it. The ring keeps turning
+     * under a family page, so asking costs no listening. */
     s_home_sel = (unsigned)want;
-    s_stop = -1;
-    home_open(s_home_map[want]);
+    go_stop((int)UI_MODE_OF_GROUP(s_home_map[want]), 1);
 }
 
 static void row_apply(void)
@@ -131,6 +133,14 @@ static void row_apply(void)
     if (want >= 0 && s_view == VIEW_BROWSE && s_browse_tools && s_order_n) {
         drawer_open(((s_cursor % s_order_n) / PHAROS_HUD_ROWS) * PHAROS_HUD_ROWS +
                     (unsigned)want);
+        return;
+    }
+    if (want >= 0 && s_view == VIEW_HOME) {
+        /* The console's `tap N` on the home page presses light N, so a
+         * bench walk can open a question the way a finger does. Same path
+         * from here on as a touch; only the hit test is not exercised. */
+        s_home_tap = want;
+        home_apply();
         return;
     }
     if (want >= 0 && s_view == VIEW_FAMILY) {

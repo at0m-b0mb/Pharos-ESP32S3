@@ -32,7 +32,6 @@ static void batt_mode_load(void);
 static int pager_at(void);
 static void batt_apply(void);
 static void home_dots(struct pharos_hud_home *h, uint64_t now);
-static void home_names(struct pharos_hud_home *h);
 static void home_room(struct pharos_hud_home *h, const ptw_summary_t *sum);
 static const char *home_ring_line(const ptw_summary_t *sum);
 static void home_clock(struct pharos_hud_home *h, uint64_t now);

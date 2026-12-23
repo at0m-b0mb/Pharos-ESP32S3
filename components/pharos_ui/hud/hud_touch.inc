@@ -324,6 +324,20 @@ static void nav_event(lv_event_t *e)
             if (pr_radius_of((int16_t)p.x, (int16_t)p.y) < PR_CORE_R) {
                 s_home_cb(PHAROS_HUD_HOME_CORE); return;
             }
+            /* ...AND THE FOUR LIGHTS ARE BUTTONS AGAIN, because what was
+             * wrong with pressing a dot is gone. A light is a question
+             * with its name written beside it, not one of sixteen bare
+             * dots, and pressing it opens that question's sheet - the
+             * ring keeps turning under a sheet, so nothing is paused and
+             * no raw detector is opened. The keeper is asked first, so a
+             * press on it is never taken for the name next to it. Two of
+             * the lights stand in the edge zones: a press ON the light or
+             * its name is that question, anywhere else on the edge is
+             * still "next place". */
+            const int light = pharos_hud_home_hit((int16_t)p.x, (int16_t)p.y);
+            if (light >= 0) {
+                s_home_cb((unsigned)light); return;
+            }
         }
     }
     /* A tap that landed on bare glass outside every zone: only the dot test
