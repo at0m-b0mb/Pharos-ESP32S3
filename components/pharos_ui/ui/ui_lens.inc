@@ -203,6 +203,27 @@ unsigned pharos_ui_pump(void)
             n++;
         }
     }
+    /* The background Wi-Fi sweep's ring, the same way and for the same
+     * reason: the lens on the glass has no receiver of its own (the
+     * microphone lens, and the System, Aegis, Survey and Ring pages), and the
+     * detectors that listen all the time were hearing nothing while it was
+     * open. No "active" lens: it is every listener's, and nobody's own. The
+     * dwell ring goes with it when the lens above did not drain it. */
+    {
+        pharos_bus_t *wbg = pharos_radio_wifi_background_bus();
+        pharos_event_t ev;
+        while (wbg && n < 256 && pharos_bus_pop(wbg, &ev)) {
+            pharos_fan_deliver(&ev, NULL, &s_fan);
+            n++;
+        }
+        if (!(lens && lens->ingest && lens->on_event)) {
+            pharos_bus_t *dw = pharos_radio_dwell_bus();
+            while (dw && n < 256 && pharos_bus_pop(dw, &ev)) {
+                pharos_fan_deliver(&ev, NULL, &s_fan);
+                n++;
+            }
+        }
+    }
     if (s_drill_ready) {
         pharos_event_t ev;
         const pharos_lens_t *act = (lens && lens->on_event) ? lens : NULL;
@@ -254,6 +275,75 @@ static bool lens_switch(const char *id)
     return ok;
 }
 
+/* THE WI-FI RECEIVER IS NOT LEFT OFF UNDER A LENS THAT HAS NO USE FOR IT.
+ *
+ * Every pass of the UI loop, after whatever switch the pass made: if the
+ * device is watching and no capture is running - the lens on the glass is
+ * the microphone's or a page, or a lens's own retune failed and left the
+ * receiver off - the radio's background sweep is asked for. A lens that
+ * starts its own capture takes the receiver from it (pharos_radio_rx_start
+ * stops whatever is running). Not watching at all (the ring paused and
+ * nothing open) is a decision, and the sweep stops with it.
+ *
+ * On this task, under the lens lock, like every other start and stop. A
+ * start that fails is tried again every two seconds and said once. */
+static void radio_keep_listening(uint64_t now)
+{
+    static uint64_t s_tried_us;
+    static bool s_said;
+    if (!s_lens_mtx || !s_fence_ok) {
+        return;
+    }
+    const bool watching = pharos_lens_active() != NULL || (s_tower_on && s_tower.n);
+    if (!watching) {
+        if (pharos_radio_wifi_background_on()) {
+            xSemaphoreTake(s_lens_mtx, portMAX_DELAY);
+            (void)pharos_radio_wifi_background(false);
+            xSemaphoreGive(s_lens_mtx);
+        }
+        return;
+    }
+    if (pharos_radio_rx_running()) {
+        s_said = false;
+        return;
+    }
+    if (s_tried_us && now > s_tried_us && now - s_tried_us < 2000000ull) {
+        return;
+    }
+    s_tried_us = now;
+    xSemaphoreTake(s_lens_mtx, portMAX_DELAY);
+    const bool ok = pharos_radio_wifi_background(true);
+    xSemaphoreGive(s_lens_mtx);
+    if (!ok && !s_said) {
+        s_said = true;
+        ESP_LOGW(TAG, "no lens holds the Wi-Fi receiver and the background "
+                      "sweep would not start");
+    }
+}
+
+/* Bench: say the receiver is off or silent without making it so, to
+ * photograph the page. -1 is the truth. See `ears` on the console. */
+static int s_ears_forced = -1;
+
+void pharos_ui_ears_force(int ears)
+{
+    s_ears_forced = (ears >= 0 && ears <= (int)PAIR_EARS_OFF) ? ears : -1;
+}
+
+/* What the front page may say about the receiver itself. */
+static pair_ears_t ears_now(uint32_t *unheard_ms)
+{
+    pharos_radio_health_t rh;
+    pharos_radio_health(&rh);
+    if (unheard_ms) {
+        *unheard_ms = rh.unheard_ms;
+    }
+    if (s_ears_forced >= 0) {
+        return (pair_ears_t)s_ears_forced;
+    }
+    return pair_ears(rh.on, rh.off_ms, rh.unheard_ms, rh.refused_run);
+}
+
 static void lens_halt(void)
 {
     if (!s_lens_mtx) {
@@ -264,11 +354,21 @@ static void lens_halt(void)
     xSemaphoreGive(s_lens_mtx);
 }
 
+static volatile bool s_bench_hang;
+
+void pharos_ui_bench_hang(void)
+{
+    s_bench_hang = true;
+}
+
 static void analytics_task(void *arg)
 {
     (void)arg;
     s_analytics_run = true;
+    /* Watched: a pump that stops is every detector hearing nothing. */
+    (void)esp_task_wdt_add(NULL);
     while (s_analytics_run) {
+        (void)esp_task_wdt_reset();
         /* The least stack this task has ever had left: it now judges as
          * well as feeds, and the number belongs on the bench, not in a
          * guess. Read by `air`. */
@@ -277,6 +377,7 @@ static void analytics_task(void *arg)
         /* Sleep a little longer when idle, stay hot under load. */
         vTaskDelay(pdMS_TO_TICKS(n ? 2 : 10));
     }
+    (void)esp_task_wdt_delete(NULL);
     vTaskDelete(NULL);
 }
 

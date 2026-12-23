@@ -103,6 +103,8 @@ static void boot_button_poll(uint32_t dt_ms);
 static void tower_sync_listeners(void);
 static bool lens_switch(const char *id);
 static void lens_halt(void);
+static void radio_keep_listening(uint64_t now);
+static pair_ears_t ears_now(uint32_t *unheard_ms);
 static void analytics_task(void *arg);
 static bool lens_launchable(const pharos_lens_t *l);
 static void alarm_pump(const pharos_lens_t *active,

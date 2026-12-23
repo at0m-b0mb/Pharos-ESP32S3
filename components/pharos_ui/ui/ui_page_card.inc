@@ -323,6 +323,9 @@ static uint8_t check_level(const struct pharos_lens_display *d, bool have)
     if (!have) {
         return 4u; /* LISTENING: no verdict yet is not a quiet verdict */
     }
+    if (d->deaf) {
+        return 2u; /* RADIO DOWN is to be noticed, on its own page */
+    }
     const ptw_state_t st = tower_state_of(d);
     return (st >= PTW_ALARM) ? 3u : (st == PTW_ELEVATED) ? 2u
          : (st == PTW_NOTED) ? 1u : 0u;

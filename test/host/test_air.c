@@ -469,8 +469,55 @@ static void test_air_visited(void)
     CHECK_EQ(pair_visited(&a, t + 30ull * SEC, t + 32ull * SEC), 0);
 }
 
+/* A RECEIVER THAT IS ON AND DELIVERING NOTHING IS NOT A QUIET ROOM.
+ *
+ * The radio's start is checked; what happened afterwards never was. With the
+ * receiver stopped underneath it the hopper went on hopping, the ledger went
+ * on crediting airtime and the front page said ALL QUIET. */
+static void test_air_ears(void)
+{
+    banner("air: a receiver that hears nothing is not called quiet");
+    /* The ordinary case, and its honest twins: a lens change, a quiet
+     * half-minute, a few channels the driver refuses. */
+    CHECK_EQ(pair_ears(true, 0, 0, 0), PAIR_EARS_HEARING);
+    CHECK_EQ(pair_ears(true, 0, 30000, 0), PAIR_EARS_HEARING);
+    CHECK_EQ(pair_ears(true, 0, PAIR_EARS_SILENT_MS - 1u, 0), PAIR_EARS_HEARING);
+    CHECK_EQ(pair_ears(false, 60, 0, 0), PAIR_EARS_HEARING);
+    CHECK_EQ(pair_ears(false, PAIR_EARS_OFF_MS - 1u, 0, 0), PAIR_EARS_HEARING);
+    CHECK_EQ(pair_ears(true, 0, 0, 2), PAIR_EARS_HEARING);
+    CHECK_EQ(pair_ears(true, 0, 0, PAIR_EARS_STUCK_HOPS - 1u), PAIR_EARS_HEARING);
+
+    /* Off for longer than any change of lens takes. */
+    CHECK_EQ(pair_ears(false, PAIR_EARS_OFF_MS, 0, 0), PAIR_EARS_OFF);
+    CHECK_EQ(pair_ears(false, 600000, 0, 0), PAIR_EARS_OFF);
+    /* Off is off, whatever was heard before it stopped. */
+    CHECK_EQ(pair_ears(false, 5000, 0, 0), PAIR_EARS_OFF);
+    /* On, and every retune refused for two sweeps: it is not sweeping. */
+    CHECK_EQ(pair_ears(true, 0, 0, PAIR_EARS_STUCK_HOPS), PAIR_EARS_OFF);
+    /* On, listening, and nothing at all. */
+    CHECK_EQ(pair_ears(true, 0, PAIR_EARS_SILENT_MS, 0), PAIR_EARS_SILENT);
+    CHECK_EQ(pair_ears(true, 0, 3600000, 0), PAIR_EARS_SILENT);
+    /* The stale off time of a receiver that is on again means nothing. */
+    CHECK_EQ(pair_ears(true, 999999, 0, 0), PAIR_EARS_HEARING);
+
+    banner("air: a silent receiver is restarted before anybody is told");
+    CHECK(PAIR_REVIVE_MS < PAIR_EARS_SILENT_MS, "the restart comes before the word");
+    CHECK(!pair_revive_due(0, 0), "hearing: nothing to revive");
+    CHECK(!pair_revive_due(PAIR_REVIVE_MS - 1u, 0), "not yet");
+    CHECK(pair_revive_due(PAIR_REVIVE_MS, 0), "twenty seconds of nothing");
+    /* Tried: not again at once, or the receiver would spend its time restarting. */
+    CHECK(!pair_revive_due(PAIR_REVIVE_MS + 5000u, PAIR_REVIVE_MS), "once, then wait");
+    CHECK(!pair_revive_due(PAIR_REVIVE_MS + PAIR_REVIVE_AGAIN_MS - 1u, PAIR_REVIVE_MS),
+          "still waiting");
+    CHECK(pair_revive_due(PAIR_REVIVE_MS + PAIR_REVIVE_AGAIN_MS, PAIR_REVIVE_MS),
+          "a minute on, again");
+    /* A frame came and the silence began again: the old try is no excuse. */
+    CHECK(pair_revive_due(PAIR_REVIVE_MS, 90000), "a new silence is tried anew");
+}
+
 void test_air(void)
 {
+    test_air_ears();
     test_air_pair_talk();
     test_air_visited();
     test_air_share();
