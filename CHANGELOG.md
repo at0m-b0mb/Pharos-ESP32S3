@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v4.8.1 - heard in a crowd
+
+> [!NOTE]
+> **Coming from v4.8.0, or anything since v4.4.0, no erase is needed.** The
+> partition table has not changed.
 
 **A fake-network flood that is over stays over.** The detector keeps the last
 128 names it heard, and a flood, or the drill that plays one, left it full of
@@ -21,10 +25,17 @@ one. The lantern watching by itself was not affected.
 earbuds in range, spam at fifty a second was not noticed at all: the crowd
 filled the list of addresses the detector keeps, and the spam pushed itself
 out of it before it could be recognised. A flood that keeps changing its name
-was not noticed in a crowd at any speed. In simulated rooms both now are, and
-a crowd with nobody spamming is hardly ever called more than it was. A hall
-with ninety pairs of earbuds in it, which used to be called spam for as long
-as it stayed full, is now quiet once the room has been learned.
+was not noticed in a crowd at any speed. In simulated rooms both now are,
+except that in a hall of two hundred a flood that keeps changing its name is
+still missed about half the time. A crowd with nobody spamming is hardly ever
+called more than it was, and a hall with ninety pairs of earbuds in it, which
+used to be called spam for as long as it stayed full, is quiet about half a
+minute after the device is switched on. No real crowd has been tried yet.
+
+**The code is tidier, and nothing else changes on the glass.** The longest
+functions of the screen, the console, "Kicked off Wi-Fi" and "Hacking tools
+nearby" are split into short ones. Old and new were run side by side before
+each change went in, and answered the same.
 
 ## v4.8.0 - alive in every mood
 
