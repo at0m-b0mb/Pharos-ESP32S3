@@ -234,8 +234,31 @@ const char *ph_attack_advice(ph_prop_t kind);
  * has confirmed what was overheard. `src` is the watch that filed it. */
 bool ph_attack_interrupts(int conf, const char *src);
 
+/* A PRESS THAT ARRIVES WITH THE ALERT IS NOT FOR THE ALERT. True while the
+ * card has been up for less than PH_ALERT_GUARD_US: the caller drops any
+ * press it holds. */
+#define PH_ALERT_GUARD_US 700000ull
+bool ph_alert_swallows(uint64_t now_us, uint64_t alert_at_us);
+
+/* Which page of a card's text is showing `elapsed_ms` after the card went
+ * up. The pages used to turn on a clock running since boot, so a card could
+ * open on its second page or turn after half a second. */
+unsigned ph_card_page(uint32_t elapsed_ms, uint32_t page_ms, unsigned pages);
+
 /* What the card says once an attack has stopped. */
 const char *ph_attack_stopped(const char *src);
+
+/* THE CHECKS WHOSE ALARM IS AN ATTACK, AND THE PLAIN WORDS FOR EACH. NULL
+ * for a check that is not one (it finds devices, grades a place or draws a
+ * picture) and for anything that is not a check. Every check in the table
+ * answers one way or the other; the host suite holds it to that. */
+const char *ph_attack_say(const char *watch_id);
+
+/* WHICH CHIME A LIVE FACE EARNS: 0 none, 1 background (also none), 2 notice,
+ * 3 suspect, 4 alarm - the argument of pharos_audio_alert_for_band(). From
+ * the lens's own severity when its score is not a threat scale, from the
+ * score only when it is. */
+uint8_t ph_chime_band(const struct pharos_lens_display *d);
 
 /* THE ATTACK'S NAME, WITH ITS VICTIM. "Deauth: Home-WiFi ch6" when the
  * watch knows the network under attack, "Deauth: unnamed net ch6" when it
@@ -1102,6 +1125,14 @@ const char *ph_mood_name(ph_mood_t m);
 /* The widest a said line may be. Below the side dots the glass is wide, but
  * the beam sweeps the rim there; see test_the_keeper_fits_the_room. */
 #define PH_HOME_SAY_W   250
+/* THE LINES THAT SAY "TAP ME" ARE A PLACE TO TAP. The centre zone stops at
+ * +95 and the bottom strip starts at +134; the two lines under the verdict
+ * sit at +82 and +106, so "tap me to clear it" was drawn across a band where
+ * a tap did nothing in the middle and changed page at either end. This zone
+ * covers both lines and is the same press as the centre. */
+#define PH_HOME_SAY_ZONE_Y 100
+#define PH_HOME_SAY_ZONE_H  60
+#define PH_HOME_SAY_ZONE_W (PH_HOME_SAY_W + 10)
 
 /* THE DRAWER CARD: a 5/8-size picture high, then name, two lines of what
  * it does, its family and place in the list, and START at dy 130. */
@@ -1353,7 +1384,16 @@ void ph_pair_fit(int16_t column, const int16_t label_w[2],
  *
  * `was_drills` is the entry's mark before this note; `fresh` is true when
  * this note created the entry. */
-bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack);
+/*   an attack on ANOTHER the room's. `other_net` is true when the attack
+ *   network             names a network that is not one of the drill's
+ *                       (ph_attack_names_other_net) and the drill playing
+ *                       is one whose networks are all called DRILL-NET. */
+bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack,
+                   bool other_net);
+/* Does an attack's entry name a victim network that is not a drill's?
+ * "Deauth: Home-WiFi ch6" does; the drill's own, an unnamed network, and an
+ * attack with no victim in its name do not. */
+bool ph_attack_names_other_net(const char *name);
 
 /* THE CARD: the keeper high, then kind, name, when, and up to four lines
  * of what to do (wrapped at 26 characters, 24 px apart), then a hint. */

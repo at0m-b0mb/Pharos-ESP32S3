@@ -36,6 +36,7 @@
 #include "pharos_lens.h"
 #include "pharos_round.h"
 #include "pharos_style.h"
+#include "pharos_audio.h"
 #include "test_support.h"
 
 /* ---- the contract ----------------------------------------------------- */
@@ -1569,30 +1570,49 @@ static void test_the_keeper_says_something_useful(void)
     /* Whose find it is. A drill owns what it raises and never what was
      * already in the book; nothing outside a drill is ever the drill's. */
     {
-        for (unsigned m = 0; m < 16u; m++) {
+        for (unsigned m = 0; m < 32u; m++) {
             const bool in = m & 1u, was = m & 2u, fresh = m & 4u, atk = m & 8u;
-            const bool own = ph_drill_owns(in, was, fresh, atk);
+            const bool other = m & 16u;
+            const bool own = ph_drill_owns(in, was, fresh, atk, other);
             if (!in) {
                 CHECK(!own, "noted outside a drill and called the drill's (%u)", m);
             }
-            if (in && atk) {
+            if (in && atk && !other) {
                 CHECK(own, "an attack during a drill read as the room's (%u)", m);
             }
-            if (in && fresh) {
+            if (in && fresh && !(atk && other)) {
                 CHECK(own, "first heard during a drill read as the room's (%u)", m);
             }
+            /* A REAL ATTACK DURING A DRILL IS NOT THE DRILL'S. Every network
+             * a drill attacks is called DRILL-NET; an attack that names any
+             * other network is on somebody's real one. It used to take the
+             * drill's mark and be wiped with the drill's findings. */
+            if (in && atk && other) {
+                CHECK(!own, "a real network's attack was called a drill (%u)", m);
+            }
         }
-        CHECK(!ph_drill_owns(true, false, false, false),
+        CHECK(!ph_drill_owns(true, false, false, false, false),
               "a device found before the drill became the drill's");
-        CHECK(ph_drill_owns(true, true, false, false),
+        CHECK(ph_drill_owns(true, true, false, false, false),
               "a drill's device heard again stopped being the drill's");
+        /* Which names are another network's. */
+        CHECK(ph_attack_names_other_net("Deauth: Home-WiFi ch6"), "a real network");
+        CHECK(ph_attack_names_other_net("Twin: Cafe"), "and a copied one");
+        CHECK(!ph_attack_names_other_net("Deauth: DRILL-NET ch6"), "the drill's own");
+        CHECK(!ph_attack_names_other_net("Twin: DRILL-NET 2 ch1"), "any of the drill's");
+        CHECK(!ph_attack_names_other_net("Deauth: unnamed net ch6"), "no name is no proof");
+        CHECK(!ph_attack_names_other_net("someone is deauthing"), "nor no victim at all");
+        CHECK(!ph_attack_names_other_net("fake networks flooding"), "nor a flood");
+        CHECK(!ph_attack_names_other_net("Bluetooth spam"), "nor spam");
+        CHECK(!ph_attack_names_other_net("Deauth: "), "nor an empty name");
+        CHECK(!ph_attack_names_other_net(NULL), "nor nothing");
         /* The one that was photographed: a real Flipper, in the book for
          * five minutes, heard again while a flood drill played, and again
          * in the drill's tail. */
         {
-            bool mark = ph_drill_owns(false, false, true, false);  /* found, no drill */
-            mark = ph_drill_owns(true, mark, false, false);        /* heard in the drill */
-            mark = ph_drill_owns(true, mark, false, false);        /* and in its tail */
+            bool mark = ph_drill_owns(false, false, true, false, false);  /* found, no drill */
+            mark = ph_drill_owns(true, mark, false, false, false);        /* heard in the drill */
+            mark = ph_drill_owns(true, mark, false, false, false);        /* and in its tail */
             CHECK(!mark, "a real device was called a drill");
         }
     }
@@ -2592,7 +2612,17 @@ static void test_halo_who_may_interrupt(void)
     for (unsigned i = 0; i < sizeof others / sizeof others[0]; i++) {
         CHECK(!ph_attack_interrupts(PH_CONF_MED, others[i]), "%s: possible waits", others[i]);
         CHECK(ph_attack_interrupts(PH_CONF_HIGH, others[i]), "%s: sure does not", others[i]);
-        CHECK(strstr(ph_attack_stopped(others[i]), "network") != NULL, "%s", others[i]);
+        /* What has stopped is said in that attack's own terms: a tone, a
+         * jammed band and a changed site are not "this network". */
+        const bool net = strcmp(others[i], "wifi.squall") != 0 &&
+                         strcmp(others[i], "wifi.sentinel") != 0 &&
+                         strcmp(others[i], "mic.whisper") != 0;
+        CHECK((strstr(ph_attack_stopped(others[i]), "network") != NULL) == net,
+              "%s: %s", others[i], ph_attack_stopped(others[i]));
+        CHECK(strstr(ph_attack_stopped(others[i]), "Tap me to clear") != NULL,
+              "%s says how to clear it", others[i]);
+        CHECK(strlen(ph_attack_stopped(others[i])) <=
+              strlen(ph_attack_stopped("wifi.watch")), "%s fits where Watch's does", others[i]);
     }
     CHECK(ph_attack_interrupts(PH_CONF_MED, "rf.rival"), "spam interrupts as possible");
     CHECK(!ph_attack_interrupts(PH_CONF_LOW, "rf.rival"), "but not on a weak sign");
@@ -2601,8 +2631,170 @@ static void test_halo_who_may_interrupt(void)
           "and its card does not talk about a network");
 }
 
+/* EVERY CHECK THAT CAN RAISE ITS VOICE IS EITHER AN ATTACK WITH WORDS FOR
+ * IT, OR IS SAID NOT TO BE ONE.
+ *
+ * The list of attacks was a table in the UI that named nine checks. Ward was
+ * not one of them, so the one check that guards a single network could go to
+ * ALARM on the ring and never reach WHAT I FOUND, the card or the sound. The
+ * table is here now, where a check added without an answer fails the suite. */
+static void test_halo_every_check_is_an_attack_or_not(void)
+{
+    banner("halo: every check is an attack with words, or is said not to be one");
+    static const char *const not_attacks[] = {
+        "wifi.census", "wifi.probe", "ble.vigil", "net.roster",
+        "wifi.spectrum", "wifi.locate",
+    };
+    for (unsigned i = 0; i < ph_check_count(); i++) {
+        const char *id = ph_check_at(i)->id;
+        const char *say = ph_attack_say(id);
+        bool listed = false;
+        for (unsigned k = 0; k < sizeof not_attacks / sizeof not_attacks[0]; k++) {
+            listed = listed || strcmp(id, not_attacks[k]) == 0;
+        }
+        CHECK((say != NULL) != listed, "%s: %s", id,
+              say ? "an attack AND on the not-an-attack list" : "has no answer");
+        if (say) {
+            CHECK(strlen(say) < PSG_NAME, "\"%s\" does not fit the book", say);
+            CHECK(ph_prop_of(PCAT_ATTACK, say) != PH_PROP_NONE, "%s has a picture", id);
+            CHECK(ph_attack_stopped(id)[0], "%s can be said to have stopped", id);
+        }
+    }
+    CHECK(ph_attack_say("wifi.ward") != NULL, "Ward's alarm is an attack");
+    CHECK(ph_attack_say("wifi.watch") && strcmp(ph_attack_say("wifi.watch"),
+          "someone is deauthing") == 0, "and Watch's words did not change");
+    CHECK(ph_attack_say(NULL) == NULL && ph_attack_say("sys.audit") == NULL,
+          "nobody, and a page, raise no attack");
+}
+
+/* A SOUND FOLLOWS THE SAME SCALE THE RING DOES.
+ *
+ * The chime under an open page was taken from its score, whatever the score
+ * measured: the System page's is the battery, and it played the ALARM chime
+ * as the charge passed 75%. A lens whose score is not a threat scale says
+ * its own severity (has_alert), and that is what is sounded. */
+static void test_halo_a_chime_follows_the_threat_not_the_number(void)
+{
+    banner("halo: a chime follows the threat, not whatever the number measures");
+    struct pharos_lens_display d;
+    memset(&d, 0, sizeof d);
+    CHECK_EQ(ph_chime_band(NULL), 0);
+    CHECK_EQ(ph_chime_band(&d), 0);
+    /* The battery at 80%, on a page that says it is no threat. */
+    d.has_score = true; d.score = 80; d.has_alert = true; d.alert = 0;
+    CHECK_EQ(ph_chime_band(&d), 0);
+    /* Proximity on FIND IT: walking toward your own target is not an alarm. */
+    d.score = 95;
+    CHECK_EQ(ph_chime_band(&d), 0);
+    /* A lens stating its severity is sounded at that severity... */
+    d.score = 10; d.alert = 3;
+    CHECK_EQ(ph_chime_band(&d), 4);
+    d.alert = 2;
+    CHECK_EQ(ph_chime_band(&d), 3);
+    d.alert = 1;
+    CHECK_EQ(ph_chime_band(&d), 1);
+    /* ...and one whose score IS the threat keeps the bands it had. */
+    memset(&d, 0, sizeof d);
+    d.has_score = true;
+    static const struct { uint8_t score, band; } k[] = {
+        { 0, 0 }, { 19, 0 }, { 20, 1 }, { 39, 1 }, { 40, 2 }, { 59, 2 },
+        { 60, 3 }, { 74, 3 }, { 75, 4 }, { 100, 4 },
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+        d.score = k[i].score;
+        CHECK(ph_chime_band(&d) == k[i].band, "score %u", k[i].score);
+    }
+    /* A lens that cannot hear, and a drill's simulation, say nothing here. */
+    d.score = 90; d.deaf = true;
+    CHECK_EQ(ph_chime_band(&d), 0);
+}
+
+/* THE LOUDER ALERT IS THE ONE THAT PLAYS.
+ *
+ * A request that arrived while any chime was sounding was dropped, so the
+ * ALARM for an attack that began during the two notes of a lesser warning
+ * was never heard at all. */
+static void test_audio_the_louder_alert_wins(void)
+{
+    banner("audio: a louder alert is not dropped behind a quieter one");
+    CHECK(pharos_audio_takes(PHAROS_ALERT_ALARM, PHAROS_ALERT_NONE, PHAROS_ALERT_NONE),
+          "nothing sounding: it plays");
+    CHECK(pharos_audio_takes(PHAROS_ALERT_ACK, PHAROS_ALERT_NONE, PHAROS_ALERT_NONE),
+          "even a tick");
+    CHECK(pharos_audio_takes(PHAROS_ALERT_ALARM, PHAROS_ALERT_NONE, PHAROS_ALERT_SUSPECT),
+          "an alarm over a playing warning");
+    CHECK(pharos_audio_takes(PHAROS_ALERT_ALARM, PHAROS_ALERT_NOTICE, PHAROS_ALERT_ACK),
+          "and over a waiting notice");
+    CHECK(pharos_audio_takes(PHAROS_ALERT_SUSPECT, PHAROS_ALERT_NONE, PHAROS_ALERT_CLEAR),
+          "a warning over the all-clear");
+    /* The honest twins: a backlog is still only a longer alarm. */
+    CHECK(!pharos_audio_takes(PHAROS_ALERT_ALARM, PHAROS_ALERT_NONE, PHAROS_ALERT_ALARM),
+          "the same again is dropped");
+    CHECK(!pharos_audio_takes(PHAROS_ALERT_NOTICE, PHAROS_ALERT_NONE, PHAROS_ALERT_ALARM),
+          "a quieter one does not cut an alarm short");
+    CHECK(!pharos_audio_takes(PHAROS_ALERT_SUSPECT, PHAROS_ALERT_ALARM, PHAROS_ALERT_NOTICE),
+          "nor take the place of a waiting alarm");
+    CHECK(!pharos_audio_takes(PHAROS_ALERT_ACK, PHAROS_ALERT_NONE, PHAROS_ALERT_CLEAR),
+          "a tick waits for nothing");
+    CHECK(!pharos_audio_takes(PHAROS_ALERT_NONE, PHAROS_ALERT_NONE, PHAROS_ALERT_NONE),
+          "nothing asked, nothing played");
+}
+
+/* AN ALERT IS NOT CLOSED BY A PRESS THAT WAS NOT MEANT FOR IT.
+ *
+ * The alert takes the glass by itself. A finger already on its way down to
+ * the page that was there a moment ago landed on the card instead, and one
+ * tap on an alert opens everything found - the card was gone unread. A
+ * press only counts once the card has been up long enough to have been
+ * seen: the page takes a third of a second to reach the glass. */
+static void test_halo_an_alert_is_not_closed_by_a_stray_press(void)
+{
+    banner("halo: an alert is not closed by a press that was not meant for it");
+    const uint64_t at = 5000000ull;
+    CHECK(ph_alert_swallows(at, at), "the same instant");
+    CHECK(ph_alert_swallows(at + 300000ull, at), "while the page is still arriving");
+    CHECK(ph_alert_swallows(at + PH_ALERT_GUARD_US - 1ull, at), "just inside");
+    CHECK(!ph_alert_swallows(at + PH_ALERT_GUARD_US, at), "a press after that is meant");
+    CHECK(!ph_alert_swallows(at + 10000000ull, at), "and so is one ten seconds on");
+    CHECK(!ph_alert_swallows(at, 0), "no alert shown, nothing swallowed");
+    CHECK(!ph_alert_swallows(at - 1ull, at), "a clock that ran backwards swallows nothing");
+    CHECK(PH_ALERT_GUARD_US >= 500000ull && PH_ALERT_GUARD_US <= 1000000ull,
+          "long enough to see, short enough not to feel stuck");
+
+    /* A card's text turns its pages from when the card went up, not from
+     * a clock that has been running since boot. */
+    CHECK_EQ(ph_card_page(0, 7000, 3), 0);
+    CHECK_EQ(ph_card_page(6999, 7000, 3), 0);
+    CHECK_EQ(ph_card_page(7000, 7000, 3), 1);
+    CHECK_EQ(ph_card_page(14000, 7000, 3), 2);
+    CHECK_EQ(ph_card_page(21000, 7000, 3), 0);
+    CHECK_EQ(ph_card_page(99999, 7000, 1), 0);
+    CHECK_EQ(ph_card_page(99999, 7000, 0), 0);
+    CHECK_EQ(ph_card_page(99999, 0, 3), 0);
+
+    /* The home page's "tap me" lines lie inside a zone that takes a tap,
+     * and that zone stops short of the bottom strip's. */
+    {
+        const int top = PH_HOME_SAY_ZONE_Y - PH_HOME_SAY_ZONE_H / 2;
+        const int bot = PH_HOME_SAY_ZONE_Y + PH_HOME_SAY_ZONE_H / 2;
+        CHECK(top <= PH_HOME_SAY1_Y - 10 && bot >= PH_HOME_SAY2_Y + 10,
+              "both lines are inside it (%d..%d)", top, bot);
+        CHECK(bot <= 176 - 84 / 2, "and it leaves the bottom strip alone (%d)", bot);
+        CHECK(PH_HOME_SAY_ZONE_W >= PH_HOME_SAY_W, "as wide as the widest line");
+        CHECK(ps_touchable(PH_HOME_SAY_ZONE_W, PH_HOME_SAY_ZONE_H), "and a fingertip fits");
+    }
+
+    /* A drill is not drawn in the colour of a finding. */
+    CHECK(PS_DRILL != PS_BAD && PS_DRILL != PS_HIGH && PS_DRILL != PS_WARN &&
+          PS_DRILL != PS_GOOD, "a rehearsal has a colour no verdict uses");
+}
+
 void test_halo(void)
 {
+    test_halo_an_alert_is_not_closed_by_a_stray_press();
+    test_halo_every_check_is_an_attack_or_not();
+    test_halo_a_chime_follows_the_threat_not_the_number();
+    test_audio_the_louder_alert_wins();
     test_halo_who_may_interrupt();
     test_the_list_cards_follow_the_glass();
     test_a_busy_lens_does_not_empty_its_page();

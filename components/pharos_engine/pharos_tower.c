@@ -97,6 +97,13 @@ void ptw_report(ptw_state_st *s, const char *id, ptw_state_t state,
     w->score = score;
     w->ceiling = ceiling;
     w->seen_us = now_us;
+    /* When it came back down, for ptw_standing_over(): dated by the first
+     * calm reading after an assertion, and forgotten when it asserts again. */
+    if (state >= PTW_ELEVATED) {
+        w->calm_us = 0;
+    } else if (!w->calm_us && w->ep_state >= PTW_ELEVATED) {
+        w->calm_us = now_us;
+    }
 
     /* The high-water mark. A quiet reading never lowers it: the air going
      * calm again is not evidence that nothing happened, and this is the only
@@ -287,20 +294,34 @@ bool ptw_grab(ptw_state_st *s, ptw_grabs_t *g, const char *id, uint64_t now_us)
     return true;
 }
 
+static void acknowledge_at(ptw_watch_t *w)
+{
+    w->peak_state = PTW_UNKNOWN;
+    w->peak_score = 0;
+    w->peak_us = 0;
+    w->ep_state = PTW_UNKNOWN;
+    w->ep_score = 0;
+    w->ep_us = 0;
+    w->ep_began_us = 0;
+    w->ep_over = false;
+    w->calm_us = 0;
+}
+
 void ptw_acknowledge(ptw_state_st *s)
 {
     if (!s) {
         return;
     }
     for (unsigned i = 0; i < s->n; i++) {
-        s->w[i].peak_state = PTW_UNKNOWN;
-        s->w[i].peak_score = 0;
-        s->w[i].peak_us = 0;
-        s->w[i].ep_state = PTW_UNKNOWN;
-        s->w[i].ep_score = 0;
-        s->w[i].ep_us = 0;
-        s->w[i].ep_began_us = 0;
-        s->w[i].ep_over = false;
+        acknowledge_at(&s->w[i]);
+    }
+}
+
+void ptw_acknowledge_one(ptw_state_st *s, const char *id)
+{
+    const int i = (s && id) ? ptw_find(s, id) : -1;
+    if (i >= 0) {
+        acknowledge_at(&s->w[i]);
     }
 }
 
@@ -463,6 +484,8 @@ const char *ptw_start_due(ptw_state_st *s, int who, bool changed,
     return id;
 }
 
+static bool somebody_is_doing_it(const char *open_id);
+
 ptw_idle_t ptw_left_open(bool ring_on, bool paused_by_hand, const char *open_id,
                          uint64_t idle_us, uint64_t limit_us)
 {
@@ -470,10 +493,47 @@ ptw_idle_t ptw_left_open(bool ring_on, bool paused_by_hand, const char *open_id,
         idle_us <= limit_us) {
         return PTW_IDLE_NO;
     }
-    if (strcmp(open_id, "wifi.locate") == 0 || strncmp(open_id, "train.", 6) == 0) {
+    if (somebody_is_doing_it(open_id) &&
+        idle_us <= (uint64_t)PTW_BUSY_LIMITS * limit_us) {
         return PTW_IDLE_BUSY;
     }
     return PTW_IDLE_RETURN;
+}
+
+static bool somebody_is_doing_it(const char *open_id)
+{
+    return open_id && (strcmp(open_id, "wifi.locate") == 0 ||
+                       strncmp(open_id, "train.", 6) == 0);
+}
+
+ptw_idle_t ptw_left_open_lead(bool ring_on, bool paused_by_hand, const char *open_id,
+                              uint64_t idle_us, uint64_t limit_us, bool lead_waiting)
+{
+    if (lead_waiting && limit_us > PTW_LEAD_IDLE_US && !somebody_is_doing_it(open_id)) {
+        limit_us = PTW_LEAD_IDLE_US;
+    }
+    return ptw_left_open(ring_on, paused_by_hand, open_id, idle_us, limit_us);
+}
+
+uint64_t ptw_calm_for(const ptw_state_st *s, unsigned i, uint64_t now_us)
+{
+    if (!s || i >= s->n) {
+        return 0;
+    }
+    const ptw_watch_t *w = &s->w[i];
+    if (!w->calm_us || w->state >= PTW_ELEVATED || w->ep_state < PTW_ELEVATED ||
+        now_us <= w->calm_us) {
+        return 0;
+    }
+    return now_us - w->calm_us;
+}
+
+bool ptw_standing_over(const ptw_state_st *s, unsigned i, uint64_t now_us)
+{
+    if (!s || i >= s->n || s->w[i].hostile_us) {
+        return false;
+    }
+    return ptw_calm_for(s, i, now_us) >= PTW_STANDING_QUIET_US;
 }
 
 bool ptw_set_armed(ptw_state_st *s, unsigned i, bool armed)

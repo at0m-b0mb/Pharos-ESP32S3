@@ -56,7 +56,10 @@ static bool k_ring_display(struct pharos_lens_display *o)
      * the number slot and a fragment that needs the count in front of it went
      * in the word slot. The glass showed the two halves of one phrase in the
      * wrong order. */
-    const bool running = pharos_ui_ring_running();
+    /* WHAT THE OWNER CHOSE, not whether the ring is turning this second:
+     * this page is itself a page open by hand, which holds the ring still,
+     * so the second question always answered "paused" here. */
+    const bool running = pharos_ui_ring_chosen();
     snprintf(o->big, sizeof(o->big), "%u of %u", on, n);
     snprintf(o->band, sizeof(o->band), "%s", running ? "watching" : "paused");
     /* THE TRADE, ON THE GLASS. One radio: fewer watches means each comes round
@@ -65,15 +68,15 @@ static bool k_ring_display(struct pharos_lens_display *o)
              (unsigned)((lap % 1000u) / 100u));
     snprintf(o->advice, sizeof(o->advice), "%s",
              running ? "Touch a row to switch it on or off."
-                     : "Rotation paused. Nothing is watching.");
-    if (!running) {
-        snprintf(o->why, sizeof(o->why), "%s", "top row starts it again");
-    }
+                     : "Paused by you. Nothing will be watching.");
+    snprintf(o->why, sizeof(o->why), "%s",
+             running ? "the ring turns again when you leave"
+                     : "top row starts it again");
 
     o->has_score = false;
     /* Settings, not a finding: the ring must not colour this page as a threat. */
     o->has_alert = true;
-    o->alert = pharos_ui_ring_running() ? 0u : 1u;
+    o->alert = running ? 0u : 1u;
     return true;
 }
 
@@ -95,9 +98,9 @@ static bool k_ring_row(unsigned index, struct pharos_lens_row *out)
     if (index == RING_ROW_RUN) {
         snprintf(out->left, sizeof(out->left), "rotation");
         snprintf(out->right, sizeof(out->right), "%s",
-                 pharos_ui_ring_running() ? "running" : "PAUSED");
-        out->tone = pharos_ui_ring_running() ? PHAROS_TONE_GOOD
-                                             : PHAROS_TONE_WARN;
+                 pharos_ui_ring_chosen() ? "on" : "PAUSED");
+        out->tone = pharos_ui_ring_chosen() ? PHAROS_TONE_GOOD
+                                            : PHAROS_TONE_WARN;
         return true;
     }
 
@@ -144,7 +147,7 @@ static bool k_ring_row(unsigned index, struct pharos_lens_row *out)
 static bool k_ring_edit(unsigned index)
 {
     if (index == RING_ROW_RUN) {
-        pharos_ui_ring_set_running(!pharos_ui_ring_running());
+        pharos_ui_ring_choose(!pharos_ui_ring_chosen());
         return true;
     }
     const unsigned i = index - RING_ROW_FIRST;
@@ -181,9 +184,9 @@ static bool k_ring_expand(unsigned row, unsigned sub,
         case 2:
             snprintf(out->left, sizeof(out->left), "paused means deaf");
             snprintf(out->right, sizeof(out->right), "%s",
-                     pharos_ui_ring_running() ? "not now" : "NOW");
-            out->tone = pharos_ui_ring_running() ? PHAROS_TONE_GOOD
-                                                 : PHAROS_TONE_BAD;
+                     pharos_ui_ring_chosen() ? "not now" : "NOW");
+            out->tone = pharos_ui_ring_chosen() ? PHAROS_TONE_GOOD
+                                                : PHAROS_TONE_BAD;
             return true;
         case 3:
             snprintf(out->left, sizeof(out->left), "choices are remembered");

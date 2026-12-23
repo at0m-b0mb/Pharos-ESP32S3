@@ -1979,10 +1979,32 @@ void ph_pair_fit(int16_t column, const int16_t label_w[2],
     out->label_w = (int16_t)lw;
 }
 
-bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack)
+bool ph_attack_names_other_net(const char *name)
+{
+    if (!name) {
+        return false;
+    }
+    const char *victim = NULL;
+    if (strncmp(name, "Deauth: ", 8) == 0) {
+        victim = name + 8;
+    } else if (strncmp(name, "Twin: ", 6) == 0) {
+        victim = name + 6;
+    }
+    if (!victim || !victim[0]) {
+        return false;
+    }
+    return strncmp(victim, "DRILL-NET", 9) != 0 &&
+           strncmp(victim, "unnamed net", 11) != 0;
+}
+
+bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack,
+                   bool other_net)
 {
     if (!in_drill) {
         return false;
+    }
+    if (attack && other_net) {
+        return false; /* somebody's real network: never the drill's */
     }
     if (attack || fresh) {
         return true;
@@ -2546,9 +2568,87 @@ bool ph_attack_interrupts(int conf, const char *src)
 
 const char *ph_attack_stopped(const char *src)
 {
+    /* In the attack's own terms: three of them are not about a network. */
+    if (src && strcmp(src, "mic.whisper") == 0) {
+        return "The tone has stopped. It may come back. Tap me to clear.";
+    }
+    if (src && strcmp(src, "wifi.squall") == 0) {
+        return "The jamming has stopped. It may come back. Tap me to clear.";
+    }
+    if (src && strcmp(src, "wifi.sentinel") == 0) {
+        return "This place is back to what I learned. Tap me to clear.";
+    }
     return is_bluetooth_spam(src)
         ? "The attack has stopped. It may come back, so keep Bluetooth "
           "off a while. Tap me to clear."
         : "The attack has stopped. It may come back, so stay "
           "off this network a while. Tap me to clear.";
+}
+
+bool ph_alert_swallows(uint64_t now_us, uint64_t alert_at_us)
+{
+    return alert_at_us && now_us >= alert_at_us &&
+           now_us - alert_at_us < PH_ALERT_GUARD_US;
+}
+
+unsigned ph_card_page(uint32_t elapsed_ms, uint32_t page_ms, unsigned pages)
+{
+    if (pages < 2u || !page_ms) {
+        return 0;
+    }
+    return (unsigned)((elapsed_ms / page_ms) % pages);
+}
+
+const char *ph_attack_say(const char *watch_id)
+{
+    static const struct { const char *id; const char *say; } k_attack[] = {
+        { "wifi.watch",    "someone is deauthing" },
+        { "wifi.mirage",   "fake networks flooding" },
+        { "wifi.karma",    "a radio answering all" },
+        { "wifi.twin",     "an evil twin" },
+        { "wifi.squall",   "the band is jammed" },
+        { "wifi.harvest",  "handshakes being taken" },
+        { "wifi.sentinel", "this site has changed" },
+        { "rf.rival",      "Bluetooth spam" },
+        { "mic.whisper",   "a silent tracking tone" },
+        /* The one network you asked to be guarded. It was missing, so its
+         * alarm never left the ring. */
+        { "wifi.ward",     "attack on your network" },
+    };
+    if (!watch_id) {
+        return NULL;
+    }
+    for (unsigned i = 0; i < sizeof(k_attack) / sizeof(k_attack[0]); i++) {
+        if (strcmp(watch_id, k_attack[i].id) == 0) {
+            return k_attack[i].say;
+        }
+    }
+    return NULL;
+}
+
+uint8_t ph_chime_band(const struct pharos_lens_display *d)
+{
+    if (!d || d->deaf) {
+        return 0;
+    }
+    if (d->has_alert) {
+        /* The lens's own ring severity: noted is not a sound, elevated is
+         * the two rising notes, alarm is the alarm. */
+        switch (d->alert) {
+        case 3:  return 4;
+        case 2:  return 3;
+        case 1:  return 1;
+        default: return 0;
+        }
+    }
+    if (!d->has_score) {
+        return 0;
+    }
+    /* The thresholds the face colours by, so what is heard and what is
+     * seen cannot disagree. */
+    if (d->score >= 75) return 4;
+    if (d->score >= 60) return 3;
+    if (d->score >= 40) return 2;
+    if (d->score >= 20) return 1;
+    return 0;
 }

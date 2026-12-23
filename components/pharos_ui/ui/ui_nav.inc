@@ -225,14 +225,25 @@ static void row_apply(void)
     }
 }
 
+/* LEAVING A PAGE PUTS THE RING BACK AS ITS OWNER CHOSE IT.
+ *
+ * Every way out of a check set the ring running, and going home forgot the
+ * pause as well, so the one pause the owner can choose - the top row of the
+ * Ring page - lasted exactly until they left that page. A pause chosen
+ * there now stands until the front page's "tap me to start watching", the
+ * same row, or a restart. */
+static bool ring_wanted(void)
+{
+    return !s_ring_paused_by_hand;
+}
+
 /* HOME, PROPERLY. Setting VIEW_HOME alone left whatever lens was running
  * still holding the radio under a ring that said "not watching", and the
  * row position pointing at the place it came from. */
 static void go_home(void)
 {
     lens_halt();
-    s_ring_paused_by_hand = false;
-    s_tower_on = true;
+    s_tower_on = ring_wanted();
     s_browse_tools = false;
     s_view = VIEW_HOME;
     s_stop = 0;
@@ -274,7 +285,7 @@ static void go_stop(int to, int dir)
         to = (int)(((unsigned)(to + (int)UI_MODE_N)) % UI_MODE_N);
         if (to == 0) {
             lens_halt();
-            s_tower_on = true;
+            s_tower_on = ring_wanted();
             s_browse_tools = false;
             s_view = VIEW_HOME;
             s_stop = 0;
@@ -284,7 +295,7 @@ static void go_stop(int to, int dir)
             /* A family page reads the watchtower, so the ring keeps turning
              * underneath it; whatever lens was open by hand is let go. */
             lens_halt();
-            s_tower_on = true;
+            s_tower_on = ring_wanted();
             s_browse_tools = false;
             s_view = VIEW_FAMILY;
             s_stop = to;
@@ -545,6 +556,35 @@ static void nav_quick(pharos_nav_t nav, bool swipe)
  * swipe, puts the operator back where they were. */
 static void nav_card(pharos_nav_t nav)
 {
+    /* THE CARD'S OWN BUTTON (card_action_for). */
+    if (nav == PHAROS_NAV_ACTION) {
+        const char *act = card_action_for(s_item);
+        if (!act) {
+            return; /* no button is drawn: nothing was pressed */
+        }
+        psg_item_t *it = &s_sight.it[s_item];
+        const char *said = "cleared";
+        if (it->cat == PCAT_TRACKER) {
+            if (!pharos_lens_vigil_mark_known_addr(it->addr)) {
+                if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+                    pharos_hud_toast("could not save that");
+                    pharos_bsp_display_unlock();
+                }
+                return;
+            }
+            /* Yours: off every list and count, not only the front page. */
+            psg_retire(&s_sight, s_item);
+            said = "marked as yours";
+        }
+        psg_dismiss(&s_sight, s_item);
+        ESP_LOGI(TAG, "finding %d: %s", s_item, said);
+        if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
+            pharos_hud_toast(said);
+            pharos_bsp_display_unlock();
+        }
+        close_card();
+        return;
+    }
     /* AN ATTACK'S CARD. While it is live the press opens the numbers;
      * once it has stopped the same press clears it and goes home - the
      * card's own hint line says which. The bottom strip is still
@@ -676,7 +716,7 @@ static bool nav_row(pharos_nav_t nav, bool swipe)
     if (nav == PHAROS_NAV_PREV && s_view == VIEW_LIVE && s_stop > 0 &&
         (unsigned)s_stop < UI_MODE_N && k_modes[s_stop].members) {
         lens_halt();
-        s_tower_on = true;
+        s_tower_on = ring_wanted();
         s_browse_tools = false;
         s_fam = (unsigned)s_stop;
         s_view = VIEW_FAMILY;
@@ -752,6 +792,7 @@ static void nav_home(pharos_nav_t nav)
          * away. Now it clears only while the line offers to. With an
          * attack nobody has answered it opens that attack's card. */
         if (!s_tower_on) {
+            s_ring_paused_by_hand = false; /* "tap me to start watching" */
             s_tower_on = true;
             return;
         }
@@ -908,7 +949,7 @@ static void mode_open(void)
          * the device does when nobody has asked it for anything in
          * particular, and the only screen that sees all of it. */
         lens_halt();
-        s_tower_on = true;
+        s_tower_on = ring_wanted();
         s_view = VIEW_HOME;
         return;
     }

@@ -67,6 +67,10 @@ bool pharos_ui_ring_cycle_period(unsigned i);
 uint32_t pharos_ui_ring_lap_ms(void);
 bool pharos_ui_ring_running(void);
 void pharos_ui_ring_set_running(bool on);
+/* The Ring page's own row: what the owner wants the ring to do once the
+ * page is left (an open page holds the ring still either way). */
+bool pharos_ui_ring_chosen(void);
+void pharos_ui_ring_choose(bool watch);
 
 /* Forget the saved ring and rebuild it from the shipped defaults. The way back
  * when a stored choice - or a stale one from an older firmware - is not what

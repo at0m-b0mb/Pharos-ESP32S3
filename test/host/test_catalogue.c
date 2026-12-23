@@ -469,8 +469,177 @@ static void test_there_is_no_counter_for_what_we_cannot_see(void)
     }
 }
 
+/* A DEVICE FIND CAN BE CLEARED, COMES BACK, AND STOPS BEING THE HEADLINE.
+ *
+ * "Flipper Zero, 3h ago / WORTH A LOOK" stayed on the front page for the
+ * rest of the session: a device with an address could not be cleared by any
+ * press and never aged. The reason a device is not cleared by the whole-book
+ * "seen it" stands (it is a thing still out there); a press on its OWN card
+ * is a different, deliberate act, and a thing unheard for half an hour of
+ * listening is not the front page's first sentence. Neither forgets it: it
+ * stays in the lists, and comes back when it does. */
+static void test_a_device_find_can_be_cleared_and_ages(void)
+{
+    banner("book: a device find can be cleared, comes back, and ages off the front page");
+    const uint64_t MIN = 60000000ull, S = 1000000ull;
+    uint8_t cam[6] = { 0x2c, 0xaa, 0x8e, 1, 2, 3 }, tag[6] = { 0xd0, 1, 2, 3, 4, 5 };
+    psg_t b;
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, 1 * MIN);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "on the front page");
+    psg_acknowledge(&b);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL,
+          "the whole-book press still leaves a device where it is");
+    psg_dismiss(&b, 0);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "the press on its own card clears it");
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_FILTER_DEFAULT), 1);
+    /* Still in the room, heard every few seconds: it stays cleared. */
+    uint64_t t = 1 * MIN;
+    for (unsigned i = 0; i < 240u; i++) {
+        t += 5 * S;
+        psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, t);
+    }
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "heard again and again: still cleared");
+    /* The twin: quiet for exactly as long as is allowed, then heard. */
+    t += PSG_RETURN_US;
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, t);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "a short absence is not a return");
+    /* Away for longer than that, and back: a new visit, announced as new. */
+    t += PSG_RETURN_US + 1u;
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, t);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "it left and came back");
+    CHECK(b.it[0].alerted_us == 0, "and may be announced again");
+    CHECK(b.it[0].first_us == t, "dated from its return");
+
+    /* A cleared tag that turns out to be following is not kept quiet. */
+    psg_note(&b, PCAT_TRACKER, PH_CONF_MED, "AirTag nearby", tag, t);
+    const int ti = psg_find(&b, PCAT_TRACKER, NULL, tag);
+    CHECK(ti >= 0, "the tag is in the book");
+    psg_dismiss(&b, ti);
+    CHECK(b.it[ti].acked, "cleared");
+    psg_note(&b, PCAT_TRACKER, PH_CONF_HIGH, "AirTag following you", tag, t + 5 * S);
+    CHECK(!b.it[ti].acked, "a worse grade takes the clearing back");
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == &b.it[ti], "and it leads");
+
+    psg_dismiss(&b, -1);
+    psg_dismiss(&b, 99);
+    psg_dismiss(NULL, 0);
+
+    /* THE SAME FOR A THING FILED BY NAME. A Flipper has no address in the
+     * book (it changes its own), and an entry without one was un-cleared by
+     * its very next sighting: "seen it" was pressed, the card closed, and
+     * the front page said WORTH A LOOK again within the second (seen on the
+     * board, 2026-12-22). */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_TOOL, PH_CONF_MED, "Flipper Zero", NULL, 1 * MIN);
+    psg_dismiss(&b, 0);
+    for (unsigned i = 1; i <= 60u; i++) {
+        psg_note(&b, PCAT_TOOL, PH_CONF_MED, "Flipper Zero", NULL, 1 * MIN + i * 5 * S);
+    }
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "a named thing stays cleared while it stays");
+    psg_note(&b, PCAT_TOOL, PH_CONF_MED, "Flipper Zero", NULL, 6 * MIN + PSG_RETURN_US + 1u);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "and comes back when it does");
+    /* The twin: the whole-book press is still undone by the next sighting
+     * of a named thing, as it always was - only the press on the thing's
+     * own card holds. */
+    psg_acknowledge(&b);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "the whole-book press clears it");
+    psg_note(&b, PCAT_TOOL, PH_CONF_MED, "Flipper Zero", NULL, 6 * MIN + PSG_RETURN_US + 5 * S);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "until it is heard again");
+
+    /* AGE. Half an hour unheard, with the receiver listening the while. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, 1 * MIN);
+    psg_age(&b, 1 * MIN + PSG_GONE_US, 1);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "exactly the limit: still the headline");
+    psg_age(&b, 1 * MIN + PSG_GONE_US + 1u, 1);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "past it: off the front page");
+    CHECK_EQ(psg_count(&b, PCAT_CAMERA, PH_FILTER_DEFAULT), 1);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, 2 * MIN + PSG_GONE_US);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "heard again: back");
+
+    /* WAS THE RECEIVER THERE TO HEAR IT. Time spent deaf ages nothing: the
+     * clock runs from when listening resumed, and not at all while it has
+     * not (hearing_since 0). */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, 1 * MIN);
+    psg_age(&b, 90 * MIN, 0);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "not listening: nothing ages");
+    psg_age(&b, 90 * MIN, 89 * MIN);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) != NULL, "a minute of listening is not thirty");
+    psg_age(&b, 89 * MIN + PSG_GONE_US + 1u, 89 * MIN);
+    CHECK(psg_worst(&b, PH_FILTER_DEFAULT) == NULL, "thirty of listening is");
+
+    /* An attack does not age here: it has its own STOPPED, and is cleared
+     * by a person. With or without its victim's address. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "someone is deauthing", NULL, 1 * MIN);
+    psg_note(&b, PCAT_ATTACK, PH_CONF_HIGH, "Deauth: Home-WiFi ch6", cam, 1 * MIN);
+    psg_age(&b, 600 * MIN, 1);
+    CHECK(!b.it[0].acked && !b.it[1].acked, "an attack aged off the front page");
+    psg_age(NULL, 1, 1);
+}
+
+/* A TAG THAT IS FOLLOWING YOU OUTRANKS A CAMERA. Trackers sat below cameras
+ * because a tag in the book is usually a stranger's keys - true of one that
+ * is merely nearby, and backwards for the one finding this device exists to
+ * make: the front page said "Wyze camera" over a tag that had travelled with
+ * its owner across three places, and a full book let a camera push it out. */
+static void test_a_following_tracker_outranks_a_camera(void)
+{
+    banner("book: a tag that is following you outranks a camera");
+    const uint64_t S = 1000000ull;
+    uint8_t cam[6] = { 0x2c, 0xaa, 0x8e, 1, 2, 3 }, tag[6] = { 0xd0, 1, 2, 3, 4, 5 };
+    psg_t b;
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_TRACKER, PH_CONF_HIGH, "AirTag following you", tag, 50 * S);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", cam, 100 * S);
+    const psg_item_t *w = psg_worst(&b, PH_FILTER_DEFAULT);
+    CHECK(w && w->cat == PCAT_TRACKER, "the camera led a tag that is following");
+    /* The twin: a tag that is only there does not outrank it. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_TRACKER, PH_CONF_MED, "AirTag nearby", tag, 100 * S);
+    psg_note(&b, PCAT_CAMERA, PH_CONF_MED, "a camera", cam, 50 * S);
+    w = psg_worst(&b, PH_FILTER_DEFAULT);
+    CHECK(w && w->cat == PCAT_CAMERA, "a tag merely nearby led a camera");
+    /* Something being done to you still comes first. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_ATTACK, PH_CONF_MED, "someone is deauthing", NULL, 10 * S);
+    psg_note(&b, PCAT_TRACKER, PH_CONF_HIGH, "AirTag following you", tag, 100 * S);
+    w = psg_worst(&b, PH_FILTER_DEFAULT);
+    CHECK(w && w->cat == PCAT_ATTACK, "an attack still leads");
+    /* A full book of cameras takes the following tag, and keeps it. */
+    psg_reset(&b, 0);
+    for (unsigned i = 0; i < PSG_MAX; i++) {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 9, 9, (uint8_t)i };
+        psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", a, (i + 1u) * S);
+    }
+    CHECK(psg_note(&b, PCAT_TRACKER, PH_CONF_HIGH, "AirTag following you", tag, 200 * S),
+          "a full book of cameras refused a tag that is following");
+    {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 7, 7, 7 };
+        (void)psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", a, 300 * S);
+    }
+    CHECK(psg_find(&b, PCAT_TRACKER, NULL, tag) >= 0, "and a later camera pushed it out");
+    /* The twin: a tag merely nearby still makes way for a camera. */
+    psg_reset(&b, 0);
+    psg_note(&b, PCAT_TRACKER, PH_CONF_LOW, "AirTag nearby", tag, 1 * S);
+    for (unsigned i = 1; i < PSG_MAX; i++) {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 9, 9, (uint8_t)i };
+        psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", a, (i + 1u) * S);
+    }
+    {
+        uint8_t a[6] = { 0x2c, 0xaa, 0x8e, 7, 7, 7 };
+        CHECK(psg_note(&b, PCAT_CAMERA, PH_CONF_HIGH, "Wyze camera", a, 300 * S),
+              "a camera was refused for a stranger's keys");
+    }
+    CHECK(psg_find(&b, PCAT_TRACKER, NULL, tag) < 0, "the nearby tag made way");
+}
+
 void test_catalogue(void)
 {
+    test_a_device_find_can_be_cleared_and_ages();
+    test_a_following_tracker_outranks_a_camera();
     test_a_full_book_still_takes_what_matters();
     test_acknowledged_findings_step_aside();
     test_a_rehearsals_finds_leave_the_lists();

@@ -46,6 +46,30 @@ static bool card_clears(uint64_t now)
     return !(wi >= 0 && s_tower.w[wi].hostile_us) && !tower_still_hot(now);
 }
 
+/* THE BUTTON ON A DEVICE'S CARD, or NULL for none.
+ *
+ * A device find could not be cleared by any press, and "this tag is mine"
+ * could only be typed at a console. A tag gets the one answer that is safe
+ * to give about a tag - it is mine - and never a plain dismissal: one that
+ * is not yours and is following you is not something to wave away, and it
+ * leaves the front page by itself once it is gone. Any other device gets
+ * "seen it". Attacks keep their own way of being cleared; a drill's card
+ * has no button. */
+static const char *card_action_for(int item)
+{
+    if (item < 0 || (unsigned)item >= s_sight.n || item >= (int)PSG_MAX) {
+        return NULL;
+    }
+    const psg_item_t *it = &s_sight.it[item];
+    if (it->cat == PCAT_ATTACK || it->acked || s_item_drill[item]) {
+        return NULL;
+    }
+    if (it->cat == PCAT_TRACKER) {
+        return it->has_addr ? "this is mine" : NULL;
+    }
+    return "seen it";
+}
+
 static void paint_card(void)
 {
     if (s_item < 0 || (unsigned)s_item >= s_sight.n) {
@@ -138,6 +162,17 @@ static void paint_card(void)
                 rgb = PS_WARN;
                 mood_lv = 1u;
             }
+        } else if (wi >= 0 && ptw_standing_over(&s_tower, (unsigned)wi, now)) {
+            /* No frame clock, and its reading has stayed down: it is said
+             * to have stopped, in its own terms, as a counted attack is. */
+            static char quiet2[16];
+            dur_str(attack_quiet_s(wi, now), quiet2, sizeof quiet2);
+            snprintf(kicker, sizeof(kicker), "STOPPED");
+            snprintf(when, sizeof(when), "quiet %s", quiet2);
+            explain = ph_attack_stopped(s_item_src[s_item]);
+            hint = "tap me to clear";
+            rgb = PS_WARN;
+            mood_lv = 1u;
         } else if (card_clears(now)) {
             hint = "tap: clear it" UI_DOT "swipe up: more";
         }
@@ -150,6 +185,11 @@ static void paint_card(void)
         snprintf(dk, sizeof(dk), "DRILL" UI_DOT "%.20s", kicker);
         snprintf(kicker, sizeof(kicker), "%s", dk);
         hint = "this is only a drill";
+        /* ...and not in the colour of a finding. The card differed from a
+         * real alert by that one word on the pill; now the whole card is
+         * the rehearsal's blue and the keeper is not alarmed. */
+        rgb = PS_DRILL;
+        mood_lv = 0u;
     }
     const ph_mood_t card_base = ph_mood_of(true, true, mood_lv, UINT32_MAX);
     struct pharos_hud_card c = {
@@ -161,6 +201,7 @@ static void paint_card(void)
         .when = when,
         .explain = explain,
         .hint = hint,
+        .action = card_action_for(s_item),
         .mood = (uint8_t)card_base,
     };
     pharos_hud_card(&c);

@@ -80,6 +80,9 @@ typedef struct {
     /* "I have seen it": set by psg_acknowledge on entries without an
      * address, cleared when the same thing is noted again. */
     bool acked;
+    /* The acknowledgement was the press on this entry's own card
+     * (psg_dismiss): it holds while the thing stays. */
+    bool dismissed;
     /* Bumped when the slot is reused for a different thing, so side data a
      * caller keeps by index can tell it is a new entry. */
     uint16_t gen;
@@ -124,6 +127,24 @@ unsigned psg_count(const psg_t *b, pcat_cat_t cat, ph_conf_t filter);
 /* The operator has seen the address-less findings. They stay listed but
  * stop being the front-page sentence until one is noted again. */
 void psg_acknowledge(psg_t *b);
+
+/* "I HAVE SEEN THIS ONE", for one entry of any kind - the press on its own
+ * card. psg_acknowledge leaves a device with an address alone, because it is
+ * a thing still out there; this is the deliberate version, and it holds for
+ * as long as the device stays: heard again within PSG_RETURN_US it stays
+ * cleared, heard after a longer absence it is a new visit and announced as
+ * one, and a worse grade (a tag nearby that turns out to be following) takes
+ * the clearing back at once. */
+void psg_dismiss(psg_t *b, int index);
+#define PSG_RETURN_US (10ull * 60ull * 1000000ull)
+
+/* A DEVICE UNHEARD FOR HALF AN HOUR OF LISTENING LEAVES THE FRONT PAGE. It
+ * stays in the lists with its age, and comes back when it is heard. Call it
+ * about once a second. `hearing_since_us` is when the receiver last began to
+ * hear (0 = it is not hearing now): time spent deaf ages nothing. Attacks
+ * are not aged; they have their own STOPPED and are cleared by a person. */
+void psg_age(psg_t *b, uint64_t now_us, uint64_t hearing_since_us);
+#define PSG_GONE_US (30ull * 60ull * 1000000ull)
 
 /* The entry a note with these keys would land on, or -1. */
 int psg_find(const psg_t *b, pcat_cat_t cat, const char *name, const uint8_t addr[6]);

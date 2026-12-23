@@ -408,14 +408,24 @@ static home_note_t home_verdict(struct pharos_hud_home *h, const ptw_summary_t *
                              !attack_live(awi, now) &&
                              note.attack_quiet >= (unsigned)(ATTACK_QUIET_US / 1000000ull) &&
                              sum->alarms == 0;
+            /* A check with no frame clock (a jammed band, a tone, a changed
+             * site) could never read as over. It can now, once its reading
+             * has stayed down for two minutes: ptw_standing_over(). */
+            if (awi >= 0 && sum->alarms == 0 &&
+                ptw_standing_over(&s_tower, (unsigned)awi, now)) {
+                note.attack_stopped = true;
+            }
             if (note.attack_stopped) {
                 /* "ATTACK OVER": eleven letters, the same width as ACT
                  * ON THIS; STOPPED ran into the ring's dots. */
                 h->headline = "ATTACK OVER";
                 h->worst_state = 2u;
                 static uint64_t s_over_logged_us;
-                if (s_over_logged_us != s_tower.w[awi].hostile_us) {
-                    s_over_logged_us = s_tower.w[awi].hostile_us;
+                const uint64_t over_key = s_tower.w[awi].hostile_us
+                                              ? s_tower.w[awi].hostile_us
+                                              : s_tower.w[awi].calm_us;
+                if (s_over_logged_us != over_key) {
+                    s_over_logged_us = over_key;
                     ESP_LOGI(TAG, "attack over: %s, quiet for %u s", worst->name,
                              note.attack_quiet);
                 }

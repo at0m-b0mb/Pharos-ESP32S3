@@ -396,17 +396,13 @@ static bool lens_launchable(const pharos_lens_t *l)
 static void alarm_pump(const pharos_lens_t *active,
                        const struct pharos_lens_display *d)
 {
-    if (!active || !d || !d->has_score) {
+    if (!active || !d) {
         return;
     }
-    /* The band the score falls in, using the same thresholds the face colours
-     * by, so what is heard and what is seen can never disagree. */
-    uint8_t band;
-    if (d->score >= 75)      band = 4;
-    else if (d->score >= 60) band = 3;
-    else if (d->score >= 40) band = 2;
-    else if (d->score >= 20) band = 1;
-    else                     band = 0;
+    /* What this face has earned a sound for: ph_chime_band(). It used to be
+     * the score, whatever the score measured, and the System page played
+     * the ALARM chime as the battery charged past 75%. */
+    const uint8_t band = ph_chime_band(d);
 
     if (strcmp(s_alarm_lens, active->id) != 0) {
         /* New lens: adopt its current band silently. */
