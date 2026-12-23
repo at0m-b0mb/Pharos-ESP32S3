@@ -788,6 +788,495 @@ static void test_fix_aftermath_counting(void)
     CHECK(!(before.families & PW_FAM_AFTERMATH), "nothing came back afterwards");
 }
 
+/* ==== THE SLOW ATTACK THAT WORKS, reproduced 2026-12-22 =================
+ *
+ * One forged disconnect a second at one client - a camera, say - is all it
+ * takes to keep it off its network, and it is the attack with no volume to
+ * measure: the rate is housekeeping's, there is no burst and one victim.
+ * What there is, is proof (every frame sits behind the access point's own
+ * counter, at somebody else's signal level) and effect (the client is back
+ * three hundred milliseconds later, every time). That used to stop at 45:
+ * the aftermath was only looked for after a second holding two disconnects
+ * or more. */
+typedef enum {
+    FW_SLOW_FORGED,         /* forged, and the client comes back each time  */
+    FW_SLOW_NOBODY_BACK,    /* forged, and nobody is seen coming back       */
+    FW_SLOW_SOMEBODY_ELSE,  /* forged, and a DIFFERENT client joins after   */
+    FW_SLOW_WRONG_PASSWORD, /* the access point's own refusals, and retries */
+    FW_SLOW_STEERED,        /* its own kicks of five clients, who come back */
+    FW_SLOW_UNHEARD,        /* the same, from a network never heard beacon  */
+} fw_slow_t;
+
+static void fw_slow_at(fw_slow_t how, uint64_t period_us, int frames, uint64_t later_us,
+                       pw_verdict_t *v);
+
+static void fw_slow(fw_slow_t how, uint64_t period_us, int frames, pw_verdict_t *v)
+{
+    fw_slow_at(how, period_us, frames, 0, v);
+}
+
+/* ...and judged `later_us` after the last of it. */
+static void fw_slow_at(fw_slow_t how, uint64_t period_us, int frames, uint64_t later_us,
+                       pw_verdict_t *v)
+{
+    static pw_engine_t e;
+    pw_reset(&e);
+    fw_ap_t ap = fw_ap(&e, 0x21, -62, PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK,
+                       3, FW_T0);
+    uint8_t sta[6], other[6];
+    fw_mac(sta, 0xC1, 0xA1);
+    ap.silent = how == FW_SLOW_UNHEARD;
+    if (ap.silent) {
+        /* Something has to open the window: a passing probe response. */
+        fw_mac(other, 0xA0, 0x7D);
+        pharos_ev_dot11_t p = fw_mgmt(PHAROS_ST_PROBE_RESP, sta, other, other, 5, 0, -80, 0);
+        pw_observe(&e, &p, FW_T0);
+    }
+    fw_air(&ap, FW_T0 + 3000000ull);
+    uint64_t t = FW_T0 + 3200000ull;
+    const bool forged = how == FW_SLOW_FORGED || how == FW_SLOW_NOBODY_BACK ||
+                        how == FW_SLOW_SOMEBODY_ELSE;
+    for (int i = 0; i < frames; i++, t += period_us) {
+        fw_air(&ap, t);
+        fw_mac(other, 0xC2, (uint8_t)(0x10 + i));
+        const uint8_t *to = how == FW_SLOW_STEERED || how == FW_SLOW_UNHEARD ? other : sta;
+        pharos_ev_dot11_t d =
+            forged ? fw_mgmt(PHAROS_ST_DEAUTH, to, ap.bssid, ap.bssid,
+                             (uint16_t)(40 + i), 7, -40, 0)
+                   : fw_mgmt(PHAROS_ST_DEAUTH, to, ap.bssid, ap.bssid,
+                             fw_own_seq(&ap),
+                             how == FW_SLOW_WRONG_PASSWORD ? 15 : 5, ap.rssi, 0);
+        pw_observe(&e, &d, t);
+        if (how != FW_SLOW_NOBODY_BACK) {
+            fw_air(&ap, t + 300000ull);
+            fw_rejoin(&ap, how == FW_SLOW_FORGED || how == FW_SLOW_WRONG_PASSWORD
+                               ? sta : other, t + 300000ull);
+        }
+    }
+    fw_air(&ap, t + later_us);
+    const pw_context_t c = fw_ctx(1000);
+    pw_evaluate(&e, t + later_us, &c, v);
+}
+
+/* Proven and working, all of it inside the first second and a half this
+ * receiver ever listened. */
+static void fw_first_blink(pw_verdict_t *v)
+{
+    static pw_engine_t e;
+    pw_reset(&e);
+    fw_ap_t ap = fw_ap(&e, 0x22, -62, PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK, 3, FW_T0);
+    uint8_t sta[6];
+    fw_mac(sta, 0xC1, 0xA3);
+    for (int i = 0; i < 6; i++) {
+        const uint64_t t = FW_T0 + 350000ull + (uint64_t)i * 100000ull;
+        fw_air(&ap, t);
+        pharos_ev_dot11_t d = fw_mgmt(PHAROS_ST_DEAUTH, sta, ap.bssid, ap.bssid,
+                                      (uint16_t)(40 + i), 7, -40, 0);
+        pw_observe(&e, &d, t);
+    }
+    fw_air(&ap, FW_T0 + 1100000ull);
+    fw_rejoin(&ap, sta, FW_T0 + 1100000ull);
+    fw_air(&ap, FW_T0 + 1500000ull);
+    const pw_context_t c = fw_ctx(1000);
+    pw_evaluate(&e, FW_T0 + 1500000ull, &c, v);
+}
+
+/* Five forged disconnects with the client back after each; then, twenty-five
+ * seconds on, three more with nobody back - and four strangers joining. */
+static void fw_old_returns(pw_verdict_t *v)
+{
+    static pw_engine_t e;
+    pw_reset(&e);
+    fw_ap_t ap = fw_ap(&e, 0x23, -62, PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK, 3, FW_T0);
+    uint8_t sta[6], other[6];
+    fw_mac(sta, 0xC1, 0xA4);
+    fw_air(&ap, FW_T0 + 3000000ull);
+    uint64_t t = FW_T0 + 3200000ull;
+    for (int i = 0; i < 8; i++, t += 1000000ull) {
+        if (i == 5) {
+            t += 25000000ull;
+        }
+        fw_air(&ap, t);
+        pharos_ev_dot11_t d = fw_mgmt(PHAROS_ST_DEAUTH, sta, ap.bssid, ap.bssid,
+                                      (uint16_t)(40 + i), 7, -40, 0);
+        pw_observe(&e, &d, t);
+        fw_air(&ap, t + 300000ull);
+        if (i < 5) {
+            fw_rejoin(&ap, sta, t + 300000ull);
+        }
+    }
+    for (int i = 0; i < 4; i++) {
+        fw_mac(other, 0xC2, (uint8_t)(0x40 + i));
+        fw_rejoin(&ap, other, t + (uint64_t)i * 100000ull);
+    }
+    t += 500000ull;
+    fw_air(&ap, t);
+    const pw_context_t c = fw_ctx(1000);
+    pw_evaluate(&e, t, &c, v);
+}
+
+static void test_fix_slow_attack_that_works(void)
+{
+    banner("watch: one forged disconnect a second, proven and working");
+    pw_verdict_t v;
+
+    fw_slow(FW_SLOW_FORGED, 1000000ull, 14, &v);
+    CHECK(v.notes & PW_NOTE_HARD, "one a second: the forgery is proven (forgery 0x%02x)",
+          v.forgery);
+    CHECK(v.families & PW_FAM_AFTERMATH,
+          "and the client was seen coming back (%u frames after a disconnect of %u)",
+          (unsigned)v.rejoins_after, (unsigned)v.rejoins);
+    CHECK(v.band == PW_BAND_LIKELY, "proven and working: %s %u (raw %u)",
+          pw_band_name(v.band), v.score, v.raw_score);
+    CHECK(v.score <= v.raw_score && v.score <= v.ceiling && v.score < 100,
+          "and no more than was found (%u, raw %u, ceiling %u)", v.score, v.raw_score,
+          v.ceiling);
+
+    fw_slow(FW_SLOW_FORGED, 2000000ull, 7, &v);
+    CHECK(v.band == PW_BAND_LIKELY, "one every two seconds: %s %u", pw_band_name(v.band),
+          v.score);
+
+    /* THE TWINS. Proven, and nobody seen coming back: a forgery that is not
+     * shown to work is not the alarm. */
+    fw_slow(FW_SLOW_NOBODY_BACK, 1000000ull, 14, &v);
+    CHECK(v.notes & PW_NOTE_HARD, "nobody back: still proven");
+    CHECK(v.rejoins_after == 0 && v.score < 70, "nobody back: %s %u", pw_band_name(v.band),
+          v.score);
+
+    /* Somebody ELSE arriving after each one did not come back: they were
+     * never told to go. */
+    fw_slow(FW_SLOW_SOMEBODY_ELSE, 1000000ull, 14, &v);
+    CHECK(v.rejoins > 0 && v.rejoins_after == 0,
+          "another client joining is not the victim returning (%u of %u)",
+          (unsigned)v.rejoins_after, (unsigned)v.rejoins);
+    CHECK(!(v.families & PW_FAM_AFTERMATH) && v.score < 70, "so: %s %u",
+          pw_band_name(v.band), v.score);
+
+    /* A phone with the wrong password: refused by the access point itself
+     * every three seconds, and trying again every time. */
+    fw_slow(FW_SLOW_WRONG_PASSWORD, 3000000ull, 5, &v);
+    CHECK(!(v.notes & PW_NOTE_HARD) && v.forgery == 0, "wrong password: nothing forged (0x%02x)",
+          v.forgery);
+    CHECK(v.band < PW_BAND_SUSPICIOUS, "wrong password: %s %u", pw_band_name(v.band), v.score);
+
+    /* An access point moving five clients along, one every three seconds,
+     * each of which comes straight back. */
+    fw_slow(FW_SLOW_STEERED, 3000000ull, 5, &v);
+    CHECK(!(v.notes & PW_NOTE_HARD) && v.band < PW_BAND_SUSPICIOUS, "steered clients: %s %u",
+          pw_band_name(v.band), v.score);
+
+    /* The same from a network this receiver never heard beacon. "Never
+     * beaconed" is forgery evidence of the soft kind, the clients do come
+     * back - and soft is not proven. */
+    fw_slow(FW_SLOW_UNHEARD, 1000000ull, 8, &v);
+    CHECK((v.families & PW_FAM_FORGERY) && (v.families & PW_FAM_AFTERMATH) &&
+              !(v.notes & PW_NOTE_HARD),
+          "an unheard network: the premise (families 0x%02x, notes 0x%04x)", v.families,
+          (unsigned)v.notes);
+    CHECK(v.score < 70, "an unheard network's own kicks: %s %u", pw_band_name(v.band),
+          v.score);
+
+    /* A blink is still a blink. */
+    fw_first_blink(&v);
+    CHECK((v.notes & PW_NOTE_SHORT_WINDOW) && (v.notes & PW_NOTE_HARD) &&
+              (v.families & PW_FAM_AFTERMATH),
+          "the first second and a half: the premise (notes 0x%04x, families 0x%02x)",
+          (unsigned)v.notes, v.families);
+    CHECK(v.score <= PW_CAP_SHORT_WINDOW, "the first second and a half: %s %u",
+          pw_band_name(v.band), v.score);
+
+    /* And it ends. Thirty seconds after the last of it there is nothing in
+     * the window, and the clients that came back then are not coming back
+     * now. */
+    fw_slow_at(FW_SLOW_FORGED, 1000000ull, 14, 30000000ull, &v);
+    CHECK(v.rejoins_after == 0 && v.band < PW_BAND_ELEVATED, "thirty seconds later: %s %u",
+          pw_band_name(v.band), v.score);
+    /* Nor are they when it starts again and other people are joining. */
+    fw_old_returns(&v);
+    CHECK(v.rejoins == 12 && v.rejoins_after == 0,
+          "it starts again, nobody back, strangers joining: %u of %u counted",
+          (unsigned)v.rejoins_after, (unsigned)v.rejoins);
+    CHECK(v.score < 70, "so not the alarm: %s %u", pw_band_name(v.band), v.score);
+}
+
+/* ==== A CROWD OF BEACONS, reproduced 2026-12-22 ==========================
+ *
+ * Watch keeps 32 networks and gave up the one heard longest ago - which,
+ * with four hundred invented networks a second on the air, is the real one
+ * a tenth of a second after each of its beacons. With its row went what it
+ * said about protection and every counter violation counted against the
+ * frames forged in its name: the proof, taken away by a second tool. */
+static void fw_flood_in_a_crowd_of(bool mfp, bool attack, unsigned crowd, unsigned others,
+                                   pw_verdict_t *v);
+
+static void fw_flood_in_a_crowd(bool mfp, bool attack, unsigned crowd, pw_verdict_t *v)
+{
+    fw_flood_in_a_crowd_of(mfp, attack, crowd, 0, v);
+}
+
+/* ...with, after each forged frame, one more in the name of one of `others`
+ * other networks, in turn. */
+static void fw_flood_in_a_crowd_of(bool mfp, bool attack, unsigned crowd, unsigned others,
+                                   pw_verdict_t *v)
+{
+    static pw_engine_t e;
+    pw_reset(&e);
+    const uint8_t rsn = mfp ? (PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_MFP_CAPABLE |
+                               PHAROS_RSN_F_MFP_REQUIRED | PHAROS_RSN_F_SAE)
+                            : (PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK);
+    fw_ap_t ap = fw_ap(&e, 0x41, -60, rsn, 2, FW_T0);
+    uint8_t sta[6];
+    fw_mac(sta, 0xC1, 0xB1);
+    unsigned fake = 0;
+    for (uint64_t t = FW_T0; t <= FW_T0 + 6500000ull; t += 20000ull) {
+        fw_air(&ap, t);
+        for (unsigned k = 0; k < crowd; k++, fake++) {
+            const uint8_t b[6] = { 0x02, 0x99, (uint8_t)(fake >> 16), (uint8_t)(fake >> 8),
+                                   (uint8_t)fake, 0x01 };
+            pharos_ev_dot11_t f = fw_mgmt(PHAROS_ST_BEACON, FW_BCAST, b, b,
+                                          (uint16_t)(fake * 7u), 0, -45, 0);
+            f.ap_channel = 6;
+            pw_observe(&e, &f, t + 100ull + k);
+        }
+        if (attack && t >= FW_T0 + 3000000ull && t < FW_T0 + 6000000ull) {
+            const unsigned i = (unsigned)((t - FW_T0 - 3000000ull) / 20000ull);
+            pharos_ev_dot11_t d = fw_mgmt(PHAROS_ST_DEAUTH, mfp ? FW_BCAST : sta, ap.bssid,
+                                          ap.bssid, (uint16_t)(40 + i), 2, -38, 0);
+            pw_observe(&e, &d, t + 5000ull);
+            if (others) {
+                uint8_t x[6];
+                fw_mac(x, 0xA7, (uint8_t)(i % others));
+                pharos_ev_dot11_t o = fw_mgmt(PHAROS_ST_DEAUTH, sta, x, x, (uint16_t)i, 2,
+                                              -38, 0);
+                pw_observe(&e, &o, t + 6000ull);
+            }
+        }
+    }
+    const pw_context_t c = fw_ctx(1000);
+    pw_evaluate(&e, FW_T0 + 6500000ull, &c, v);
+}
+
+static void test_fix_a_crowd_of_beacons(void)
+{
+    banner("watch: a beacon flood does not take a network's row away");
+    pw_verdict_t alone, crowded;
+
+    fw_flood_in_a_crowd(true, true, 0, &alone);
+    fw_flood_in_a_crowd(true, true, 8, &crowded);
+    CHECK(alone.forgery & PW_FORGE_MFP_PROOF, "the premise: proven with no crowd (%u)",
+          alone.score);
+    CHECK(crowded.forgery & PW_FORGE_MFP_PROOF,
+          "400 invented networks a second: still a contradiction (forgery 0x%02x)",
+          crowded.forgery);
+    CHECK(crowded.score == alone.score, "and the same verdict: %u, against %u alone",
+          crowded.score, alone.score);
+    CHECK(strcmp(crowded.ssid, "fixnet") == 0, "the network is still named: \"%s\"",
+          crowded.ssid);
+
+    /* The counter's evidence is counted on the row: it has to stay counted. */
+    fw_flood_in_a_crowd(false, true, 0, &alone);
+    fw_flood_in_a_crowd(false, true, 8, &crowded);
+    CHECK((alone.forgery & PW_FORGE_SEQ_ORDER) && (crowded.forgery & PW_FORGE_SEQ_ORDER),
+          "the counter still tells, in the crowd (0x%02x, alone 0x%02x)", crowded.forgery,
+          alone.forgery);
+    /* All but the handful sent before the row had two beacons to its name
+     * again: it was being pushed out until the first disconnect named it. */
+    CHECK(crowded.seq_violations + 8u >= alone.seq_violations &&
+              crowded.score == alone.score,
+          "nearly as many violations (%u, alone %u) and the same verdict (%u, alone %u)",
+          (unsigned)crowded.seq_violations, (unsigned)alone.seq_violations, crowded.score,
+          alone.score);
+
+    /* Three other networks named in turn between its frames: it is still one
+     * of the last eight named, and keeps its row. */
+    fw_flood_in_a_crowd_of(true, true, 0, 3, &alone);
+    fw_flood_in_a_crowd_of(true, true, 8, 3, &crowded);
+    CHECK((crowded.forgery & PW_FORGE_MFP_PROOF) && strcmp(crowded.ssid, "fixnet") == 0,
+          "three more networks named beside it: still proven (0x%02x, \"%s\")",
+          crowded.forgery, crowded.ssid);
+    CHECK(crowded.forgery == alone.forgery && crowded.score == alone.score,
+          "and everything counted on its row is still there: 0x%02x %u, against 0x%02x %u "
+          "with no crowd", crowded.forgery, crowded.score, alone.forgery, alone.score);
+
+    /* THE TWIN: the crowd alone is Mirage's business. Nothing disconnected. */
+    fw_flood_in_a_crowd(true, false, 8, &crowded);
+    CHECK(crowded.band == PW_BAND_QUIET && crowded.observed == 0, "the crowd alone: %s %u",
+          pw_band_name(crowded.band), crowded.score);
+}
+
+/* ==== A COUNTER THAT JUMPED AHEAD, reproduced 2026-12-22 =================
+ *
+ * "Behind a beacon we already heard" was tested as "not within the bound
+ * ahead of it" - which is also true of a frame far AHEAD. An access point
+ * that had been idle, answered a burst of probes this receiver never heard
+ * and then let four idle clients go, had all four counted as the counter
+ * going backwards: hard evidence, against frames nobody forged. Ahead is
+ * the other half's question, and it answers at the next beacon: if the
+ * beacon has caught up, the frame was the access point's own. */
+static void fw_jump(bool forged, pw_verdict_t *v)
+{
+    static pw_engine_t e;
+    pw_reset(&e);
+    fw_ap_t ap = fw_ap(&e, 0x51, -60, PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK, 1, FW_T0);
+    fw_air(&ap, FW_T0 + 3000000ull);
+    for (int round = 0; round < 3; round++) {
+        const uint64_t t = FW_T0 + 3050000ull + (uint64_t)round * 1024000ull;
+        fw_air(&ap, t);
+        if (!forged) {
+            ap.seq = (uint16_t)((ap.seq + 150u) & 0x0FFFu); /* frames never heard */
+        }
+        for (int i = 0; i < 4; i++) {
+            uint8_t sta[6];
+            fw_mac(sta, 0xC3, (uint8_t)(round * 4 + i));
+            const uint16_t seq = forged ? (uint16_t)(ap.seq + 1000u + (unsigned)i)
+                                        : fw_own_seq(&ap);
+            pharos_ev_dot11_t d = fw_mgmt(PHAROS_ST_DEAUTH, sta, ap.bssid, ap.bssid, seq, 4,
+                                          ap.rssi, 0);
+            pw_observe(&e, &d, t + (uint64_t)i * 5000ull);
+        }
+    }
+    const uint64_t now = FW_T0 + 3050000ull + 3ull * 1024000ull;
+    fw_air(&ap, now);
+    const pw_context_t c = fw_ctx(1000);
+    pw_evaluate(&e, now, &c, v);
+}
+
+static void test_fix_a_counter_that_jumped_ahead(void)
+{
+    banner("watch: ahead of the counter is not behind it");
+    pw_verdict_t v;
+
+    fw_jump(false, &v);
+    CHECK(v.seq_violations == 0 && !(v.forgery & PW_FORGE_SEQ_ORDER),
+          "a busy moment nobody heard, then four real disconnects: %u violations "
+          "(forgery 0x%02x)", (unsigned)v.seq_violations, v.forgery);
+    CHECK(!(v.notes & PW_NOTE_HARD) && v.band < PW_BAND_SUSPICIOUS, "nothing hard: %s %u",
+          pw_band_name(v.band), v.score);
+
+    /* THE TWIN: forged a thousand steps AHEAD of the counter. The next
+     * beacon arrives behind them, and a counter does not go backwards. */
+    fw_jump(true, &v);
+    CHECK((v.forgery & PW_FORGE_SEQ_ORDER) && (v.notes & PW_NOTE_HARD),
+          "forged ahead of the counter: caught at the next beacon (%u violations)",
+          (unsigned)v.seq_violations);
+}
+
+/* ==== WHOSE CLIENTS CAME BACK, reproduced 2026-12-22 ====================
+ *
+ * Rejoins were counted for the whole channel. An access point going down
+ * for an update says goodbye to its twelve clients in one second; next door
+ * a meeting starts and ten laptops join another network. That was twelve
+ * disconnects "followed by a stampede", and the corroboration the alarm
+ * depends on, made of two things that had nothing to do with each other. */
+static void fw_two_networks(int how, pw_verdict_t *v)
+{
+    static pw_engine_t e;
+    pw_reset(&e);
+    fw_ap_t a = fw_ap(&e, 0x61, -60, PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK, 2, FW_T0);
+    fw_ap_t b = fw_ap(&e, 0x62, -66, PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK, 2,
+                      FW_T0 + 50000ull);
+    fw_air(&a, FW_T0 + 3000000ull);
+    fw_air(&b, FW_T0 + 3000000ull);
+    const uint64_t t0 = FW_T0 + 3100000ull;
+    /* 0: ten strangers join the OTHER network.
+     * 1: ten of the twelve come back to their own.
+     * 2: ten of the twelve turn up on the other network instead.
+     * 3: the goodbyes were sent in the CLIENTS' names, to the access point;
+     *    ten of them come back to it.
+     * 4: the same goodbyes, and the ten join the other network: roaming.
+     * 5: as 1, but they come back five seconds later.
+     * 6: as 0 - and three of the OTHER network's own clients are told to go
+     *    by it, and come back to it.
+     * 7: as 0, but the twelve disconnects were addressed to EVERYBODY. */
+    const bool goodbye = how == 3 || how == 4;
+    for (int i = 0; i < 12; i++) {
+        uint8_t sta[6];
+        fw_mac(sta, 0xC4, (uint8_t)i);
+        pharos_ev_dot11_t d =
+            goodbye ? fw_mgmt(PHAROS_ST_DEAUTH, a.bssid, sta, a.bssid, (uint16_t)(60 + i), 3,
+                              -50, 0)
+                    : fw_mgmt(PHAROS_ST_DEAUTH, how == 7 ? FW_BCAST : sta, a.bssid, a.bssid,
+                              fw_own_seq(&a), 3, a.rssi, 0);
+        pw_observe(&e, &d, t0 + (uint64_t)i * 20000ull);
+    }
+    const uint64_t wait = how == 5 ? 5000000ull : 500000ull;
+    for (int i = 0; i < 10; i++) {
+        const uint64_t t = t0 + wait + (uint64_t)i * 150000ull;
+        uint8_t sta[6];
+        fw_mac(sta, how == 0 || how == 6 || how == 7 ? 0xC5 : 0xC4, (uint8_t)i);
+        fw_air(&a, t);
+        fw_air(&b, t);
+        fw_rejoin(how == 1 || how == 3 || how == 5 ? &a : &b, sta, t);
+    }
+    if (how == 6) {
+        for (int i = 0; i < 3; i++) {
+            const uint64_t t = t0 + 600000ull + (uint64_t)i * 400000ull;
+            uint8_t sta[6];
+            fw_mac(sta, 0xC6, (uint8_t)i);
+            fw_air(&b, t);
+            pharos_ev_dot11_t d = fw_mgmt(PHAROS_ST_DEAUTH, sta, b.bssid, b.bssid,
+                                          fw_own_seq(&b), 5, b.rssi, 0);
+            pw_observe(&e, &d, t);
+            fw_rejoin(&b, sta, t + 200000ull);
+        }
+    }
+    const uint64_t now = t0 + wait + 2500000ull;
+    fw_air(&a, now);
+    fw_air(&b, now);
+    const pw_context_t c = fw_ctx(1000);
+    pw_evaluate(&e, now, &c, v);
+}
+
+static void test_fix_whose_clients_came_back(void)
+{
+    banner("watch: next door's joins are not this network's aftermath");
+    pw_verdict_t v;
+
+    fw_two_networks(0, &v);
+    CHECK(v.rejoins == 30 && v.rejoins_after == 0,
+          "ten strangers joining next door: %u of %u counted as coming back",
+          (unsigned)v.rejoins_after, (unsigned)v.rejoins);
+    CHECK(!(v.families & PW_FAM_AFTERMATH), "so no aftermath (families 0x%02x, %s %u)",
+          v.families, pw_band_name(v.band), v.score);
+
+    /* THE TWINS: the clients that were told to go are the ones that count,
+     * on their own network or on its neighbour. */
+    fw_two_networks(1, &v);
+    CHECK(v.rejoins_after == 30 && (v.families & PW_FAM_AFTERMATH),
+          "the same clients back on their own network: %u of %u", (unsigned)v.rejoins_after,
+          (unsigned)v.rejoins);
+    fw_two_networks(2, &v);
+    CHECK(v.rejoins_after == 30 && (v.families & PW_FAM_AFTERMATH),
+          "the same clients turning up next door: %u of %u", (unsigned)v.rejoins_after,
+          (unsigned)v.rejoins);
+
+    /* Goodbyes sent in the clients' names, and the clients back on the
+     * network that was told they had left: the other way to knock one off. */
+    fw_two_networks(3, &v);
+    CHECK(v.rejoins_after == 30, "a goodbye in its name, and it is back: %u of %u",
+          (unsigned)v.rejoins_after, (unsigned)v.rejoins);
+    /* A goodbye and then a join somewhere else is a phone roaming. */
+    fw_two_networks(4, &v);
+    CHECK(v.rejoins_after == 0 && !(v.families & PW_FAM_AFTERMATH),
+          "a goodbye and a join next door is roaming: %u of %u", (unsigned)v.rejoins_after,
+          (unsigned)v.rejoins);
+    /* Five seconds is not straight back. */
+    fw_two_networks(5, &v);
+    CHECK(v.rejoins == 30 && v.rejoins_after == 0, "back five seconds later: %u of %u",
+          (unsigned)v.rejoins_after, (unsigned)v.rejoins);
+    /* What came back to the other network, sent away by the other network,
+     * is the other network's. */
+    fw_two_networks(6, &v);
+    CHECK(v.rejoins == 39 && v.rejoins_after == 0,
+          "next door's own three returning are not this network's: %u of %u",
+          (unsigned)v.rejoins_after, (unsigned)v.rejoins);
+    /* A disconnect to everybody is to everybody on THAT network. */
+    fw_two_networks(7, &v);
+    CHECK(v.rejoins == 30 && v.rejoins_after == 0,
+          "everybody here told to go, and strangers joining next door: %u of %u",
+          (unsigned)v.rejoins_after, (unsigned)v.rejoins);
+}
+
 /* ---- the frame parser -------------------------------------------------- */
 
 static const uint8_t FW_AP[6]  = { 0x02, 0xAA, 0xBB, 0x00, 0x00, 0x01 };
@@ -938,6 +1427,10 @@ void test_fix_watch(void)
     test_fix_prekey_disconnect_is_not_proof();
     test_fix_mfp_proof_survives();
     test_fix_aftermath_counting();
+    test_fix_slow_attack_that_works();
+    test_fix_a_crowd_of_beacons();
+    test_fix_a_counter_that_jumped_ahead();
+    test_fix_whose_clients_came_back();
     test_fix_protected_reason();
     test_fix_sae_ext_key();
     test_fix_eapol_behind_ht_control();
