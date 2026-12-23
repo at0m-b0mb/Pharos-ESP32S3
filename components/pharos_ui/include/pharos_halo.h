@@ -522,6 +522,34 @@ uint32_t ph_face_colour(ph_face_t f, const struct pharos_lens_display *d,
 #define PH_DOT_START  260
 #define PH_DOT_SWEEP  200
 
+/* ---- which way a page change went, and how its heading settles --------
+ *
+ * Every page change looked the same: the light goes out, the page is drawn
+ * in the dark, the light comes back. Going down into a page and coming back
+ * out of it were one blink, and nothing on the glass said which had just
+ * happened.
+ *
+ * The page cannot slide - a full frame is a tenth of a second of drawing -
+ * so its HEADING does, a short way, as the light comes up: from the left
+ * when you came back (the way a swipe right pushes things), from the right
+ * when you went deeper or on to the next place. Two or three labels on a
+ * black ground, which is a few milliseconds a frame.
+ *
+ * ph_travel() is which way: -1 back, +1 on, 0 nowhere. `before` and `after`
+ * are how deep the pages are below the home page; `along` is the direction
+ * of a move between two pages of the same depth (the row of places), or 0.
+ * ph_glide_at() is the heading's offset in pixels `t_ms` after the light
+ * starts to come back: PH_GLIDE_PX to begin with, on the side it comes
+ * from, easing out to exactly nothing at PH_GLIDE_MS and never past it. */
+#define PH_GLIDE_PX       18
+#define PH_GLIDE_MS       240u
+/* How long the heading waits, offset, on a page that arrives in the dark:
+ * about the time the dark lasts, so the movement is seen and not spent
+ * before the light is back. */
+#define PH_GLIDE_DARK_MS  90u
+int ph_travel(int before, int after, int along);
+int16_t ph_glide_at(int dir, uint32_t t_ms);
+
 /* ---- where the four question lights sit, and their names --------------
  *
  * The ring carries the four questions now (ph_group_t), each with its name

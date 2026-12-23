@@ -189,6 +189,47 @@ static void fade_in(lv_obj_t *const *objs, unsigned n)
     }
 }
 
+/* A PAGE'S HEADING SETTLES IN FROM THE SIDE THE CHANGE CAME FROM.
+ *
+ * Coming back out of a page and going down into one were the same blink:
+ * dark, then light. The whole page cannot slide - a full frame is a tenth
+ * of a second of drawing, which is why it is changed in the dark at all -
+ * but a heading can: one or two labels on a black ground, moved a few
+ * pixels a frame by translate, which lays nothing out again and redraws
+ * only where the label was and is.
+ *
+ * The curve is ph_glide_at(), pure and host-tested; this only keeps time.
+ * On a page that arrives in the dark the heading waits, already to one
+ * side, for about as long as the dark lasts, so the movement is seen as
+ * the light comes up and not spent behind it. The heading is not faded as
+ * well: the light is doing that. */
+static void glide_cb(void *obj, int32_t t_ms)
+{
+    const int32_t x = ph_glide_at(s_glide_dir, (uint32_t)(t_ms < 0 ? 0 : t_ms));
+    if (lv_obj_get_style_translate_x((lv_obj_t *)obj, LV_PART_MAIN) != x) {
+        lv_obj_set_style_translate_x((lv_obj_t *)obj, x, 0);
+    }
+}
+
+static void glide_in(lv_obj_t *const *objs, unsigned n, int dir, uint32_t delay_ms)
+{
+    s_glide_dir = (int8_t)(dir < 0 ? -1 : 1);
+    for (unsigned i = 0; i < n; i++) {
+        if (!objs[i]) continue;
+        lv_anim_delete(objs[i], glide_cb);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, objs[i]);
+        lv_anim_set_exec_cb(&a, glide_cb);
+        lv_anim_set_values(&a, 0, (int32_t)PH_GLIDE_MS);
+        lv_anim_set_duration(&a, PH_GLIDE_MS);
+        lv_anim_set_delay(&a, delay_ms);
+        lv_anim_set_path_cb(&a, lv_anim_path_linear); /* the easing is ph_glide_at's */
+        lv_anim_set_early_apply(&a, true);            /* to one side before the dark frame */
+        lv_anim_start(&a);
+    }
+}
+
 static void set_arc_value(lv_obj_t *o, int v)
 {
     if (!o) return;

@@ -173,7 +173,7 @@ static void paint(const pharos_lens_t *active)
             return;
         }
         s_paints++;
-        pharos_hud_create();
+        face_begin();
         theme_sync();
         batt_apply();
         paint_who(active);
@@ -186,7 +186,7 @@ static void paint(const pharos_lens_t *active)
             return;
         }
         s_paints++;
-        pharos_hud_create();
+        face_begin();
         theme_sync();
         batt_apply();
         paint_detail(active);
@@ -206,7 +206,7 @@ static void paint(const pharos_lens_t *active)
      * the HUD exists even if the one-shot splash lock happened to time out.
      * Without this, a single missed lock at boot would leave the panel blank
      * for the whole session. */
-    pharos_hud_create();
+    face_begin();
     theme_sync();
     batt_apply();
 
@@ -531,6 +531,14 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
             s_nav_pending = -1;
             s_row_pending = -1;
             s_home_tap = -1;
+        }
+        /* The gesture about to be applied, kept for the painter that draws
+         * what it leads to (travel_tell): an edge or a swipe moves ALONG the
+         * row of places, a tap on a row or a light goes down into one. */
+        if (s_nav_pending >= 0) {
+            s_travel_nav = s_nav_pending;
+        } else if (s_row_pending >= 0 || s_home_tap >= 0) {
+            s_travel_nav = -1;
         }
         {
             /* THE WAY BACK, SAID ONCE. Hold-for-home is the one gesture

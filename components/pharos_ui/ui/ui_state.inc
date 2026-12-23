@@ -339,6 +339,11 @@ static bool s_browse_tools;
 #define PHAROS_PAINT_LOCK_MS 70
 
 static view_t s_view = VIEW_HOME;
+/* What was last PAINTED, and the gesture since, for telling the face which
+ * way a page change went (travel_tell in ui_nav.inc). */
+static view_t s_painted_view = VIEW_HOME;
+static unsigned s_painted_fam;
+static int s_travel_nav = -1;
 static unsigned s_detail_page;
 /* Which row the centre tap would open, as an absolute index across the whole
  * list. The page shown follows it, so moving the cursor off the bottom turns

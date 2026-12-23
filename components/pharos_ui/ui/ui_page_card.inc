@@ -81,7 +81,7 @@ static void paint_card(void)
         return;
     }
     s_paints++;
-    pharos_hud_create();
+    face_begin();
     theme_sync();
     batt_apply();
     const uint64_t now = (uint64_t)esp_timer_get_time();
@@ -332,7 +332,7 @@ static void paint_tech(void)
         return;
     }
     s_paints++;
-    pharos_hud_create();
+    face_begin();
     theme_sync();
     batt_apply();
     const psg_item_t *it = &s_sight.it[s_item];

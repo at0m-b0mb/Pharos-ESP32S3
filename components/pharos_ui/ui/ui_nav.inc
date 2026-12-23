@@ -346,6 +346,75 @@ static void check_open_more(const pharos_lens_t *live)
     s_view = VIEW_DETAIL;
 }
 
+/* HOW FAR BELOW HOME A PAGE IS, for telling "back" from "on" (ph_travel).
+ * Home, then the pages one move away (a place, what I found, the pull-down),
+ * then a check's face or a find's card, and down through its pages. */
+static int view_depth(view_t v)
+{
+    switch (v) {
+    case VIEW_HOME:   return 0;
+    case VIEW_LIVE:
+    case VIEW_ITEM:
+    case VIEW_ALERT:  return 2;
+    case VIEW_ADVICE:
+    case VIEW_TECH:   return 3;
+    case VIEW_DETAIL: return 4;
+    case VIEW_OPENED: return 5;
+    default:          return 1;
+    }
+}
+
+/* TELL THE FACE WHICH WAY THIS PAGE WAS ARRIVED AT, just before painting
+ * it, so its heading can settle in from that side (pharos_hud_travel).
+ *
+ * Asked at PAINT time, from what was last painted, and not when the input
+ * is applied. The first version compared before and after the input - and
+ * half the handlers paint the new page themselves, at once, so the page
+ * was already on the glass when the direction was worked out, and the
+ * heading set off a quarter of a second late, on the next repaint. What
+ * was painted last is the only "before" every painter agrees on.
+ *
+ * Only for a change somebody made. A page turning within itself or simply
+ * repainting has not changed view or place, so nothing is said. An alert
+ * putting itself in front is nobody going anywhere: it cuts in. */
+static void travel_tell(void)
+{
+    const view_t v0 = s_painted_view;
+    const unsigned fam0 = s_painted_fam;
+    if (s_view == v0 && s_fam == fam0) {
+        return;
+    }
+    const int nav = s_travel_nav;
+    s_painted_view = s_view;
+    s_painted_fam = s_fam;
+    s_travel_nav = -1;
+    if (s_view == VIEW_ALERT) {
+        return;
+    }
+    const bool prev = (nav == (int)PHAROS_NAV_PREV || nav == (int)PHAROS_NAV_SWIPE_PREV);
+    const bool next = (nav == (int)PHAROS_NAV_NEXT || nav == (int)PHAROS_NAV_SWIPE_NEXT);
+    /* AN EDGE OR A SWIPE GOES THE WAY IT POINTS, wherever it leads: to the
+     * place before or after, back out of an opened page (a swipe right),
+     * or from a check's face straight on to the next place. THE ROOM is a
+     * place on the row like the others, so stepping round onto it is a move
+     * along and not "up". Everything else - a row or a light pressed, the
+     * hold for home - is told by depth: down is on, up is back. */
+    const int dir = (prev || next)
+                        ? ph_travel(1, 1, prev ? -1 : 1)
+                        : ph_travel(view_depth(v0), view_depth(s_view), 0);
+    if (dir) {
+        pharos_hud_travel(dir);
+    }
+}
+
+/* What every page painter calls once it holds the display: say which way
+ * we came, then make sure there is a face to paint on. */
+static void face_begin(void)
+{
+    travel_tell();
+    pharos_hud_create();
+}
+
 /* BACK, ONE STEP, from any page below a place. */
 static void step_back(void)
 {

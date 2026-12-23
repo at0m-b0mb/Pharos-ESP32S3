@@ -915,6 +915,31 @@ static float dot_deg(unsigned i, unsigned n)
            (float)PH_DOT_SWEEP * (float)i / (float)(n - 1);
 }
 
+int ph_travel(int before, int after, int along)
+{
+    if (after < before) {
+        return -1;
+    }
+    if (after > before) {
+        return 1;
+    }
+    return along < 0 ? -1 : along > 0 ? 1 : 0;
+}
+
+int16_t ph_glide_at(int dir, uint32_t t_ms)
+{
+    if (dir == 0 || t_ms >= PH_GLIDE_MS) {
+        return 0;
+    }
+    /* Ease out, cubic: (1 - t)^3 of the distance is still to go. Fast
+     * while the light is low, slow as it settles. Whole numbers only. */
+    const int32_t left = (int32_t)(PH_GLIDE_MS - t_ms) * 1000 / (int32_t)PH_GLIDE_MS;
+    const int32_t k = left * left / 1000 * left / 1000; /* 0..1000 */
+    const int32_t px = ((int32_t)PH_GLIDE_PX * k + 500) / 1000;
+    /* Back comes from the left, on comes from the right. */
+    return (int16_t)(dir < 0 ? -px : px);
+}
+
 void ph_light_name_at(unsigned i, unsigned n, int16_t *dx, int16_t *dy)
 {
     const pr_point_t p = pr_polar(PH_LIGHT_NAME_R, dot_deg(i < n ? i : 0u, n));

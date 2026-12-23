@@ -2968,9 +2968,79 @@ static void test_halo_the_four_names_are_clear_of_everything(void)
     CHECK_NEAR(ph_beam_deg(3, 3, PH_GROUP_N, 0), 450.0, 0.01);
 }
 
+/* WHICH WAY A PAGE CHANGE WENT, AND HOW ITS HEADING SETTLES.
+ *
+ * Coming back out of a page and going down into one were the same blink.
+ * The heading now settles in from the side the change came from. */
+static void test_halo_a_page_says_which_way_it_came(void)
+{
+    banner("halo: a page change says which way it went");
+    /* Deeper is on, shallower is back, whatever the gesture was. */
+    CHECK_EQ(ph_travel(0, 1, 0), 1);
+    CHECK_EQ(ph_travel(1, 2, -1), 1);
+    CHECK_EQ(ph_travel(2, 1, 0), -1);
+    CHECK_EQ(ph_travel(5, 0, 1), -1);   /* hold for home, from the bottom */
+    /* Along the row of places, the gesture decides. */
+    CHECK_EQ(ph_travel(1, 1, 1), 1);
+    CHECK_EQ(ph_travel(1, 1, -1), -1);
+    CHECK_EQ(ph_travel(1, 1, 7), 1);
+    /* THE BENIGN TWIN: a page that only repainted went nowhere, and its
+     * heading must not twitch four times a second. */
+    CHECK_EQ(ph_travel(0, 0, 0), 0);
+    CHECK_EQ(ph_travel(3, 3, 0), 0);
+
+    /* The glide: starts a full step out on the right side, ends at exactly
+     * nothing, never moves away from where it is going, never overshoots. */
+    CHECK_EQ(ph_glide_at(-1, 0), -PH_GLIDE_PX);
+    CHECK_EQ(ph_glide_at(1, 0), PH_GLIDE_PX);
+    CHECK_EQ(ph_glide_at(1, PH_GLIDE_MS), 0);
+    CHECK_EQ(ph_glide_at(-1, PH_GLIDE_MS), 0);
+    CHECK_EQ(ph_glide_at(1, 999999u), 0);
+    CHECK_EQ(ph_glide_at(0, 0), 0);
+    CHECK_EQ(ph_glide_at(0, 100), 0);
+    int16_t last = PH_GLIDE_PX;
+    for (uint32_t t = 0; t <= PH_GLIDE_MS + 20u; t++) {
+        const int16_t f = ph_glide_at(1, t);
+        const int16_t b = ph_glide_at(-1, t);
+        CHECK(f >= 0 && f <= last, "on: %d px at %u ms after %d", f, (unsigned)t, last);
+        CHECK_EQ(b, -f);                /* back is its mirror */
+        last = f;
+    }
+    /* Eased OUT: most of the way there in the first third, so a page that
+     * is ready is seen nearly in place and settles. */
+    CHECK(ph_glide_at(1, PH_GLIDE_MS / 3u) <= PH_GLIDE_PX / 3,
+          "a third of the way through it is still %d px out", ph_glide_at(1, PH_GLIDE_MS / 3u));
+    /* And not a jump: no frame of thirty milliseconds moves it further
+     * than a third of the whole step. */
+    for (uint32_t t = 0; t + 30u <= PH_GLIDE_MS; t += 5u) {
+        CHECK(ph_glide_at(1, t) - ph_glide_at(1, t + 30u) <= PH_GLIDE_PX / 3 + 1,
+              "a %d px jump at %u ms", ph_glide_at(1, t) - ph_glide_at(1, t + 30u), (unsigned)t);
+    }
+
+    /* A HEADING A STEP TO THE SIDE IS STILL ON THE GLASS. The widest title
+     * a list page carries is twelve letters, at the top of the circle where
+     * the glass is narrowest. Asked of the glass itself and not of the safe
+     * radius: the safe radius is for where things REST, and the heading
+     * rests where it always did. For a quarter of a second it may stand in
+     * the margin; it may not be cut off by the edge. */
+    {
+        const int16_t w = ps_text_w(PS_TYPE_TITLE, 12);
+        const int16_t h = PS_TYPE_PX[PS_TYPE_TITLE];
+        CHECK(pr_text_fits(w, h, PH_STORY_TITLE_Y, PR_SAFE_R), "the title does not fit at rest");
+        CHECK(pr_text_fits((int16_t)(w + 2 * PH_GLIDE_PX), h, PH_STORY_TITLE_Y, PR_R),
+              "a 12-letter title %d px to the side is cut off by the glass", PH_GLIDE_PX);
+        CHECK(!pr_text_fits((int16_t)(w + 2 * 40), h, PH_STORY_TITLE_Y, PR_R),
+              "a 40 px step passed: the check has no teeth");
+    }
+    /* The wait in the dark is shorter than the glide is long: there is
+     * movement left to see when the light is back. */
+    CHECK(PH_GLIDE_DARK_MS < PH_GLIDE_MS, "the glide is over before the light");
+}
+
 void test_halo(void)
 {
     test_halo_four_questions_cover_every_check();
+    test_halo_a_page_says_which_way_it_came();
     test_halo_the_four_names_are_clear_of_everything();
     test_halo_an_alert_is_not_closed_by_a_stray_press();
     test_halo_every_check_is_an_attack_or_not();

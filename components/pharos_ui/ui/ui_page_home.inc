@@ -595,7 +595,7 @@ static void paint_home(void)
         return;
     }
     s_paints++;
-    pharos_hud_create();
+    face_begin();
     theme_sync();
     batt_apply();
 
