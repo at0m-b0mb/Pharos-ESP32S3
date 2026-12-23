@@ -782,3 +782,253 @@ const char *ptw_state_name(ptw_state_t st)
     default:           return "?";
     }
 }
+
+/* ---- the owner's choice, kept by name -------------------------------- */
+
+#define SV_HEAD 2u         /* version, record count */
+#define SV_ARMED 0x01u
+#define SV_LEAVE 0xFFu     /* "the save has no period for this watch" */
+
+/* A byte an id may hold. A NUL or a space inside a saved name would make it
+ * compare equal to a shorter one, so a name with either is not a name. */
+static bool sv_id_ok(const uint8_t *id, size_t n)
+{
+    if (n < 1u || n > PTW_ID_MAX) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (id[i] <= 0x20u || id[i] >= 0x7fu) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The record at *off, and *off moved past it. False if it does not fit or
+ * its name is not one. */
+static bool sv_next(const uint8_t *b, size_t len, size_t *off,
+                    const uint8_t **id, size_t *idlen, uint8_t *flags,
+                    uint8_t *period)
+{
+    size_t o = *off;
+    if (o >= len) {
+        return false;
+    }
+    const size_t n = b[o++];
+    if (len - o < n + 2u || !sv_id_ok(b + o, n)) {
+        return false;
+    }
+    *id = b + o;
+    *idlen = n;
+    *flags = b[o + n];
+    *period = b[o + n + 1u];
+    *off = o + n + 2u;
+    return true;
+}
+
+/* How many records, or -1 unless every byte is accounted for: the version,
+ * exactly the records the count promises and nothing after them, no name
+ * twice, and at least one watch armed - a ring cannot be left with none, so
+ * a save with none was not written by one. */
+static int sv_check(const uint8_t *b, size_t len)
+{
+    if (!b || len < SV_HEAD || b[0] != PTW_SAVE_VERSION ||
+        b[1] < 1u || b[1] > PTW_SAVE_RECORDS) {
+        return -1;
+    }
+    const unsigned count = b[1];
+    size_t off = SV_HEAD;
+    unsigned armed = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const uint8_t *id, *jd;
+        size_t n, m;
+        uint8_t flags, period;
+        const size_t at = off;
+        if (!sv_next(b, len, &off, &id, &n, &flags, &period)) {
+            return -1;
+        }
+        size_t prior = SV_HEAD;
+        while (prior < at) {
+            uint8_t f2, p2;
+            if (!sv_next(b, at, &prior, &jd, &m, &f2, &p2)) {
+                return -1;
+            }
+            if (m == n && memcmp(id, jd, n) == 0) {
+                return -1;
+            }
+        }
+        armed += (flags & SV_ARMED) ? 1u : 0u;
+    }
+    if (off != len || armed == 0u) {
+        return -1;
+    }
+    return (int)count;
+}
+
+static int sv_find(const ptw_state_st *s, const uint8_t *id, size_t n)
+{
+    for (unsigned i = 0; i < s->n; i++) {
+        if (strlen(s->w[i].id) == n && memcmp(s->w[i].id, id, n) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* Put a choice on the ring. want[i] is 1 armed, 0 not, -1 no opinion;
+ * period[i] is SV_LEAVE for no opinion. Periods first, because they cannot
+ * be refused. The arming is taken whole or not at all: if it would leave no
+ * watch armed it is not somebody's choice for THIS ring, and the ring keeps
+ * the arming it shipped with. Arming goes before disarming so that the ring
+ * is never empty on the way from one to the other. */
+static void sv_apply(ptw_state_st *s, const int8_t *want, const uint8_t *period)
+{
+    unsigned left = 0;
+    for (unsigned i = 0; i < s->n; i++) {
+        if (period[i] != SV_LEAVE) {
+            (void)ptw_set_period(s, i, period[i]);
+        }
+        left += (want[i] < 0 ? s->w[i].armed : want[i] != 0) ? 1u : 0u;
+    }
+    if (left == 0u) {
+        return;
+    }
+    for (unsigned i = 0; i < s->n; i++) {
+        if (want[i] > 0) {
+            (void)ptw_set_armed(s, i, true);
+        }
+    }
+    for (unsigned i = 0; i < s->n; i++) {
+        if (want[i] == 0) {
+            (void)ptw_set_armed(s, i, false);
+        }
+    }
+}
+
+size_t ptw_save(const ptw_state_st *s, const uint8_t *prev, size_t prev_len,
+                uint8_t *out, size_t cap)
+{
+    if (!s || !out || s->n == 0u || cap < SV_HEAD) {
+        return 0;
+    }
+    size_t o = SV_HEAD;
+    unsigned count = 0;
+    for (unsigned i = 0; i < s->n && i < PTW_MAX_WATCHES; i++) {
+        const ptw_watch_t *w = &s->w[i];
+        const size_t n = strlen(w->id);
+        if (!sv_id_ok((const uint8_t *)w->id, n)) {
+            continue; /* cannot be kept by a name it does not have */
+        }
+        if (cap - o < n + 3u) {
+            return 0; /* the ring's own records are not optional */
+        }
+        out[o++] = (uint8_t)n;
+        memcpy(out + o, w->id, n);
+        o += n;
+        out[o++] = w->armed ? SV_ARMED : 0u;
+        out[o++] = w->period ? w->period : 1u;
+        count++;
+    }
+    if (count == 0u) {
+        return 0;
+    }
+    /* Names the old save knew that this ring does not have: a watch that
+     * could not join this boot. Kept while there is room, in the order they
+     * were, so one bad boot does not cost a setting. */
+    const int had = sv_check(prev, prev_len);
+    size_t off = SV_HEAD;
+    for (int i = 0; i < had && count < PTW_SAVE_RECORDS; i++) {
+        const uint8_t *id;
+        size_t n;
+        uint8_t flags, period;
+        if (!sv_next(prev, prev_len, &off, &id, &n, &flags, &period)) {
+            break;
+        }
+        if (sv_find(s, id, n) >= 0) {
+            continue;
+        }
+        if (cap - o < n + 3u) {
+            break;
+        }
+        out[o++] = (uint8_t)n;
+        memcpy(out + o, id, n);
+        o += n;
+        out[o++] = flags;
+        out[o++] = period;
+        count++;
+    }
+    out[0] = (uint8_t)PTW_SAVE_VERSION;
+    out[1] = (uint8_t)count;
+    return o;
+}
+
+int ptw_load(ptw_state_st *s, const uint8_t *buf, size_t len)
+{
+    const int count = s ? sv_check(buf, len) : -1;
+    if (count < 0) {
+        return -1;
+    }
+    int8_t want[PTW_MAX_WATCHES];
+    uint8_t period[PTW_MAX_WATCHES];
+    memset(want, -1, sizeof(want));
+    memset(period, SV_LEAVE, sizeof(period));
+    int applied = 0;
+    size_t off = SV_HEAD;
+    for (int i = 0; i < count; i++) {
+        const uint8_t *id;
+        size_t n;
+        uint8_t flags, per;
+        if (!sv_next(buf, len, &off, &id, &n, &flags, &per)) {
+            return -1; /* cannot happen after sv_check */
+        }
+        const int w = sv_find(s, id, n);
+        if (w < 0) {
+            continue;
+        }
+        want[w] = (flags & SV_ARMED) ? 1 : 0;
+        period[w] = (per == SV_LEAVE) ? (uint8_t)PTW_MAX_PERIOD : per;
+        applied++;
+    }
+    sv_apply(s, want, period);
+    return applied;
+}
+
+/* THE RING AS VERSION 2 SAVED IT: sixteen watches, by position. This list
+ * is a record of what each position meant in that firmware and is never to
+ * be edited to match a later ring - that is the whole fault it exists to
+ * undo. */
+#define SV_V2_WATCHES 16u
+static const char *const k_v2_ring[SV_V2_WATCHES] = {
+    "wifi.watch",   "wifi.twin",    "wifi.mirage",   "rf.rival",
+    "net.roster",   "wifi.karma",   "wifi.harvest",  "wifi.ward",
+    "wifi.census",  "ble.vigil",    "wifi.probe",    "wifi.squall",
+    "mic.whisper",  "wifi.sentinel", "wifi.spectrum", "train.footprint",
+};
+
+int ptw_load_v2(ptw_state_st *s, unsigned n, uint16_t armed,
+                const uint8_t *period, size_t n_period)
+{
+    /* An empty bitmap is not a choice: that firmware refused to disarm the
+     * last watch, so it never wrote one. */
+    if (!s || n != SV_V2_WATCHES || armed == 0u) {
+        return -1;
+    }
+    int8_t want[PTW_MAX_WATCHES];
+    uint8_t per[PTW_MAX_WATCHES];
+    memset(want, -1, sizeof(want));
+    memset(per, SV_LEAVE, sizeof(per));
+    int applied = 0;
+    for (unsigned i = 0; i < SV_V2_WATCHES; i++) {
+        const int w = ptw_find(s, k_v2_ring[i]);
+        if (w < 0) {
+            continue;
+        }
+        want[w] = (armed & (1u << i)) ? 1 : 0;
+        if (period && i < n_period && period[i] != SV_LEAVE) {
+            per[w] = period[i];
+        }
+        applied++;
+    }
+    sv_apply(s, want, per);
+    return applied;
+}

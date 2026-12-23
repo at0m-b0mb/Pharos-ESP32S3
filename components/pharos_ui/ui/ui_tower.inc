@@ -364,26 +364,45 @@ static void tower_sync_listeners(void)
     }
 }
 
+/* Two scratch blocks for a save, from PSRAM: they are needed for a moment a
+ * few times in the device's life and internal RAM has none to spare. */
+static uint8_t *ring_scratch(void)
+{
+    return heap_caps_malloc(PTW_SAVE_MAX, MALLOC_CAP_SPIRAM);
+}
+
 static void ring_save(void)
 {
     nvs_handle_t h;
     if (nvs_open("pharos", NVS_READWRITE, &h) != ESP_OK) {
         return;
     }
-    uint16_t armed = 0;
-    uint8_t period[PTW_MAX_WATCHES];
-    memset(period, 1, sizeof(period));
-    for (unsigned i = 0; i < s_tower.n && i < 16u; i++) {
-        if (s_tower.w[i].armed) {
-            armed |= (uint16_t)(1u << i);
+    uint8_t *prev = ring_scratch();
+    uint8_t *out = ring_scratch();
+    if (prev && out) {
+        /* The save being replaced: names in it that are not on the ring
+         * this boot are carried into the new one. */
+        size_t plen = PTW_SAVE_MAX;
+        if (nvs_get_blob(h, RING_NVS_KEY, prev, &plen) != ESP_OK) {
+            plen = 0;
         }
-        period[i] = s_tower.w[i].period ? s_tower.w[i].period : 1u;
+        const size_t len = ptw_save(&s_tower, prev, plen, out, PTW_SAVE_MAX);
+        if (len && nvs_set_blob(h, RING_NVS_KEY, out, len) == ESP_OK) {
+            /* Saved by name: the position-keyed save has nothing left to
+             * say, and two saves would be two answers. */
+            nvs_erase_key(h, "ring_ver");
+            nvs_erase_key(h, "ring_n");
+            nvs_erase_key(h, "ring_on");
+            nvs_erase_key(h, "ring_per");
+            nvs_commit(h);
+        } else {
+            ESP_LOGW(TAG, "ring: not saved");
+        }
+    } else {
+        ESP_LOGW(TAG, "ring: not saved (no memory)");
     }
-    nvs_set_u8(h, "ring_ver", RING_NVS_VERSION);
-    nvs_set_u8(h, "ring_n", (uint8_t)s_tower.n);
-    nvs_set_u16(h, "ring_on", armed);
-    nvs_set_blob(h, "ring_per", period, sizeof(period));
-    nvs_commit(h);
+    heap_caps_free(prev);
+    heap_caps_free(out);
     nvs_close(h);
 }
 
@@ -393,36 +412,45 @@ static void ring_load(void)
     if (nvs_open("pharos", NVS_READONLY, &h) != ESP_OK) {
         return;
     }
-    uint8_t ver = 0, n = 0;
-    uint16_t armed = 0;
-    const esp_err_t vr = nvs_get_u8(h, "ring_ver", &ver);
-    ESP_LOGI(TAG, "ring: stored version %u (want %u), %s", (unsigned)ver,
-             (unsigned)RING_NVS_VERSION,
-             (vr == ESP_OK) ? "present" : "absent");
-    if (vr != ESP_OK || ver != RING_NVS_VERSION ||
-        nvs_get_u8(h, "ring_n", &n) != ESP_OK || n != (uint8_t)s_tower.n ||
-        nvs_get_u16(h, "ring_on", &armed) != ESP_OK) {
-        /* A ring of a different shape than the one saved: the positions no
-         * longer mean the same watches, so the saved choice is discarded
-         * rather than applied to the wrong ones. */
-        nvs_close(h);
-        return;
+    int took = -1;
+    const char *how = "by name";
+    uint8_t *buf = ring_scratch();
+    size_t len = PTW_SAVE_MAX;
+    if (buf && nvs_get_blob(h, RING_NVS_KEY, buf, &len) == ESP_OK) {
+        took = ptw_load(&s_tower, buf, len);
     }
-    uint8_t period[PTW_MAX_WATCHES];
-    size_t len = sizeof(period);
-    if (nvs_get_blob(h, "ring_per", period, &len) == ESP_OK &&
-        len == sizeof(period)) {
-        for (unsigned i = 0; i < s_tower.n; i++) {
-            ptw_set_period(&s_tower, i, period[i]);
+    heap_caps_free(buf);
+    if (took < 0) {
+        /* No save by name. An older firmware may have left one by position:
+         * each position is read as the watch that stood there THEN, so the
+         * owner's choice survives the ring having grown since. It is
+         * rewritten by name the next time the ring is saved. */
+        uint8_t ver = 0, n = 0;
+        uint16_t armed = 0;
+        uint8_t period[PTW_MAX_WATCHES];
+        size_t plen = sizeof(period);
+        if (nvs_get_u8(h, "ring_ver", &ver) == ESP_OK && ver == RING_NVS_V2 &&
+            nvs_get_u8(h, "ring_n", &n) == ESP_OK &&
+            nvs_get_u16(h, "ring_on", &armed) == ESP_OK) {
+            if (nvs_get_blob(h, "ring_per", period, &plen) != ESP_OK) {
+                plen = 0;
+            }
+            took = ptw_load_v2(&s_tower, n, armed, period, plen);
+            how = "from the older save";
         }
     }
-    for (unsigned i = 0; i < s_tower.n && i < 16u; i++) {
-        /* set_armed refuses to empty the ring, so a corrupt all-zero bitmap
-         * cannot leave the device watching nothing. */
-        ptw_set_armed(&s_tower, i, (armed & (1u << i)) != 0u);
-    }
     nvs_close(h);
-    ESP_LOGI(TAG, "watchtower: restored ring (%ums a lap)",
+    unsigned on = 0;
+    for (unsigned i = 0; i < s_tower.n; i++) {
+        on += s_tower.w[i].armed ? 1u : 0u;
+    }
+    if (took < 0) {
+        ESP_LOGI(TAG, "ring: no saved choice, %u of %u armed as shipped", on,
+                 s_tower.n);
+        return;
+    }
+    ESP_LOGI(TAG, "ring: restored %s, %d of %u watches had a saved choice, "
+                  "%u armed (%ums a lap)", how, took, s_tower.n, on,
              (unsigned)ptw_lap_ms(&s_tower));
 }
 
@@ -504,6 +532,7 @@ void pharos_ui_ring_reset(void)
 {
     nvs_handle_t h;
     if (nvs_open("pharos", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_key(h, RING_NVS_KEY);
         nvs_erase_key(h, "ring_ver");
         nvs_erase_key(h, "ring_n");
         nvs_erase_key(h, "ring_on");

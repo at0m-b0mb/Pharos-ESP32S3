@@ -79,7 +79,7 @@ Bluetooth is heard in the background for 10 ms in every 87 while a Wi-Fi detecto
 
 ## 2. The detectors
 
-Sixteen detectors sit on the ring. Nine are armed on first boot; the choice is yours on the **Ring** page (**More**, **System**, *checks I run*) and is remembered. The home page does not show sixteen of anything: it shows four lights, one per question, each lit by the worst of the armed detectors behind it.
+Sixteen detectors sit on the ring. Nine are armed on first boot; the choice is yours on the **Ring** page (**More**, **System**, *checks I run*) and is remembered by detector: an update that adds a detector keeps your choice for the others, and the new one starts as it ships. The home page does not show sixteen of anything: it shows four lights, one per question, each lit by the worst of the armed detectors behind it.
 
 | On the device | Lens | Listens on | Armed at first boot | Warns about | Loudest it gets |
 |---|---|---|---|---|---|

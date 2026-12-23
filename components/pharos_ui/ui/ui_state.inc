@@ -534,19 +534,19 @@ static uint8_t s_alarm_band;
 /* REMEMBERED ACROSS BOOTS.
  *
  * A ring somebody spent a minute tuning and then lost to a power cycle is a
- * setting nobody tunes twice. Stored as a bitmap of armed watches plus a byte
- * of period per watch, keyed by POSITION in the ring order - which is a
- * deliberate trade: reordering the ring in a future firmware resets everyone's
- * choice, and that is better than a stale id-keyed map silently arming the
- * wrong watches. The version byte makes that reset explicit. */
-/* Bumped when the ring's SHAPE changes.
+ * setting nobody tunes twice. It is stored BY THE WATCH'S ID, as one blob
+ * whose bytes and rules live in pharos_tower.c (ptw_save, ptw_load) where a
+ * host test can reach them.
  *
- * The saved choice is keyed by position, so adding a watch shifts every
- * position after it. A version bump discards the old map rather than applying
- * it to the wrong watches - which is a deliberate, visible reset of somebody's
- * preferences, and far better than silently disarming the two newest sensors,
- * which is exactly what happened when Roster and Footprint were added. */
-#define RING_NVS_VERSION 2u
+ * It used to be a bitmap of sixteen keyed by POSITION, with a version byte
+ * that discarded the lot whenever the ring changed shape - "a deliberate,
+ * visible reset of somebody's preferences". Nobody saw it: an update that
+ * added a watch put every owner back on the shipped defaults, and a
+ * seventeenth watch had no bit to be saved in at all. That save is still
+ * read, once, by ptw_load_v2, and is removed the first time the ring is
+ * saved by name. */
+#define RING_NVS_KEY "ring_names"
+#define RING_NVS_V2 2u /* the position-keyed save, read but never written */
 
 unsigned pharos_ui_ring_count(void) { return s_tower.n; }
 

@@ -51,6 +51,7 @@
 #define PHAROS_TOWER_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -476,6 +477,47 @@ const char *ptw_state_name(ptw_state_t st);
 
 /* Index of the watch with this id, or -1. */
 int ptw_find(const ptw_state_st *s, const char *id);
+
+/* ---- THE OWNER'S CHOICE, KEPT BY NAME --------------------------------
+ *
+ * Which watches are armed and how often each takes a turn is somebody's
+ * minute of tuning, and it has to outlive a firmware that adds a watch.
+ * It used to be saved by POSITION in the ring: a bitmap of sixteen and a
+ * byte of period each. Adding a seventeenth watch then did two things at
+ * once - the new watch had no bit to be saved in, and a ring of a different
+ * length threw the whole saved choice away, so an update quietly put every
+ * owner back on the shipped defaults.
+ *
+ * So the choice is saved by the watch's id. A watch the save has never
+ * heard of keeps what it shipped with; a name in the save that is not on
+ * the ring is ignored, and carried into the next save so that a watch
+ * missing for one boot does not lose its setting.
+ *
+ * The bytes: version, record count, then for each record a length, the id,
+ * a flags byte (bit 0 = armed) and the period. */
+#define PTW_SAVE_VERSION 3u
+#define PTW_SAVE_RECORDS 32u /* the ring's own, plus names kept for later */
+#define PTW_SAVE_MAX (2u + PTW_SAVE_RECORDS * (1u + PTW_ID_MAX + 2u))
+
+/* Write the ring's choice into `out`. `prev` is the save being replaced, or
+ * NULL: records in it for watches that are not on the ring are kept, as
+ * many as fit. `out` must not overlap `prev`. Returns the bytes written, or
+ * 0 when there is nothing to save or the ring's own records do not fit. */
+size_t ptw_save(const ptw_state_st *s, const uint8_t *prev, size_t prev_len,
+                uint8_t *out, size_t cap);
+
+/* Apply a save to a ring that already holds its shipped settings. Returns
+ * how many watches took a saved choice, or -1 if these bytes are not a save
+ * this code wrote - in which case NOTHING is changed. A save that would
+ * leave no watch armed keeps the shipped arming and applies the periods. */
+int ptw_load(ptw_state_st *s, const uint8_t *buf, size_t len);
+
+/* The save as it was kept by position (version 2, a ring of sixteen):
+ * `armed` is the bitmap and `period` a byte a position, or NULL. Each
+ * position is taken to mean the watch that stood there in that firmware.
+ * Same return as ptw_load; any other length of ring is refused. */
+int ptw_load_v2(ptw_state_st *s, unsigned n, uint16_t armed,
+                const uint8_t *period, size_t n_period);
 
 #ifdef __cplusplus
 }

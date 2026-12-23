@@ -6,6 +6,7 @@
  * reading from a minute ago drawn in the same ink as one from now. Each of
  * those is a test.
  */
+#include <stdlib.h>
 #include <string.h>
 
 #include "pharos_tower.h"
@@ -1132,6 +1133,591 @@ static void test_tower_one_watch_can_be_acknowledged(void)
     CHECK_EQ(s.w[ptw_find(&s, "wifi.karma")].peak_state, PTW_ALARM);
 }
 
+/* ---- the owner's choice, kept by name ---------------------------------- */
+
+typedef struct {
+    bool armed[PTW_MAX_WATCHES];
+    uint8_t period[PTW_MAX_WATCHES];
+    unsigned n;
+} choice_t;
+
+static choice_t choice_of(const ptw_state_st *s)
+{
+    choice_t c;
+    memset(&c, 0, sizeof(c));
+    c.n = s->n;
+    for (unsigned i = 0; i < s->n; i++) {
+        c.armed[i] = s->w[i].armed;
+        c.period[i] = s->w[i].period;
+    }
+    return c;
+}
+
+static bool same_choice(const ptw_state_st *s, const choice_t *c)
+{
+    if (s->n != c->n) {
+        return false;
+    }
+    for (unsigned i = 0; i < s->n; i++) {
+        if (s->w[i].armed != c->armed[i] || s->w[i].period != c->period[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool on(const ptw_state_st *s, const char *id)
+{
+    const int i = ptw_find(s, id);
+    return i >= 0 && s->w[i].armed;
+}
+
+static unsigned every(const ptw_state_st *s, const char *id)
+{
+    const int i = ptw_find(s, id);
+    return i >= 0 ? s->w[i].period : 0u;
+}
+
+/* One record of a save, written by hand. */
+static size_t rec(uint8_t *b, size_t o, const char *id, bool armed,
+                  uint8_t period)
+{
+    const size_t n = strlen(id);
+    b[o++] = (uint8_t)n;
+    memcpy(b + o, id, n);
+    o += n;
+    b[o++] = armed ? 1u : 0u;
+    b[o++] = period;
+    return o;
+}
+
+/* The owner of arm_six's ring: Census and Karma off, Twin every third lap. */
+static size_t tuned_six(ptw_state_st *s, uint8_t *blob)
+{
+    arm_six(s);
+    ptw_set_armed(s, (unsigned)ptw_find(s, "wifi.census"), false);
+    ptw_set_armed(s, (unsigned)ptw_find(s, "wifi.karma"), false);
+    ptw_set_period(s, (unsigned)ptw_find(s, "wifi.twin"), 3);
+    return ptw_save(s, NULL, 0, blob, PTW_SAVE_MAX);
+}
+
+static void test_tower_the_choice_is_kept_by_name(void)
+{
+    banner("tower: the owner's choice is kept by name, not by position");
+    ptw_state_st s, t;
+    uint8_t blob[PTW_SAVE_MAX];
+    const size_t len = tuned_six(&s, blob);
+    CHECK(len > 2u && len <= PTW_SAVE_MAX, "a ring saves (%u bytes)", (unsigned)len);
+    CHECK_EQ(blob[0], PTW_SAVE_VERSION);
+    CHECK_EQ(blob[1], 6);
+
+    /* The same ring, after a power cycle. */
+    arm_six(&t);
+    CHECK_EQ(ptw_load(&t, blob, len), 6);
+    const choice_t want = choice_of(&s);
+    CHECK(same_choice(&t, &want), "the same ring comes back as it was left");
+
+    /* THE FAULT THIS REPLACES. A firmware that adds a watch in the middle of
+     * the ring: every position after it now means a different watch, and
+     * the ring is a different length. */
+    ptw_reset(&t, 5000);
+    ptw_arm(&t, "wifi.watch", "WATCH");
+    ptw_arm_every(&t, "wifi.new", "NEW", 4);
+    ptw_arm(&t, "wifi.census", "CENSUS");
+    ptw_arm(&t, "wifi.twin", "TWIN");
+    ptw_arm(&t, "wifi.karma", "KARMA");
+    ptw_arm(&t, "wifi.mirage", "MIRAGE");
+    ptw_arm(&t, "ble.rival", "RIVAL");
+    CHECK_EQ(ptw_load(&t, blob, len), 6);
+    CHECK(on(&t, "wifi.watch") && on(&t, "wifi.twin") && on(&t, "wifi.mirage") &&
+          on(&t, "ble.rival"), "what was on is on");
+    CHECK(!on(&t, "wifi.census") && !on(&t, "wifi.karma"), "what was off is off");
+    CHECK_EQ(every(&t, "wifi.twin"), 3);
+    CHECK_EQ(every(&t, "wifi.watch"), 1);
+    CHECK(on(&t, "wifi.new"), "the new watch keeps what it shipped with: on");
+    CHECK_EQ(every(&t, "wifi.new"), 4);
+
+    /* A new watch that ships off stays off: the save has no opinion. */
+    ptw_reset(&t, 5000);
+    ptw_arm(&t, "wifi.watch", "WATCH");
+    const int nw = ptw_arm_every(&t, "wifi.new", "NEW", 2);
+    ptw_set_armed(&t, (unsigned)nw, false);
+    ptw_arm(&t, "wifi.census", "CENSUS");
+    CHECK_EQ(ptw_load(&t, blob, len), 2);
+    CHECK(!on(&t, "wifi.new"), "the new watch keeps what it shipped with: off");
+    CHECK_EQ(every(&t, "wifi.new"), 2);
+    CHECK(on(&t, "wifi.watch") && !on(&t, "wifi.census"), "and the two it knows are theirs");
+
+    /* The ring in another order entirely. */
+    ptw_reset(&t, 5000);
+    ptw_arm(&t, "ble.rival", "RIVAL");
+    ptw_arm(&t, "wifi.mirage", "MIRAGE");
+    ptw_arm(&t, "wifi.karma", "KARMA");
+    ptw_arm(&t, "wifi.twin", "TWIN");
+    ptw_arm(&t, "wifi.census", "CENSUS");
+    ptw_arm(&t, "wifi.watch", "WATCH");
+    CHECK_EQ(ptw_load(&t, blob, len), 6);
+    CHECK(!on(&t, "wifi.census") && !on(&t, "wifi.karma") && on(&t, "ble.rival") &&
+          on(&t, "wifi.watch"), "a reordered ring: each choice follows its name");
+    CHECK_EQ(every(&t, "wifi.twin"), 3);
+    CHECK_EQ(every(&t, "wifi.karma"), 1);
+
+    /* A watch the save names that this ring does not have. */
+    ptw_reset(&t, 5000);
+    ptw_arm(&t, "wifi.watch", "WATCH");
+    ptw_arm(&t, "wifi.census", "CENSUS");
+    ptw_arm(&t, "wifi.twin", "TWIN");
+    CHECK_EQ(ptw_load(&t, blob, len), 3);
+    CHECK(on(&t, "wifi.watch") && !on(&t, "wifi.census") && on(&t, "wifi.twin"),
+          "a name that is not on the ring is passed over");
+
+    /* A name is the whole name. A watch whose id merely begins with a saved
+     * one is another watch. */
+    ptw_reset(&t, 5000);
+    ptw_arm(&t, "wifi.twinkle", "TWINKLE");
+    ptw_arm(&t, "wifi.twin", "TWIN");
+    ptw_arm(&t, "wifi.tw", "TW");
+    ptw_arm(&t, "wifi.census", "CENSUS");
+    CHECK_EQ(ptw_load(&t, blob, len), 2);
+    CHECK_EQ(every(&t, "wifi.twin"), 3);
+    CHECK_EQ(every(&t, "wifi.twinkle"), 1);
+    CHECK_EQ(every(&t, "wifi.tw"), 1);
+    CHECK(on(&t, "wifi.twinkle") && on(&t, "wifi.tw") && !on(&t, "wifi.census"),
+          "a longer or a shorter name is not the saved one");
+
+    /* Periods outside what a ring allows are brought inside it. */
+    uint8_t odd[64];
+    size_t o = 2;
+    o = rec(odd, o, "wifi.watch", true, 0);
+    o = rec(odd, o, "wifi.twin", true, 200);
+    odd[0] = PTW_SAVE_VERSION;
+    odd[1] = 2;
+    arm_six(&t);
+    CHECK_EQ(ptw_load(&t, odd, o), 2);
+    CHECK_EQ(every(&t, "wifi.watch"), 1);
+    CHECK_EQ(every(&t, "wifi.twin"), PTW_MAX_PERIOD);
+}
+
+static void test_tower_a_missing_watch_keeps_its_choice(void)
+{
+    banner("tower: a watch missing for one boot does not lose its setting");
+    ptw_state_st s, t;
+    uint8_t first[PTW_SAVE_MAX], second[PTW_SAVE_MAX];
+    const size_t len = tuned_six(&s, first);
+
+    /* A boot on which Karma and Twin could not join the ring. The owner
+     * changes something else, so the ring is saved again. */
+    ptw_reset(&t, 5000);
+    ptw_arm(&t, "wifi.watch", "WATCH");
+    ptw_arm(&t, "wifi.census", "CENSUS");
+    ptw_arm(&t, "wifi.mirage", "MIRAGE");
+    ptw_arm(&t, "ble.rival", "RIVAL");
+    CHECK_EQ(ptw_load(&t, first, len), 4);
+    ptw_set_armed(&t, (unsigned)ptw_find(&t, "wifi.mirage"), false);
+    const size_t len2 = ptw_save(&t, first, len, second, sizeof(second));
+    CHECK(len2 > 2u, "it saves");
+    CHECK_EQ(second[1], 6);
+
+    /* Next boot they are back. */
+    arm_six(&t);
+    CHECK_EQ(ptw_load(&t, second, len2), 6);
+    CHECK(!on(&t, "wifi.karma"), "Karma is still off");
+    CHECK_EQ(every(&t, "wifi.twin"), 3);
+    CHECK(!on(&t, "wifi.mirage"), "and the change made meanwhile is kept");
+    CHECK(!on(&t, "wifi.census") && on(&t, "wifi.watch"), "with everything else");
+
+    /* Without the old save to carry from, their records are simply absent. */
+    ptw_reset(&t, 5000);
+    ptw_arm(&t, "wifi.watch", "WATCH");
+    CHECK_EQ(ptw_save(&t, NULL, 0, second, sizeof(second)) > 2u, 1);
+    CHECK_EQ(second[1], 1);
+
+    /* A save that is not one is not carried from, and does not stop a save. */
+    uint8_t junk[40];
+    memset(junk, 0xA5, sizeof(junk));
+    CHECK(ptw_save(&t, junk, sizeof(junk), second, sizeof(second)) > 2u,
+          "junk in place of the old save: the ring still saves");
+    CHECK_EQ(second[1], 1);
+
+    /* NOTHING IS CARRIED FROM A SAVE THAT WOULD NOT LOAD. Each record of
+     * these reads well enough on its own; carrying them would write a save
+     * this code then refuses, and the owner's choice would be gone at the
+     * next boot. */
+    uint8_t bad[96];
+    size_t bo = rec(bad, 2, "wifi.gone", false, 2);
+    bo = rec(bad, bo, "wifi.away", true, 2);
+    bad[0] = (uint8_t)(PTW_SAVE_VERSION + 1u); /* a format not yet invented */
+    bad[1] = 2;
+    size_t lb = ptw_save(&t, bad, bo, second, sizeof(second));
+    CHECK_EQ(second[1], 1);
+    bo = rec(bad, 2, "wifi.gone", true, 2);
+    bo = rec(bad, bo, "wifi.gone", false, 3);  /* the same name twice */
+    bad[0] = PTW_SAVE_VERSION;
+    lb = ptw_save(&t, bad, bo, second, sizeof(second));
+    CHECK_EQ(second[1], 1);
+    ptw_state_st one;
+    ptw_reset(&one, 5000);
+    ptw_arm(&one, "wifi.watch", "WATCH");
+    CHECK_EQ(ptw_load(&one, second, lb), 1);
+
+    /* A block with room for the ring's own records and only some of the
+     * kept names: what fits is kept, nothing is written past the end (the
+     * block is exactly that long, for the sanitizer), and it loads. */
+    {
+        const size_t own = ptw_save(&s, NULL, 0, second, sizeof(second));
+        uint8_t keep[96];
+        size_t ko = rec(keep, 2, "wifi.gone", false, 2);     /* 12 bytes */
+        ko = rec(keep, ko, "wifi.long.gone", true, 3);       /* 17 bytes */
+        keep[0] = PTW_SAVE_VERSION;
+        keep[1] = 2;
+        const size_t cap = own + 14u;
+        uint8_t *tight = malloc(cap);
+        const size_t got = ptw_save(&s, keep, ko, tight, cap);
+        CHECK_EQ(got, own + 12u);
+        CHECK_EQ(tight[1], 7);
+        arm_six(&t);
+        CHECK_EQ(ptw_load(&t, tight, got), 6);
+        free(tight);
+    }
+
+    /* KEPT NAMES ARE BOUNDED. A save full of names nobody has any more
+     * cannot grow without limit or push the ring's own records out. */
+    uint8_t big[PTW_SAVE_MAX];
+    size_t o = 2;
+    char id[PTW_ID_MAX + 1];
+    for (unsigned i = 0; i < PTW_SAVE_RECORDS; i++) {
+        snprintf(id, sizeof(id), "gone.for.good.number%02u", i);
+        o = rec(big, o, id, (i & 1u) != 0u, 2);
+    }
+    big[0] = PTW_SAVE_VERSION;
+    big[1] = (uint8_t)PTW_SAVE_RECORDS;
+    arm_six(&t);
+    CHECK_EQ(ptw_load(&t, big, o), 0);
+    const size_t len3 = ptw_save(&t, big, o, second, sizeof(second));
+    CHECK(len3 > 2u && len3 <= PTW_SAVE_MAX, "it fits (%u bytes)", (unsigned)len3);
+    CHECK_EQ(second[1], PTW_SAVE_RECORDS);
+    ptw_state_st u;
+    arm_six(&u);
+    ptw_set_armed(&u, 0, false);
+    ptw_set_period(&u, 5, 4);
+    const size_t len4 = ptw_save(&u, big, o, second, sizeof(second));
+    arm_six(&t);
+    CHECK_EQ(ptw_load(&t, second, len4), 6);
+    CHECK(!on(&t, "wifi.watch"), "the ring's own six are all in it");
+    CHECK_EQ(every(&t, "ble.rival"), 4);
+
+    /* The largest ring there can be, with the longest ids there can be. */
+    ptw_reset(&u, 5000);
+    for (unsigned i = 0; i < PTW_MAX_WATCHES; i++) {
+        snprintf(id, sizeof(id), "a.very.long.lens.id.%03u", i);
+        ptw_arm_every(&u, id, "X", (uint8_t)(1u + (i % PTW_MAX_PERIOD)));
+        if (i % 3u == 0u) {
+            ptw_set_armed(&u, i, false);
+        }
+    }
+    CHECK_EQ(u.n, PTW_MAX_WATCHES);
+    const size_t full = ptw_save(&u, NULL, 0, second, sizeof(second));
+    CHECK(full > 2u && full <= PTW_SAVE_MAX, "a full ring saves (%u bytes)", (unsigned)full);
+    CHECK_EQ(ptw_save(&u, NULL, 0, second, full - 1u), 0);
+    const choice_t want = choice_of(&u);
+    for (unsigned i = 0; i < u.n; i++) {
+        ptw_set_armed(&u, i, true);
+        ptw_set_period(&u, i, 1);
+    }
+    CHECK_EQ(ptw_load(&u, second, full), PTW_MAX_WATCHES);
+    CHECK(same_choice(&u, &want), "and comes back");
+}
+
+static void test_tower_a_save_that_is_not_one_changes_nothing(void)
+{
+    banner("tower: bytes that are not a save change nothing");
+    ptw_state_st s, t;
+    uint8_t good[PTW_SAVE_MAX], b[PTW_SAVE_MAX + 8];
+    const size_t len = tuned_six(&s, good);
+    arm_six(&t);
+    ptw_set_period(&t, 1, 2);
+    const choice_t before = choice_of(&t);
+
+    CHECK_EQ(ptw_load(&t, NULL, len), -1);
+    CHECK_EQ(ptw_load(NULL, good, len), -1);
+    CHECK_EQ(ptw_load(&t, good, 0), -1);
+    CHECK(same_choice(&t, &before), "nothing to read: nothing changed");
+
+    /* Cut short at every length. */
+    unsigned refused = 0, untouched = 0;
+    for (size_t cut = 0; cut < len; cut++) {
+        if (ptw_load(&t, good, cut) == -1) {
+            refused++;
+        }
+        if (same_choice(&t, &before)) {
+            untouched++;
+        }
+    }
+    CHECK_EQ(refused, len);
+    CHECK_EQ(untouched, len);
+    /* The same, from a block that ends where the save does, so that the
+     * sanitizer run sees any read past the last byte it was given. */
+    refused = 0;
+    for (size_t cut = 1; cut <= len; cut++) {
+        uint8_t *exact = malloc(cut);
+        memcpy(exact, good, cut);
+        if (ptw_load(&t, exact, cut) == -1) {
+            refused++;
+        }
+        free(exact);
+    }
+    CHECK_EQ(refused, len - 1u);
+    CHECK(!same_choice(&t, &before), "the whole of it, from an exact block, loads");
+    arm_six(&t);
+    ptw_set_period(&t, 1, 2);
+
+    /* One byte too many. */
+    memcpy(b, good, len);
+    b[len] = 0;
+    CHECK_EQ(ptw_load(&t, b, len + 1u), -1);
+
+    /* Another version, older or newer. */
+    memcpy(b, good, len);
+    b[0] = 2;
+    CHECK_EQ(ptw_load(&t, b, len), -1);
+    b[0] = (uint8_t)(PTW_SAVE_VERSION + 1u);
+    CHECK_EQ(ptw_load(&t, b, len), -1);
+
+    /* A count that is not the number of records. */
+    memcpy(b, good, len);
+    b[1] = 5;
+    CHECK_EQ(ptw_load(&t, b, len), -1);
+    b[1] = 7;
+    CHECK_EQ(ptw_load(&t, b, len), -1);
+    b[1] = (uint8_t)(PTW_SAVE_RECORDS + 1u);
+    CHECK_EQ(ptw_load(&t, b, len), -1);
+
+    /* More records than a save can hold, every one of them well formed. */
+    size_t o = 2;
+    char wid[8];
+    for (unsigned i = 0; i < PTW_SAVE_RECORDS + 1u; i++) {
+        snprintf(wid, sizeof(wid), "w%02u", i);
+        o = rec(b, o, wid, true, 1);
+    }
+    b[0] = PTW_SAVE_VERSION;
+    b[1] = (uint8_t)(PTW_SAVE_RECORDS + 1u);
+    CHECK_EQ(ptw_load(&t, b, o), -1);
+    b[1] = (uint8_t)PTW_SAVE_RECORDS;
+    CHECK_EQ(ptw_load(&t, b, o - 6u), 0);
+
+    /* A name of no length, and one longer than an id can be. */
+    o = 2;
+    b[0] = PTW_SAVE_VERSION;
+    b[1] = 1;
+    b[o++] = 0;
+    b[o++] = 1;
+    b[o++] = 1;
+    CHECK_EQ(ptw_load(&t, b, o), -1);
+    o = 2;
+    b[o++] = (uint8_t)(PTW_ID_MAX + 1u);
+    memset(b + o, 'a', PTW_ID_MAX + 1u);
+    o += PTW_ID_MAX + 1u;
+    b[o++] = 1;
+    b[o++] = 1;
+    CHECK_EQ(ptw_load(&t, b, o), -1);
+
+    /* A name with a byte no id has: a NUL would make "wifi" of "wifi\0x". */
+    o = rec(b, 2, "wifi.watch", true, 1);
+    b[1] = 1;
+    b[2 + 1 + 4] = '\0';
+    CHECK_EQ(ptw_load(&t, b, o), -1);
+    b[2 + 1 + 4] = ' ';
+    CHECK_EQ(ptw_load(&t, b, o), -1);
+    b[2 + 1 + 4] = 0x7f;
+    CHECK_EQ(ptw_load(&t, b, o), -1);
+
+    /* The same name twice: which of the two would be the owner's? */
+    o = rec(b, 2, "wifi.watch", true, 1);
+    o = rec(b, o, "wifi.twin", true, 1);
+    o = rec(b, o, "wifi.watch", false, 2);
+    b[1] = 3;
+    CHECK_EQ(ptw_load(&t, b, o), -1);
+
+    /* Nothing armed in it at all. No ring can be left that way, so no ring
+     * wrote this. */
+    o = rec(b, 2, "wifi.watch", false, 3);
+    o = rec(b, o, "wifi.twin", false, 3);
+    b[1] = 2;
+    CHECK_EQ(ptw_load(&t, b, o), -1);
+
+    CHECK(same_choice(&t, &before), "after all of that, nothing changed");
+
+    /* And the good one still loads, so the refusals above were earned. */
+    CHECK_EQ(ptw_load(&t, good, len), 6);
+
+    CHECK_EQ(ptw_save(NULL, NULL, 0, b, sizeof(b)), 0);
+    CHECK_EQ(ptw_save(&s, NULL, 0, NULL, 64), 0);
+    ptw_state_st empty;
+    ptw_reset(&empty, 5000);
+    CHECK_EQ(ptw_save(&empty, NULL, 0, b, sizeof(b)), 0);
+}
+
+static void test_tower_a_save_cannot_empty_the_ring(void)
+{
+    banner("tower: a save cannot leave the ring watching nothing");
+    ptw_state_st s, t;
+    uint8_t blob[PTW_SAVE_MAX];
+    /* The owner kept only Karma, at every second lap, and slowed Watch. */
+    arm_six(&s);
+    ptw_set_period(&s, (unsigned)ptw_find(&s, "wifi.karma"), 2);
+    ptw_set_period(&s, (unsigned)ptw_find(&s, "wifi.watch"), 3);
+    for (unsigned i = 0; i < s.n; i++) {
+        if (i != (unsigned)ptw_find(&s, "wifi.karma")) {
+            ptw_set_armed(&s, i, false);
+        }
+    }
+    const size_t len = ptw_save(&s, NULL, 0, blob, sizeof(blob));
+    arm_six(&t);
+    CHECK_EQ(ptw_load(&t, blob, len), 6);
+    CHECK(on(&t, "wifi.karma") && !on(&t, "wifi.watch") && !on(&t, "ble.rival"),
+          "one watch alone is a choice, and it is kept");
+
+    /* The same save, into a ring that ships with only Watch on. On the way
+     * from one to the other Karma goes on BEFORE Watch goes off: the other
+     * way round the ring would be empty for a moment, the switching-off
+     * would be refused, and Watch would be left on beside it. */
+    arm_six(&t);
+    for (unsigned i = 1; i < t.n; i++) {
+        ptw_set_armed(&t, i, false);
+    }
+    CHECK_EQ(ptw_load(&t, blob, len), 6);
+    CHECK(on(&t, "wifi.karma") && !on(&t, "wifi.watch"),
+          "the only watch on changes from one to another");
+
+    /* A ring without Karma. Applying the arming would switch every watch
+     * off: the arming is left as shipped, and the periods still apply. */
+    ptw_reset(&t, 5000);
+    ptw_arm(&t, "wifi.watch", "WATCH");
+    ptw_arm(&t, "wifi.census", "CENSUS");
+    const int tw = ptw_arm(&t, "wifi.twin", "TWIN");
+    ptw_set_armed(&t, (unsigned)tw, false);
+    CHECK_EQ(ptw_load(&t, blob, len), 3);
+    CHECK(on(&t, "wifi.watch") && on(&t, "wifi.census") && !on(&t, "wifi.twin"),
+          "the arming it shipped with stands");
+    CHECK_EQ(every(&t, "wifi.watch"), 3);
+
+    /* With a new watch that ships on, the ring is not empty, so the saved
+     * arming does apply and the new watch is what is left. */
+    ptw_reset(&t, 5000);
+    ptw_arm(&t, "wifi.watch", "WATCH");
+    ptw_arm(&t, "wifi.new", "NEW");
+    CHECK_EQ(ptw_load(&t, blob, len), 1);
+    CHECK(!on(&t, "wifi.watch") && on(&t, "wifi.new"), "off stays off beside a new watch");
+}
+
+/* The ring as it ships now: the sixteen of the older firmware, with one
+ * more in the middle of them. */
+static void arm_seventeen(ptw_state_st *s)
+{
+    static const struct { const char *id; uint8_t period; bool on; } k[] = {
+        { "wifi.watch", 1, true },    { "wifi.twin", 1, true },
+        { "wifi.mirage", 1, true },   { "rf.rival", 2, true },
+        { "net.roster", 1, true },    { "wifi.karma", 3, true },
+        { "wifi.harvest", 4, true },  { "wifi.tamper", 4, true },
+        { "wifi.ward", 1, false },    { "wifi.census", 2, true },
+        { "ble.vigil", 3, true },     { "wifi.probe", 2, false },
+        { "wifi.squall", 2, false },  { "mic.whisper", 2, false },
+        { "wifi.sentinel", 3, false }, { "wifi.spectrum", 3, false },
+        { "train.footprint", 4, false },
+    };
+    ptw_reset(s, 5000);
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        const int slot = ptw_arm_every(s, k[i].id, "X", k[i].period);
+        if (!k[i].on) {
+            ptw_set_armed(s, (unsigned)slot, false);
+        }
+    }
+}
+
+static void test_tower_the_older_save_is_carried_over(void)
+{
+    banner("tower: a save kept by position is carried over, once");
+    static const char *const old[16] = {
+        "wifi.watch", "wifi.twin", "wifi.mirage", "rf.rival", "net.roster",
+        "wifi.karma", "wifi.harvest", "wifi.ward", "wifi.census", "ble.vigil",
+        "wifi.probe", "wifi.squall", "mic.whisper", "wifi.sentinel",
+        "wifi.spectrum", "train.footprint",
+    };
+    ptw_state_st s;
+    uint8_t per[PTW_MAX_WATCHES];
+
+    /* An owner who armed all sixteen. */
+    for (unsigned i = 0; i < PTW_MAX_WATCHES; i++) {
+        per[i] = 1;
+    }
+    for (unsigned i = 0; i < 16u; i++) {
+        per[i] = (uint8_t)(1u + (i % PTW_MAX_PERIOD));
+    }
+    arm_seventeen(&s);
+    CHECK_EQ(s.n, 17);
+    CHECK_EQ(ptw_load_v2(&s, 16, 0xFFFFu, per, sizeof(per)), 16);
+    unsigned armed = 0;
+    for (unsigned i = 0; i < 16u; i++) {
+        armed += on(&s, old[i]) ? 1u : 0u;
+        CHECK(every(&s, old[i]) == 1u + (i % PTW_MAX_PERIOD),
+              "%s takes its turn as often as it did (%u)", old[i], every(&s, old[i]));
+    }
+    CHECK_EQ(armed, 16);
+    CHECK(on(&s, "wifi.tamper"), "the watch added since keeps what it shipped with");
+    CHECK_EQ(every(&s, "wifi.tamper"), 4);
+
+    /* POSITION EIGHT USED TO BE WARD. In today's ring it is the new watch,
+     * so a bitmap read against today's order would arm the wrong one. */
+    arm_seventeen(&s);
+    memset(per, 1, sizeof(per));
+    per[7] = 3;
+    CHECK_EQ(ptw_load_v2(&s, 16, (uint16_t)((1u << 0) | (1u << 7)), per, sizeof(per)), 16);
+    CHECK(on(&s, "wifi.watch") && on(&s, "wifi.ward"), "the two that were on");
+    CHECK(!on(&s, "wifi.twin") && !on(&s, "wifi.harvest") && !on(&s, "wifi.census") &&
+          !on(&s, "train.footprint"), "the fourteen that were off");
+    CHECK_EQ(every(&s, "wifi.ward"), 3);
+    CHECK_EQ(every(&s, "wifi.harvest"), 1);
+    CHECK(on(&s, "wifi.tamper"), "the new watch is not Ward's bit");
+    CHECK_EQ(every(&s, "wifi.tamper"), 4);
+
+    /* The last of the sixteen has a bit too. */
+    arm_seventeen(&s);
+    CHECK_EQ(ptw_load_v2(&s, 16, (uint16_t)(1u << 15), NULL, 0), 16);
+    CHECK(on(&s, "train.footprint") && !on(&s, "wifi.watch"), "bit fifteen is Footprint");
+    CHECK_EQ(every(&s, "wifi.karma"), 3);
+
+    /* A save of any other length never meant these sixteen. */
+    arm_seventeen(&s);
+    const choice_t before = choice_of(&s);
+    CHECK_EQ(ptw_load_v2(&s, 15, 0xFFFFu, per, sizeof(per)), -1);
+    CHECK_EQ(ptw_load_v2(&s, 17, 0xFFFFu, per, sizeof(per)), -1);
+    CHECK_EQ(ptw_load_v2(&s, 0, 0xFFFFu, per, sizeof(per)), -1);
+    /* Nor did an empty bitmap: the older firmware could not save one. */
+    CHECK_EQ(ptw_load_v2(&s, 16, 0, per, sizeof(per)), -1);
+    CHECK_EQ(ptw_load_v2(NULL, 16, 0xFFFFu, per, sizeof(per)), -1);
+    CHECK(same_choice(&s, &before), "refused: nothing changed");
+
+    /* A short list of periods: the arming is taken, the missing periods
+     * stay as shipped. */
+    arm_seventeen(&s);
+    per[0] = 4;
+    per[1] = 4;
+    CHECK_EQ(ptw_load_v2(&s, 16, 0xFFFFu, per, 1), 16);
+    CHECK_EQ(every(&s, "wifi.watch"), 4);
+    CHECK_EQ(every(&s, "wifi.twin"), 1);
+    CHECK_EQ(every(&s, "wifi.karma"), 3);
+
+    /* Carried over, then saved by name: the next boot needs no carrying. */
+    arm_seventeen(&s);
+    ptw_load_v2(&s, 16, 0xFFFFu, NULL, 0);
+    uint8_t blob[PTW_SAVE_MAX];
+    const size_t len = ptw_save(&s, NULL, 0, blob, sizeof(blob));
+    const choice_t want = choice_of(&s);
+    arm_seventeen(&s);
+    CHECK_EQ(ptw_load(&s, blob, len), 17);
+    CHECK(same_choice(&s, &want), "seventeen kept by name");
+}
+
 void test_tower(void)
 {
     test_tower_one_watch_can_be_acknowledged();
@@ -1139,7 +1725,12 @@ void test_tower(void)
     /* The ring's own five words are on the glass too. */
     for (int st = PTW_UNKNOWN; st <= PTW_ALARM; st++) {
         CHECK_BAND_WORD(ptw_state_name((ptw_state_t)st));
-    }
+        test_tower_the_choice_is_kept_by_name();
+    test_tower_a_missing_watch_keeps_its_choice();
+    test_tower_a_save_that_is_not_one_changes_nothing();
+    test_tower_a_save_cannot_empty_the_ring();
+    test_tower_the_older_save_is_carried_over();
+}
     test_tower_disarm_keeps_the_latch();
     test_tower_disarm_current_moves_on();
     test_tower_latches_what_it_caught();
