@@ -314,7 +314,8 @@ typedef enum {
  *   KEEP   Once a turn has called it, what is overheard keeps the finding
  *          standing between turns (PRV_NOTE_SUSTAINED) for as long as it
  *          goes on being heard, and every later turn judges it again. A
- *          full turn that does not see it ends it. So does
+ *          full turn that does not see it ends it, and so does a full
+ *          window of a turn that goes on (a lens opened by hand). So does
  *          PRV_SUSTAIN_GRACE_US of heard time with the windows empty - and
  *          not one judgement with them empty, which is what it was at
  *          first: a tenth of the air is heard in bursts, and on the board a
@@ -898,8 +899,8 @@ void prv_turn_end(prv_state_t *s, uint64_t now_us, uint16_t permil_after);
 /* Apply the rule in PRV_NOTE_LEAD to a verdict prv_evaluate just produced.
  * `shown` is the verdict currently on display (or NULL): on a turn that has
  * not yet rebuilt its own evidence, a standing finding stays as it was
- * shown rather than blinking off. Does nothing for an engine never given a
- * turn. */
+ * shown rather than blinking off - for one spam window, not for the whole
+ * turn. Does nothing for an engine never given a turn. */
 void prv_settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
                 prv_verdict_t *v);
 

@@ -612,6 +612,35 @@ static bool hinted(const prv_state_t *s, uint64_t now_us)
     return best >= PRV_HINT_ADDRS && best * 100u >= n * PRV_COHERE_SHARE;
 }
 
+/* A standing finding the windows do not show at this moment: say it again
+ * anyway? For as long as there is a reason to think it is only a moment.
+ *
+ *   SEEN LATELY    One judgement with the windows empty is not the end of
+ *                  it. On a turn it takes a whole window without it, so that
+ *                  a slow attack does not flicker; while overhearing, see
+ *                  PRV_SUSTAIN_GRACE_US.
+ *   STILL JUDGING  A turn starts with its windows empty and needs a whole
+ *                  one to have looked. A finding that blinks off at the
+ *                  start of every turn is one its operator stops believing.
+ *
+ * STILL JUDGING ENDS WITH THE WINDOW, NOT WITH THE TURN. It used to last
+ * until prv_turn_end(), and a lens opened by hand has a turn that does not
+ * end: the first attack stood until somebody left the page, and the second
+ * was never told. */
+static bool still_standing(const prv_state_t *s, const prv_verdict_t *shown,
+                           uint64_t now_us, uint64_t h_now)
+{
+    if (!s->confirmed || !shown || !(shown->families & PRV_FAM_ACTIVE)) {
+        return false;
+    }
+    const uint64_t grace = s->on_turn ? PRV_SPAM_WINDOW_US : PRV_SUSTAIN_GRACE_US;
+    if (h_now >= s->raw_us && (h_now - s->raw_us) < grace) {
+        return true;
+    }
+    return s->on_turn && (now_us < s->turn_us ||
+                          (now_us - s->turn_us) < PRV_SPAM_WINDOW_US);
+}
+
 static void settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
                    prv_verdict_t *v)
 {
@@ -625,37 +654,24 @@ static void settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
         s->raw_us = h_now;
     }
 
-    if (s->on_turn) {
-        if (raw) {
-            /* Its own scan, its own windows: this is the judgement. */
-            s->turn_saw = true;
-            s->confirmed = true;
-        } else if (s->confirmed && shown && (shown->families & PRV_FAM_ACTIVE)) {
-            /* The windows were emptied a moment ago and the turn has not
-             * finished judging. What was being said stays said until it has
-             * (prv_turn_end) - a finding that blinks off at the start of
-             * every turn is one its operator stops believing. */
+    if (!raw) {
+        if (still_standing(s, shown, now_us, h_now)) {
             *v = *shown;
             v->ask_turn = false;
             v->notes = (uint16_t)((v->notes | PRV_NOTE_SUSTAINED) & ~PRV_NOTE_LEAD);
+        } else {
+            s->confirmed = false;
         }
+        return;
+    }
+    if (s->on_turn) {
+        /* Its own scan, its own windows: this is the judgement. */
+        s->turn_saw = true;
+        s->confirmed = true;
         return;
     }
 
     /* Only overhearing. */
-    if (!raw) {
-        if (s->confirmed && shown && (shown->families & PRV_FAM_ACTIVE) &&
-            h_now >= s->raw_us && (h_now - s->raw_us) < PRV_SUSTAIN_GRACE_US) {
-            /* One judgement with the windows empty is not the end of it.
-             * See PRV_SUSTAIN_GRACE_US. */
-            *v = *shown;
-            v->ask_turn = false;
-            v->notes = (uint16_t)((v->notes | PRV_NOTE_SUSTAINED) & ~PRV_NOTE_LEAD);
-            return;
-        }
-        s->confirmed = false;
-        return;
-    }
     if (s->confirmed) {
         v->notes |= PRV_NOTE_SUSTAINED;
         return;

@@ -1963,6 +1963,10 @@ typedef struct {
 static ptw_state_st *g_sim_ring;
 static unsigned g_sim_again_s;
 static unsigned g_sim_episodes, g_sim_second_ms;
+/* Opened by hand, fifteen seconds in - long enough to have met the room, as
+ * on the device - and never asked for the radio back. The ring's own turns
+ * are five seconds. */
+static bool g_sim_by_hand;
 
 static void sim_ring(const prv_verdict_t *v, uint64_t t, uint64_t ts)
 {
@@ -2022,7 +2026,13 @@ static void rival_sim(const sim_room_t *r, uint32_t seed, sim_out_t *o)
     }
     const uint64_t end = t0 + (uint64_t)r->secs * 1000000ull;
     for (uint64_t t = t0; t < end; t += 1000ull) {
-        if (r->lens) { /* the ring */
+        if (r->lens && g_sim_by_hand) {
+            if (!on_turn && t >= t0 + 15000000ull) {
+                prv_turn_begin(&s, t);
+                on_turn = true;
+                o->turns++;
+            }
+        } else if (r->lens) { /* the ring */
             if (!on_turn && ((grab_at && t >= grab_at) || t >= next_regular)) {
                 if (grab_at && t >= grab_at) {
                     o->grabs++;
@@ -2277,6 +2287,126 @@ static void test_rival_a_second_run_is_a_second_attack(void)
     }
     g_sim_ring = NULL;
     g_sim_again_s = 0;
+}
+
+/* OPENED BY HAND, IT HAS TO LET GO BY ITSELF. Found on the device, 2026-12-22:
+ * with the lens open on the glass the first attack was called in a second and
+ * a half, and the second never. A finding was kept until its turn ended, and a
+ * lens opened by hand has a turn that does not end: IN USE stood until
+ * somebody left the page, so the next attack was the one already told. */
+static void test_rival_a_lens_held_open_lets_go(void)
+{
+    banner("rival: opened by hand, an attack that stops is over and the next is new");
+    static const int kinds[] = { SIM_ROTATE_MODELS, SIM_ONE_MODEL, SIM_ONE_ADDRESS };
+    static ptw_state_st ring;
+    g_sim_by_hand = true;
+    g_sim_ring = &ring;
+    for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+        for (uint32_t seed = 1; seed <= 3; seed++) {
+            sim_out_t o;
+
+            /* Two hundred seconds of it, without a break: one attack, and
+             * the finding never wavers. */
+            ptw_reset(&ring, 5000);
+            ptw_arm(&ring, "rf.rival", "Rival");
+            g_sim_episodes = g_sim_second_ms = 0;
+            g_sim_again_s = 0;
+            const sim_room_t one = { 3, 250000, 0, 0, 20, kinds[k], 30, 230, 240,
+                                     true, false };
+            rival_sim(&one, seed * 104729u, &o);
+            CHECK(g_sim_episodes == 1u && o.gaps <= 1u,
+                  "kind %d #%u: one long run is one attack (%u, let go %u times)",
+                  kinds[k], (unsigned)seed, g_sim_episodes, o.gaps);
+            CHECK(o.last_alarm_ms <= 240000u - 1000u,
+                  "kind %d #%u: ten seconds after it stops it is over (last said %u ms)",
+                  kinds[k], (unsigned)seed, o.last_alarm_ms);
+
+            /* Ten seconds on, thirty off, and on again. */
+            ptw_reset(&ring, 5000);
+            ptw_arm(&ring, "rf.rival", "Rival");
+            g_sim_episodes = g_sim_second_ms = 0;
+            g_sim_again_s = 70;
+            const sim_room_t two = { 3, 250000, 0, 0, 20, kinds[k], 30, 40, 90,
+                                     true, false };
+            rival_sim(&two, seed * 104729u, &o);
+            CHECK(g_sim_episodes == 2u, "kind %d #%u: two runs are two attacks (%u)",
+                  kinds[k], (unsigned)seed, g_sim_episodes);
+            CHECK(g_sim_second_ms >= 70000u && g_sim_second_ms <= 74000u,
+                  "kind %d #%u: the second is said %d ms after it began", kinds[k],
+                  (unsigned)seed, (int)g_sim_second_ms - 70000);
+        }
+    }
+    g_sim_by_hand = false;
+    g_sim_ring = NULL;
+    g_sim_again_s = 0;
+}
+
+/* And how long it holds on for, to the judgement: one whole window without
+ * seeing it, counted from the last sighting or from the start of the turn. */
+static void test_rival_how_long_a_finding_is_held(void)
+{
+    banner("rival: a finding is held for one window unseen, no more and no less");
+    static prv_state_t s;
+    prv_verdict_t v, shown;
+    uint8_t alen = 0;
+    memset(&shown, 0, sizeof shown);
+    prv_reset(&s);
+    prv_turn_end(&s, T0, 200);
+
+    /* Called on a turn, then silence on that same turn. */
+    uint64_t t = T0 + 1000000ull, seen = 0, gone = 0;
+    prv_turn_begin(&s, t);
+    for (unsigned n = 0; t < T0 + 20000000ull; t += 50000ull, n++) {
+        if (t < T0 + 6000000ull) {
+            const uint8_t a[6] = { 0x02, 0x52, 0, 0, (uint8_t)n, 0x09 };
+            const uint8_t *p = apple_pair((uint8_t)(1u + n % 14u), &alen);
+            prv_observe_ble_adv(&s, a, NULL, p, alen, -42, t);
+        }
+        prv_evaluate(&s, t, &v);
+        if (v.families & PRV_FAM_ACTIVE) {
+            seen = t;
+        }
+        prv_settle(&s, &shown, t, &v);
+        shown = v;
+        if (seen && !gone && v.band < PRV_BAND_ACTIVE) {
+            gone = t;
+        }
+    }
+    CHECK(seen && gone - seen == PRV_SPAM_WINDOW_US,
+          "on a turn: held %u ms past the last sighting",
+          (unsigned)((gone - seen) / 1000ull));
+
+    /* Called, handed back, and unseen for a second and a half of what is
+     * overheard when the next turn starts. That turn has a window to look
+     * in before the finding may fall. */
+    t += 1000000ull;
+    prv_turn_end(&s, t, 200);
+    s.confirmed = true;
+    s.raw_us = prv_heard_at(&s, t);
+    shown.families = PRV_FAM_ACTIVE;
+    shown.band = PRV_BAND_ACTIVE;
+    const uint64_t begin = t + 7500000ull;
+    prv_turn_begin(&s, begin);
+    gone = 0;
+    for (t = begin; t < begin + 8000000ull && !gone; t += 50000ull) {
+        prv_evaluate(&s, t, &v);
+        prv_settle(&s, &shown, t, &v);
+        shown = v;
+        if (v.band < PRV_BAND_ACTIVE) {
+            gone = t;
+        }
+    }
+    CHECK(gone && gone - begin == PRV_SPAM_WINDOW_US,
+          "a new turn: held %u ms into it", gone ? (unsigned)((gone - begin) / 1000ull) : 0u);
+
+    /* What no turn ever called is not held at all, whatever is on show. */
+    prv_reset(&s);
+    prv_turn_begin(&s, T0);
+    prv_evaluate(&s, T0 + 50000ull, &v);
+    shown.families = PRV_FAM_ACTIVE;
+    shown.band = PRV_BAND_ACTIVE;
+    prv_settle(&s, &shown, T0 + 50000ull, &v);
+    CHECK(v.band < PRV_BAND_ACTIVE, "never called, so not held");
 }
 
 /* HOW SOON, AND HOW SHORT A BURST. Reported from the device, 2026-12-22: an
@@ -2867,6 +2997,8 @@ void test_rival(void)
     test_rival_overheard_spam_gets_a_turn();
     test_rival_a_hint_asks_sooner();
     test_rival_a_second_run_is_a_second_attack();
+    test_rival_a_lens_held_open_lets_go();
+    test_rival_how_long_a_finding_is_held();
     test_rival_a_lead_is_not_an_alarm();
     test_rival_a_room_is_not_churn_when_the_windows_start_empty();
     test_rival_lead_rules();

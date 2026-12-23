@@ -10,6 +10,13 @@ or twice now stops counting two minutes after it was last heard. In a
 replayed quarter of an hour the false reading stood for 132 seconds before
 and none now.
 
+**With "Hacking tools nearby" open, a second attack is told too.** Opened by
+hand, it said "Bluetooth spam" for the first attack and went on saying it
+after the attack had stopped, until you left the page; a second attack was
+then the one it had already told you about, and raised no alert. It now lets
+go about seven seconds after the last of it, and the next attack is a new
+one. The lantern watching by itself was not affected.
+
 ## v4.8.0 - alive in every mood
 
 > [!NOTE]
