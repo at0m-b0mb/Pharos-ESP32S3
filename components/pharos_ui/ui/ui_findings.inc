@@ -152,7 +152,9 @@ static void sight_note(pcat_cat_t cat, ph_conf_t conf, const char *name,
              * outside a drill clears the mark. */
             s_item_drill[i] = ph_drill_owns(drill_in_effect(now),
                                             s_item_drill[i], fresh,
-                                            cat == PCAT_ATTACK);
+                                            cat == PCAT_ATTACK,
+                                            drill_names_its_nets() &&
+                                                ph_attack_names_other_net(name));
             break;
         }
     }
@@ -270,17 +272,6 @@ _Static_assert(ATTACK_QUIET_US == PTW_EPISODE_QUIET_US,
                "the card's STOPPED and the tower's end of an episode must agree");
 static void attack_latch_tick(void)
 {
-    static const struct { const char *id; const char *say; } k_attack[] = {
-        { "wifi.watch",    "someone is deauthing" },
-        { "wifi.mirage",   "fake networks flooding" },
-        { "wifi.karma",    "a radio answering all" },
-        { "wifi.twin",     "an evil twin" },
-        { "wifi.squall",   "the band is jammed" },
-        { "wifi.harvest",  "handshakes being taken" },
-        { "wifi.sentinel", "this site has changed" },
-        { "rf.rival",      "Bluetooth spam" },
-        { "mic.whisper",   "a silent tracking tone" },
-    };
     static uint64_t s_noted_ep_us[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
     static uint32_t s_noted_gen[sizeof(s_tower.w) / sizeof(s_tower.w[0])];
     for (unsigned wi = 0; wi < s_tower.n; wi++) {
@@ -295,13 +286,9 @@ static void attack_latch_tick(void)
         }
         s_noted_ep_us[wi] = w->ep_us;
         s_noted_gen[wi] = s_watch_subject[wi].gen;
-        const char *say = NULL;
-        for (unsigned i = 0; i < sizeof(k_attack) / sizeof(k_attack[0]); i++) {
-            if (strcmp(w->id, k_attack[i].id) == 0) {
-                say = k_attack[i].say;
-                break;
-            }
-        }
+        /* Which checks are attacks, and their words: ph_attack_say(), where
+         * the host suite holds every check to an answer. */
+        const char *say = ph_attack_say(w->id);
         if (!say) {
             continue;
         }

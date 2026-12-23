@@ -294,8 +294,13 @@ static bool k_system_row(unsigned index, struct pharos_lens_row *out)
      * block cannot forget to say so. */
     out->tappable = (index < ROW_EDITABLE_N);
 
+    /* The battery chip is asked only by the two rows that show it. It was
+     * read over I2C for every one of the twenty rows on every repaint. */
     pwr_battery_t b;
-    const bool have_batt = pharos_bsp_battery(&b);
+    memset(&b, 0, sizeof(b));
+    const bool have_batt =
+        (index == ROW_EDITABLE_N + 2 || index == ROW_EDITABLE_N + 3) &&
+        pharos_bsp_battery(&b);
     const esp_app_desc_t *app = esp_app_get_description();
 
     switch (index) {
@@ -703,32 +708,32 @@ static bool k_system_expand(unsigned row, unsigned sub,
     case ROW_ALARM:
     case ROW_VOLUME:
         switch (sub) {
-        case ROW_EDITABLE_N + -5:
+        case 0:
             snprintf(out->left, sizeof(out->left), "codec");
             snprintf(out->right, sizeof(out->right), "%s",
                      pharos_audio_present() ? "ES8311" : "absent");
             out->tone = pharos_audio_present() ? PHAROS_TONE_GOOD
                                                : PHAROS_TONE_BAD;
             return true;
-        case ROW_EDITABLE_N + -4:
+        case 1:
             snprintf(out->left, sizeof(out->left), "state");
             snprintf(out->right, sizeof(out->right), "%s",
                      pharos_audio_enabled() ? "sounding" : "MUTED");
             out->tone = pharos_audio_enabled() ? PHAROS_TONE_GOOD
                                                : PHAROS_TONE_WARN;
             return true;
-        case ROW_EDITABLE_N + -3:
+        case 2:
             snprintf(out->left, sizeof(out->left), "volume");
             snprintf(out->right, sizeof(out->right), "%u%%",
                      (unsigned)pharos_audio_volume());
             out->tone = PHAROS_TONE_NEUTRAL;
             return true;
-        case ROW_EDITABLE_N + -2:
+        case 3:
             snprintf(out->left, sizeof(out->left), "alerts it can play");
             snprintf(out->right, sizeof(out->right), "5");
             out->tone = PHAROS_TONE_DIM;
             return true;
-        case ROW_EDITABLE_N + -1:
+        case 4:
             snprintf(out->left, sizeof(out->left), "remembered");
             snprintf(out->right, sizeof(out->right), "yes");
             out->tone = PHAROS_TONE_DIM;
@@ -752,33 +757,33 @@ static bool k_system_expand(unsigned row, unsigned sub,
 
     case ROW_EDITABLE_N + 0: /* transmit fence */
         switch (sub) {
-        case ROW_EDITABLE_N + -5:
+        case 0:
             snprintf(out->left, sizeof(out->left), "wrap traps linked");
             snprintf(out->right, sizeof(out->right), "%s",
                      s.fence.wrap_linked ? "yes" : "NO");
             out->tone = s.fence.wrap_linked ? PHAROS_TONE_GOOD : PHAROS_TONE_BAD;
             return true;
-        case ROW_EDITABLE_N + -4:
+        case 1:
             snprintf(out->left, sizeof(out->left), "BLE observer only");
             snprintf(out->right, sizeof(out->right), "%s",
                      s.fence.ble_observer_only ? "yes" : "NO");
             out->tone = s.fence.ble_observer_only ? PHAROS_TONE_GOOD
                                                   : PHAROS_TONE_BAD;
             return true;
-        case ROW_EDITABLE_N + -3:
+        case 2:
             snprintf(out->left, sizeof(out->left), "no TX symbol in image");
             snprintf(out->right, sizeof(out->right), "%s",
                      s.fence.tx_symbols_absent ? "yes" : "NO");
             out->tone = s.fence.tx_symbols_absent ? PHAROS_TONE_GOOD
                                                   : PHAROS_TONE_BAD;
             return true;
-        case ROW_EDITABLE_N + -2:
+        case 3:
             snprintf(out->left, sizeof(out->left), "attempts since boot");
             snprintf(out->right, sizeof(out->right), "%u",
                      (unsigned)s.fence.tx_attempts);
             out->tone = s.fence.tx_attempts ? PHAROS_TONE_BAD : PHAROS_TONE_GOOD;
             return true;
-        case ROW_EDITABLE_N + -1:
+        case 4:
             snprintf(out->left, sizeof(out->left), "checked every tick");
             snprintf(out->right, sizeof(out->right), "yes");
             out->tone = PHAROS_TONE_DIM;

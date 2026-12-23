@@ -18,7 +18,7 @@ static bool same_addr(const psg_item_t *it, const uint8_t addr[6])
     return it->has_addr && addr && memcmp(it->addr, addr, 6) == 0;
 }
 
-static int rank(uint8_t cat);
+static int rank(uint8_t cat, uint8_t conf);
 
 /* HOW MUCH AN ENTRY IS WORTH KEEPING, AMONG ITS EQUALS.
  *
@@ -29,6 +29,32 @@ static int rank(uint8_t cat);
 static int standing(bool acked, uint8_t conf)
 {
     return acked ? 0 : 1 + (int)conf;
+}
+
+/* The order a person cares in. Something being DONE to you outranks
+ * something travelling WITH you, which outranks something watching the
+ * place, which outranks hardware that is merely present.
+ *
+ * A tracker sits below cameras while it is only nearby - a tag on a
+ * stranger's keys - and above them once the lens that decides it has graded
+ * it HIGH, which is the one grade "following you" is given. It used to sit
+ * below cameras at any grade, so the front page said "a camera" over a tag
+ * that had crossed three places with its owner, and a full book let a camera
+ * push that tag out. */
+static int rank(uint8_t cat, uint8_t conf)
+{
+    switch (cat) {
+    case PCAT_ATTACK:  return 6;
+    case PCAT_CAMERA:  return 4;
+    case PCAT_DRONE:   return 3;
+    case PCAT_TRACKER: return conf >= (uint8_t)PH_CONF_HIGH ? 5 : 2;
+    case PCAT_TOOL:    return 1;
+    /* Last on purpose. A phone naming the networks it remembers is a fact
+     * about a BYSTANDER, not about the operator, and it must never be the
+     * sentence on the front page while something is actually happening. */
+    case PCAT_LEAK:    return 0;
+    default:           return -1;
+    }
 }
 
 /* DEDUPLICATE ON THE ADDRESS WHERE THERE IS ONE, ON THE NAME WHERE THERE IS
@@ -70,6 +96,7 @@ void psg_reopen(psg_t *b, int index, uint64_t now_us)
     }
     psg_item_t *it = &b->it[index];
     it->acked = false;
+    it->dismissed = false;
     it->alerted_us = 0;
     it->alerted_conf = 0;
     it->first_us = now_us;
@@ -95,6 +122,7 @@ void psg_retire(psg_t *b, int index)
      * A note for real takes that back (an attack's through psg_reopen). A
      * device with an address is never acknowledged, and is not here. */
     it->acked = !it->has_addr || it->cat == (uint8_t)PCAT_ATTACK;
+    it->dismissed = false;
 }
 
 bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
@@ -118,6 +146,23 @@ bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
         psg_item_t *it = &b->it[i];
         if (!psg_match(it, cat, name, addr)) {
             continue;
+        }
+        /* A CLEARED DEVICE THAT WENT AWAY AND CAME BACK IS A NEW VISIT, and
+         * one that is graded worse than when it was cleared is a new fact
+         * (psg_dismiss, psg_age). Asked before the clock below is moved. */
+        if (it->acked && (it->has_addr || it->dismissed) &&
+            it->cat != (uint8_t)PCAT_ATTACK) {
+            const bool back = now_us > it->last_us &&
+                              now_us - it->last_us > PSG_RETURN_US;
+            if (back || conf > (ph_conf_t)it->conf) {
+                it->acked = false;
+                it->dismissed = false;
+                it->alerted_us = 0;
+                it->alerted_conf = 0;
+                if (back) {
+                    it->first_us = now_us;
+                }
+            }
         }
         it->last_us = now_us;
         /* A BETTER GRADE MAY ARRIVE LATER AND MUST BE TAKEN.
@@ -143,7 +188,7 @@ bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
          * are decided by whoever watches the air (psg_reopen), because a
          * flood that keeps raising its peak is ONE episode and must not pop
          * its card back up on every new high. */
-        if (!it->has_addr && it->cat != (uint8_t)PCAT_ATTACK) {
+        if (!it->has_addr && it->cat != (uint8_t)PCAT_ATTACK && !it->dismissed) {
             it->acked = false;
         }
         return false;
@@ -159,16 +204,19 @@ bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
         int victim = -1;
         for (unsigned i = 0; i < b->n; i++) {
             const psg_item_t *c = &b->it[i];
-            if (victim < 0 || rank(c->cat) < rank(b->it[victim].cat) ||
-                (rank(c->cat) == rank(b->it[victim].cat) &&
-                 c->last_us < b->it[victim].last_us)) {
+            const psg_item_t *v0 = victim < 0 ? NULL : &b->it[victim];
+            if (!v0 || rank(c->cat, c->conf) < rank(v0->cat, v0->conf) ||
+                (rank(c->cat, c->conf) == rank(v0->cat, v0->conf) &&
+                 c->last_us < v0->last_us)) {
                 victim = (int)i;
             }
         }
-        if (victim < 0 || rank(cat) < rank(b->it[victim].cat)) {
+        const int mine_rank = rank((uint8_t)cat, (uint8_t)conf);
+        if (victim < 0 ||
+            mine_rank < rank(b->it[victim].cat, b->it[victim].conf)) {
             return false;
         }
-        if (rank(cat) == rank(b->it[victim].cat)) {
+        if (mine_rank == rank(b->it[victim].cat, b->it[victim].conf)) {
             /* AMONG EQUALS, THE SURER ONE STAYS.
              *
              * Refusing every equal thing meant the order of arrival decided
@@ -190,7 +238,7 @@ bool psg_note(psg_t *b, pcat_cat_t cat, ph_conf_t conf, const char *name,
             int low = -1;
             for (unsigned i = 0; i < b->n; i++) {
                 const psg_item_t *c = &b->it[i];
-                if (rank(c->cat) != rank(cat) ||
+                if (rank(c->cat, c->conf) != mine_rank ||
                     standing(c->acked, c->conf) >= mine) {
                     continue;
                 }
@@ -248,30 +296,6 @@ unsigned psg_count(const psg_t *b, pcat_cat_t cat, ph_conf_t filter)
     return n;
 }
 
-/* The order a person cares in. Something being DONE to you outranks
- * something watching the place, which outranks something following you,
- * which outranks hardware that is merely present.
- *
- * Trackers sit below cameras deliberately: a tracker is only alarming once
- * it has been shown to travel with you, and the lens that decides that is
- * the one that reports it - by the time it reaches this book it is either
- * already a FOLLOWING finding or it is a tag on a stranger's keys. */
-static int rank(uint8_t cat)
-{
-    switch (cat) {
-    case PCAT_ATTACK:  return 5;
-    case PCAT_CAMERA:  return 4;
-    case PCAT_DRONE:   return 3;
-    case PCAT_TRACKER: return 2;
-    case PCAT_TOOL:    return 1;
-    /* Last on purpose. A phone naming the networks it remembers is a fact
-     * about a BYSTANDER, not about the operator, and it must never be the
-     * sentence on the front page while something is actually happening. */
-    case PCAT_LEAK:    return 0;
-    default:           return -1;
-    }
-}
-
 void psg_acknowledge(psg_t *b)
 {
     if (!b) {
@@ -284,6 +308,33 @@ void psg_acknowledge(psg_t *b)
          * the way a tracker's address (a device still out there) does. */
         if (!b->it[i].has_addr || b->it[i].cat == (uint8_t)PCAT_ATTACK) {
             b->it[i].acked = true;
+        }
+    }
+}
+
+void psg_dismiss(psg_t *b, int index)
+{
+    if (!b || index < 0 || (unsigned)index >= b->n) {
+        return;
+    }
+    b->it[index].acked = true;
+    b->it[index].dismissed = true;
+}
+
+void psg_age(psg_t *b, uint64_t now_us, uint64_t hearing_since_us)
+{
+    if (!b || !hearing_since_us) {
+        return; /* not listening: nothing can be said to have gone */
+    }
+    for (unsigned i = 0; i < b->n; i++) {
+        psg_item_t *it = &b->it[i];
+        if (it->acked || it->cat == (uint8_t)PCAT_ATTACK) {
+            continue;
+        }
+        const uint64_t from = it->last_us > hearing_since_us ? it->last_us
+                                                             : hearing_since_us;
+        if (now_us > from && now_us - from > PSG_GONE_US) {
+            it->acked = true;
         }
     }
 }
@@ -318,7 +369,7 @@ const psg_item_t *psg_worst(const psg_t *b, ph_conf_t filter)
             best = it;
             continue;
         }
-        const int a = rank(it->cat), c = rank(best->cat);
+        const int a = rank(it->cat, it->conf), c = rank(best->cat, best->conf);
         if (a > c || (a == c && it->last_us > best->last_us)) {
             best = it;
         }

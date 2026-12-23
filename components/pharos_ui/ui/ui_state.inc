@@ -85,6 +85,9 @@ static bool s_tower_on;
 /* The operator paused the ring from its own labelled row: that choice stands
  * until they undo it, unlike a check merely left open (see the idle block). */
 static bool s_ring_paused_by_hand;
+/* When a background watch last asked for the radio and a paused ring could
+ * not give it (ptw_left_open_lead), or 0. */
+static uint64_t s_lead_waiting_us;
 static const char *s_tower_pending; /* lens the rotation wants next */
 static unsigned s_home_sel;         /* which dot the side zones point at */
 static int s_home_tap = -1;         /* a dot touched on the glass, or -1 */
@@ -539,6 +542,9 @@ unsigned pharos_ui_ring_count(void) { return s_tower.n; }
 
 uint32_t pharos_ui_ring_lap_ms(void) { return ptw_lap_ms(&s_tower); }
 bool pharos_ui_ring_running(void) { return s_tower_on; }
+/* What the owner chose, which is not the same thing while a page is open by
+ * hand: any open page holds the ring still, whatever was chosen. */
+bool pharos_ui_ring_chosen(void) { return !s_ring_paused_by_hand; }
 
 /* Hand the radio round the ring.
  *

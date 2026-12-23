@@ -355,6 +355,7 @@ static lv_obj_t *s_zone_main[4];
 static lv_obj_t *s_zone_row[PHAROS_HUD_ROWS];
 static lv_obj_t *s_zone_page[2];
 static lv_obj_t *s_zone_start;
+static lv_obj_t *s_zone_say; /* home: the two lines under the verdict */
 static int s_zones_detail = -1;
 
 static pharos_hud_nav_cb_t s_nav_cb;

@@ -99,7 +99,8 @@ static void member_reading(const pharos_lens_t *l, char *band, unsigned cap,
             snprintf(band, cap, "%s", d.band[0] ? d.band : "listening");
             snprintf(age, agecap, "now");
             const ptw_state_t st = tower_state_of(&d);
-            *level = (st >= PTW_ALARM) ? 3u : (st == PTW_ELEVATED) ? 2u
+            *level = d.deaf ? 2u
+                   : (st >= PTW_ALARM) ? 3u : (st == PTW_ELEVATED) ? 2u
                    : (st == PTW_NOTED) ? 1u : 0u;
             return;
         }

@@ -536,6 +536,11 @@ static void zones_build(lv_obj_t *scr)
      * matters. */
     s_zone_start = mk_zone(scr, 210, 72, 0, 130, nav_event, PHAROS_NAV_SELECT);
     show(s_zone_start, false);
+    /* Home's "tap me" lines: see PH_HOME_SAY_ZONE_Y. Above the edge zones
+     * it overlaps, shown only on home. */
+    s_zone_say = mk_zone(scr, PH_HOME_SAY_ZONE_W, PH_HOME_SAY_ZONE_H, 0,
+                         PH_HOME_SAY_ZONE_Y, nav_event, PHAROS_NAV_SELECT);
+    show(s_zone_say, false);
     /* The live face's action button - above the bottom strip's zone. */
     s_zone_act = mk_zone(scr, 220, 52, 0, PH_LIVE_ACT_Y, nav_event, PHAROS_NAV_ACTION);
     show(s_zone_act, false);

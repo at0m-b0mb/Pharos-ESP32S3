@@ -363,6 +363,8 @@ typedef struct {
     unsigned attack_quiet; /* ...this many seconds ago                */
     bool first_look;       /* not every check has had its first turn  */
     unsigned first_done, first_total;
+    pair_ears_t ears;      /* is the Wi-Fi receiver hearing at all    */
+    uint32_t unheard_ms;   /* ...and for how long it has not          */
 } home_note_t;
 
 /* THE SENTENCE NAMES THE THING.
@@ -406,14 +408,24 @@ static home_note_t home_verdict(struct pharos_hud_home *h, const ptw_summary_t *
                              !attack_live(awi, now) &&
                              note.attack_quiet >= (unsigned)(ATTACK_QUIET_US / 1000000ull) &&
                              sum->alarms == 0;
+            /* A check with no frame clock (a jammed band, a tone, a changed
+             * site) could never read as over. It can now, once its reading
+             * has stayed down for two minutes: ptw_standing_over(). */
+            if (awi >= 0 && sum->alarms == 0 &&
+                ptw_standing_over(&s_tower, (unsigned)awi, now)) {
+                note.attack_stopped = true;
+            }
             if (note.attack_stopped) {
                 /* "ATTACK OVER": eleven letters, the same width as ACT
                  * ON THIS; STOPPED ran into the ring's dots. */
                 h->headline = "ATTACK OVER";
                 h->worst_state = 2u;
                 static uint64_t s_over_logged_us;
-                if (s_over_logged_us != s_tower.w[awi].hostile_us) {
-                    s_over_logged_us = s_tower.w[awi].hostile_us;
+                const uint64_t over_key = s_tower.w[awi].hostile_us
+                                              ? s_tower.w[awi].hostile_us
+                                              : s_tower.w[awi].calm_us;
+                if (s_over_logged_us != over_key) {
+                    s_over_logged_us = over_key;
                     ESP_LOGI(TAG, "attack over: %s, quiet for %u s", worst->name,
                              note.attack_quiet);
                 }
@@ -470,6 +482,31 @@ static home_note_t home_verdict(struct pharos_hud_home *h, const ptw_summary_t *
     if (!s_tower_on && s_tower.n) {
         h->headline = "NOT WATCHING";
         h->worst_state = 2u;
+    } else if (s_tower.n) {
+        /* WATCHING, AND IS THE RECEIVER HEARING?
+         *
+         * Every dot on the ring stays fresh whether or not one frame came
+         * in: the listening checks are judged four times a second on
+         * whatever they were handed, and nothing handed is a quiet room to
+         * them. So a receiver that would not start, or that started and
+         * stopped delivering, read ALL QUIET here, with green dots.
+         *
+         * OFF is a fact about the device and beats the room, exactly as NOT
+         * WATCHING does. SILENT is weaker - an empty place looks the same -
+         * so it only takes the place of the two words that claim the room
+         * was heard, and leaves anything found (Bluetooth still works) where
+         * it is. */
+        note.ears = ears_now(&note.unheard_ms);
+        if (note.ears == PAIR_EARS_OFF) {
+            h->headline = "NOT LISTENING";
+            h->worst_state = 2u;
+        } else if (note.ears == PAIR_EARS_SILENT &&
+                   (strcmp(h->headline, "ALL QUIET") == 0 ||
+                    strcmp(h->headline, "LISTENING") == 0)) {
+            h->headline = "NOTHING HEARD";
+            h->worst_state = 1u;
+            note.first_look = false;
+        }
     }
 
     /* THE COLOUR FOLLOWS THE WORD.
@@ -495,7 +532,9 @@ static home_note_t home_verdict(struct pharos_hud_home *h, const ptw_summary_t *
  * face cannot be calmer than the word under it; see ph_mood_of(). */
 static void home_face(struct pharos_hud_home *h, uint64_t now)
 {
-    const bool watching = !(!s_tower_on && s_tower.n);
+    /* A receiver that is off is the lamp out, whatever the ring is doing. */
+    const bool watching = !(!s_tower_on && s_tower.n) &&
+                          strcmp(h->headline, "NOT LISTENING") != 0;
     const uint32_t up_ms = (uint32_t)(now / 1000ull);
     /* RELIEF. When the verdict drops from a real finding back to quiet,
      * the keeper celebrates for a few seconds - the device noticing the
@@ -548,6 +587,13 @@ static void home_sentence(struct pharos_hud_home *h, const ptw_summary_t *sum,
             snprintf(plain, sizeof(plain), "%.*s, quiet %s", room > 8 ? room : 8, w0->name, q);
         }
     }
+    if (strcmp(h->headline, "NOT LISTENING") == 0) {
+        snprintf(plain, sizeof(plain), "the Wi-Fi receiver is off");
+    } else if (strcmp(h->headline, "NOTHING HEARD") == 0) {
+        char q[16];
+        dur_str(note->unheard_ms / 1000u, q, sizeof q);
+        snprintf(plain, sizeof(plain), "no Wi-Fi in %s of listening", q);
+    }
     h->plain = plain;
 }
 
@@ -567,6 +613,10 @@ static void home_todo(struct pharos_hud_home *h, const ptw_summary_t *sum,
         snprintf(say2, sizeof(say2), "receive-only not proven");
     } else if (!s_tower_on && s_tower.n) {
         snprintf(say2, sizeof(say2), "tap me to start watching");
+    } else if (strcmp(h->headline, "NOT LISTENING") == 0) {
+        snprintf(say2, sizeof(say2), "nothing here is a reading");
+    } else if (strcmp(h->headline, "NOTHING HEARD") == 0) {
+        snprintf(say2, sizeof(say2), "empty air, or my radio");
     } else if (worst && (worst - s_sight.it) < (int)PSG_MAX &&
                s_item_drill[worst - s_sight.it]) {
         snprintf(say2, sizeof(say2), "this is a drill" UI_DOT "all is well");
