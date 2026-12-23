@@ -384,7 +384,8 @@ static bool k_karma_display(struct pharos_lens_display *o)
     o->has_alert = true;
     o->alert = (v.score >= 70u) ? 3u
              : (v.score >= 45u) ? 2u
-             : (v.score >= 20u && !(v.notes & (PK_NOTE_UNHEARD | PK_NOTE_MULTI_SSID))) ? 1u
+             : (v.score >= 20u &&
+                !(v.notes & (PK_NOTE_UNHEARD | PK_NOTE_MULTI_SSID | PK_NOTE_HIDDEN))) ? 1u
              : 0u;
     /* The radio is asked for on the weaker sign too (pk_worth_camping):
      * standing still is how the claim is earned, and it costs nothing to
@@ -418,10 +419,17 @@ static bool k_karma_display(struct pharos_lens_display *o)
     if (v.score >= 45u &&
         (v.suspect[0] | v.suspect[1] | v.suspect[2] | v.suspect[3] |
          v.suspect[4] | v.suspect[5])) {
-        snprintf(o->actor, sizeof(o->actor),
-                 "The radio at %02X:%02X:%02X:%02X:%02X:%02X",
-                 v.suspect[0], v.suspect[1], v.suspect[2], v.suspect[3],
-                 v.suspect[4], v.suspect[5]);
+        if (v.lone_radios) {
+            snprintf(o->actor, sizeof(o->actor),
+                     "%u radios, the loudest at %02X:%02X:%02X:%02X:%02X:%02X",
+                     (unsigned)v.lone_radios, v.suspect[0], v.suspect[1], v.suspect[2],
+                     v.suspect[3], v.suspect[4], v.suspect[5]);
+        } else {
+            snprintf(o->actor, sizeof(o->actor),
+                     "The radio at %02X:%02X:%02X:%02X:%02X:%02X",
+                     v.suspect[0], v.suspect[1], v.suspect[2], v.suspect[3],
+                     v.suspect[4], v.suspect[5]);
+        }
         snprintf(o->target, sizeof(o->target),
                  "Phones asking for saved networks: %u name%s answered",
                  (unsigned)v.answered_ssids, pharos_plural(v.answered_ssids));

@@ -300,6 +300,308 @@ static void karma_bait_round(pk_engine_t *e, const uint8_t bait[6], uint64_t *t)
     }
 }
 
+/* ONE ADDRESS FOR EVERY NAME, reproduced 2026-12-22. Each radio is graded
+ * on its own, so a bait that answers each name from a different address
+ * was six radios that had each answered once: nothing. */
+static void karma_fringe(uint8_t b[6], unsigned k)
+{
+    set_mac(b, 0x02, 0x13, 0x37, 0xA5, 0x00, (uint8_t)(k + 1u));
+}
+
+static void karma_bait_spread(pk_engine_t *e, unsigned n, uint64_t *t)
+{
+    for (unsigned k = 0; k < n; k++) {
+        uint8_t b[6];
+        karma_fringe(b, k);
+        const uint8_t l = (uint8_t)strlen(k_asked[k]);
+        pk_observe_probe(e, k_asked[k], l, *t);
+        pk_observe_response(e, b, k_asked[k], l, -40, 6, *t + 4000ull);
+        *t += 300000ull;
+    }
+}
+
+static void fix_karma_an_address_for_every_name(void)
+{
+    banner("karma: a bait that answers each name from its own address");
+    pk_engine_t e;
+    pk_verdict_t v;
+    uint64_t t = 1000000ull;
+
+    pk_reset(&e);
+    for (unsigned r = 0; r < 3; r++) {
+        karma_bait_spread(&e, 6, &t);
+    }
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.band == PK_BAND_KARMA_LIKELY && v.lone_radios == 6,
+          "six names, six addresses, none of them announcing: %s %u (%u radios)",
+          pk_band_name(v.band), v.score, v.lone_radios);
+    CHECK((v.families & (PK_FAM_BREADTH | PK_FAM_ABSENCE | PK_FAM_ECHO)) ==
+              (PK_FAM_BREADTH | PK_FAM_ABSENCE | PK_FAM_ECHO) &&
+              v.score <= v.raw_score && v.score <= v.ceiling,
+          "for the reasons one radio would be: families 0x%02x, %u of %u (raw %u)", v.families,
+          v.score, v.ceiling, v.raw_score);
+    CHECK(strstr(v.headline, "Several radios") != NULL, "and says so: \"%s\"", v.headline);
+
+    /* Under the ordinary ceiling, like any other claim of "never
+     * announced". */
+    {
+        const pk_context_t part = { .dwell_permil = 600, .bus_yield_permil = 1000 };
+        pk_evaluate(&e, &part, &v);
+        CHECK(v.score == pk_ceiling(&part) && v.raw_score > v.score,
+              "listening six tenths of the time: %u of %u (raw %u)", v.score, v.ceiling,
+              v.raw_score);
+    }
+
+    /* Hopping, it is a reason to stay and listen, not an alarm. */
+    pk_evaluate(&e, &k_hopping, &v);
+    CHECK(v.score <= 44 && pk_worth_camping(&v), "heard in passing: %u, worth camping %d",
+          v.score, (int)pk_worth_camping(&v));
+
+    /* THE TWINS. Two such radios are two radios. */
+    pk_reset(&e);
+    t = 1000000ull;
+    karma_bait_spread(&e, 2, &t);
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.score <= 44 && v.lone_radios == 0, "two of them: %u (%u radios)", v.score,
+          v.lone_radios);
+
+    /* Three far access points on three channels are not one transmitter,
+     * and standing on one channel says nothing about the other two. */
+    pk_reset(&e);
+    t = 1000000ull;
+    for (unsigned k = 0; k < 3; k++) {
+        uint8_t b[6];
+        karma_fringe(b, k);
+        const uint8_t l = (uint8_t)strlen(k_asked[k]);
+        pk_observe_probe(&e, k_asked[k], l, t);
+        pk_observe_response(&e, b, k_asked[k], l, -80, (uint8_t)(1u + 5u * k), t + 4000ull);
+        t += 300000ull;
+    }
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.score <= 44 && v.lone_radios == 0, "three of them on three channels: %u (%u radios)",
+          v.score, v.lone_radios);
+
+    /* Three access points too far away for their beacons to have been heard
+     * yet, each asked for by its own client... */
+    pk_reset(&e);
+    t = 1000000ull;
+    karma_bait_spread(&e, 3, &t);
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.lone_radios == 3, "the premise: three unheard radios, three names (%u)",
+          v.lone_radios);
+    /* ...are access points as soon as they are heard announcing. */
+    for (unsigned k = 0; k < 3; k++) {
+        uint8_t b[6];
+        karma_fringe(b, k);
+        pk_observe_beacon(&e, b, k_asked[k], (uint8_t)strlen(k_asked[k]), -80, 6, t);
+    }
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.score == 0 && v.lone_radios == 0, "once their beacons are heard: %u (%u radios)",
+          v.score, v.lone_radios);
+
+    /* The satellites of one home answering for its one name. */
+    pk_reset(&e);
+    t = 1000000ull;
+    uint8_t home[6];
+    set_mac(home, 0x3C, 0x84, 0x6A, 0x00, 0x20, 0x01);
+    for (unsigned i = 0; i < 20; i++) {
+        pk_observe_beacon(&e, home, "HomeNet_5G", 10, -50, 6, t);
+    }
+    for (unsigned k = 0; k < 5; k++) {
+        uint8_t b[6];
+        karma_fringe(b, k);
+        pk_observe_probe(&e, "HomeNet_5G", 10, t);
+        pk_observe_response(&e, b, "HomeNet_5G", 10, -85, 6, t + 4000ull);
+        t += 300000ull;
+    }
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.score <= 44 && v.lone_radios == 0, "five satellites of one home: %u (%u radios)",
+          v.score, v.lone_radios);
+
+    /* Printers and televisions answering to the one name they all share. */
+    pk_reset(&e);
+    t = 1000000ull;
+    for (unsigned k = 0; k < 5; k++) {
+        uint8_t b[6];
+        karma_fringe(b, k);
+        pk_observe_probe(&e, "DIRECT-", 7, t);
+        pk_observe_response(&e, b, "DIRECT-", 7, -60, 6, t + 4000ull);
+        t += 300000ull;
+    }
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.score <= 44 && v.lone_radios == 0, "five devices, one shared name: %u (%u radios)",
+          v.score, v.lone_radios);
+
+    /* Far access points answering a phone's scan: nobody asked for them by
+     * name, so nothing was echoed. */
+    pk_reset(&e);
+    t = 1000000ull;
+    for (unsigned k = 0; k < 6; k++) {
+        uint8_t b[6];
+        karma_fringe(b, k);
+        pk_observe_probe(&e, NULL, 0, t);
+        pk_observe_response(&e, b, k_asked[k], (uint8_t)strlen(k_asked[k]), -85, 6,
+                            t + 4000ull);
+        t += 300000ull;
+    }
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.score <= 44 && v.lone_radios == 0, "six far radios answering a scan: %u (%u radios)",
+          v.score, v.lone_radios);
+
+    /* And one radio answering to everything is still said to be one. */
+    pk_reset(&e);
+    t = 1000000ull;
+    uint8_t bait[6];
+    set_mac(bait, 0x00, 0x13, 0x37, 0xA5, 0x00, 0x77);
+    karma_bait_round(&e, bait, &t);
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.band == PK_BAND_KARMA_LIKELY && v.lone_radios == 0 &&
+              memcmp(v.suspect, bait, 6) == 0,
+          "one radio, six names: %s %u (%u radios)", pk_band_name(v.band), v.score,
+          v.lone_radios);
+    /* Even beside three others: the stronger case is the one that is made. */
+    for (unsigned k = 0; k < 3; k++) {
+        uint8_t b[6];
+        static const char *const k_more[3] = { "Hotel Lobby", "Gym-Members", "Conference" };
+        karma_fringe(b, k);
+        const uint8_t l = (uint8_t)strlen(k_more[k]);
+        pk_observe_probe(&e, k_more[k], l, t);
+        pk_observe_response(&e, b, k_more[k], l, -60, 6, t + 4000ull);
+        t += 300000ull;
+    }
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.lone_radios == 0 && memcmp(v.suspect, bait, 6) == 0 && v.score >= 90,
+          "that radio beside three others: %u, %u radios", v.score, v.lone_radios);
+
+    /* The one named is the loudest of them: it is the one to walk to. */
+    pk_reset(&e);
+    t = 1000000ull;
+    {
+        static const int8_t k_level[3] = { -70, -40, -60 };
+        uint8_t loud[6];
+        karma_fringe(loud, 1);
+        for (unsigned k = 0; k < 3; k++) {
+            uint8_t b[6];
+            karma_fringe(b, k);
+            const uint8_t l = (uint8_t)strlen(k_asked[k]);
+            pk_observe_probe(&e, k_asked[k], l, t);
+            pk_observe_response(&e, b, k_asked[k], l, k_level[k], 6, t + 4000ull);
+            t += 300000ull;
+        }
+        pk_evaluate(&e, &k_camped, &v);
+        CHECK(v.lone_radios == 3 && memcmp(v.suspect, loud, 6) == 0,
+              "three at -70, -40 and -60: the suspect is ..:%02X (%u radios)", v.suspect[5],
+              v.lone_radios);
+    }
+
+    /* A satellite's "answers for a name another radio announces" may pass
+     * the hopping ceiling. Several radios taken as one may not borrow it. */
+    pk_reset(&e);
+    t = 1000000ull;
+    for (unsigned i = 0; i < 20; i++) {
+        pk_observe_beacon(&e, home, "HomeNet_5G", 10, -50, 6, t);
+    }
+    {
+        uint8_t sat[6];
+        set_mac(sat, 0x3C, 0x84, 0x6A, 0x00, 0x20, 0x02);
+        pk_observe_probe(&e, "HomeNet_5G", 10, t);
+        pk_observe_response(&e, sat, "HomeNet_5G", 10, -85, 6, t + 4000ull);
+        t += 300000ull;
+    }
+    for (unsigned k = 0; k < 3; k++) {
+        uint8_t b[6];
+        karma_fringe(b, k);
+        const uint8_t l = (uint8_t)strlen(k_asked[k + 1u]);
+        pk_observe_probe(&e, k_asked[k + 1u], l, t);
+        pk_observe_response(&e, b, k_asked[k + 1u], l, -60, 6, t + 4000ull);
+        t += 300000ull;
+    }
+    pk_evaluate(&e, &k_hopping, &v);
+    CHECK(v.lone_radios == 3 && v.ceiling == pk_ceiling(&k_hopping) && v.score <= 44,
+          "a satellite and three lone radios, hopping: %u of %u (%u radios)", v.score,
+          v.ceiling, v.lone_radios);
+}
+
+/* THE HIDDEN HALF OF A NETWORK, reproduced 2026-12-22. An access point
+ * whose name is switched off sends beacons with no name in them and answers
+ * when a client asks for it by name: "answers for a name it never
+ * announces", right after being asked, and - where another radio of the
+ * same network does announce it - "a name somebody else announces". 68. */
+static void karma_hidden(pk_engine_t *e, const uint8_t ap[6], const char *const *names,
+                         unsigned n_names, bool zeros, uint64_t *t)
+{
+    static const char k_zeros[11] = { 0 };
+    for (unsigned i = 0; i < 200; i++) {
+        pk_observe_beacon(e, ap, zeros ? k_zeros : NULL, zeros ? 11 : 0, -50, 6, *t);
+        if (i % 25u == 3u) {
+            const char *n = names[(i / 25u) % n_names];
+            pk_observe_probe(e, n, (uint8_t)strlen(n), *t);
+            pk_observe_response(e, ap, n, (uint8_t)strlen(n), -50, 6, *t + 2000ull);
+        }
+        *t += 100000ull;
+    }
+}
+
+static void fix_karma_hidden_sibling(void)
+{
+    banner("karma: the hidden half of a network is not a bait radio");
+    pk_engine_t e;
+    pk_verdict_t v;
+    uint8_t shown[6], hidden[6];
+    set_mac(shown, 0xAC, 0x11, 0x22, 0x00, 0x00, 0x40);
+    set_mac(hidden, 0xAC, 0x11, 0x22, 0x00, 0x00, 0x41);
+    static const char *const k_one[1] = { "Office" };
+
+    for (unsigned zeros = 0; zeros < 2; zeros++) {
+        pk_reset(&e);
+        uint64_t t = 1000000ull;
+        for (unsigned i = 0; i < 50; i++) {
+            pk_observe_beacon(&e, shown, "Office", 6, -50, 6, t);
+        }
+        karma_hidden(&e, hidden, k_one, 1, zeros != 0, &t);
+        pk_evaluate(&e, &k_camped, &v);
+        CHECK(v.score < 45 && (v.notes & PK_NOTE_HIDDEN),
+              "a nameless radio answering for the name its sibling announces (%s): %s %u",
+              zeros ? "name sent as zeros" : "name left out", pk_band_name(v.band), v.score);
+        CHECK(!(v.families & (PK_FAM_ABSENCE | PK_FAM_ECHO)),
+              "not for being hidden or for answering when asked: families 0x%02x", v.families);
+        CHECK(strstr(v.headline, "nameless") != NULL, "and is described: \"%s\"", v.headline);
+
+        /* A bait radio in the same room is not hidden behind it. */
+        uint8_t bait[6];
+        set_mac(bait, 0x00, 0x13, 0x37, 0xA5, 0x00, 0x77);
+        karma_bait_round(&e, bait, &t);
+        pk_evaluate(&e, &k_camped, &v);
+        CHECK(v.band == PK_BAND_KARMA_LIKELY && !(v.notes & PK_NOTE_HIDDEN) &&
+                  memcmp(v.suspect, bait, 6) == 0,
+              "with a bait radio beside it: %s %u (notes 0x%02x)", pk_band_name(v.band),
+              v.score, v.notes);
+    }
+
+    /* On its own it is nothing at all. */
+    pk_reset(&e);
+    uint64_t t = 1000000ull;
+    karma_hidden(&e, hidden, k_one, 1, false, &t);
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.score < 20, "a hidden network alone: %s %u", pk_band_name(v.band), v.score);
+
+    /* THE TWIN. A hidden network has ONE name. A nameless radio that
+     * answers to whatever is asked is the attack with its name switched
+     * off. */
+    pk_reset(&e);
+    t = 1000000ull;
+    karma_hidden(&e, hidden, k_asked, 6, false, &t);
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.band == PK_BAND_KARMA_LIKELY && !(v.notes & PK_NOTE_HIDDEN),
+          "a nameless radio answering to six names: %s %u", pk_band_name(v.band), v.score);
+    pk_reset(&e);
+    t = 1000000ull;
+    karma_hidden(&e, hidden, k_asked, 2, false, &t);
+    pk_evaluate(&e, &k_camped, &v);
+    CHECK(v.score >= 45 && !(v.notes & PK_NOTE_HIDDEN), "and to two: %s %u",
+          pk_band_name(v.band), v.score);
+}
+
 /* SIXTEEN ACCESS POINTS THAT HAVE EACH ANSWERED ONE PROBE filled the table
  * for good, and the radio answering to everything was turned away. */
 static void fix_karma_full_table_of_answerers(void)
@@ -1179,6 +1481,8 @@ void test_fix_names(void)
     fix_probe_short_words();
     fix_karma_bait_that_beacons();
     fix_karma_full_table_of_answerers();
+    fix_karma_an_address_for_every_name();
+    fix_karma_hidden_sibling();
     fix_mirage_fixed_list();
     fix_mirage_dense_places_stay_quiet();
     fix_rival_a_room_of_headphones();
