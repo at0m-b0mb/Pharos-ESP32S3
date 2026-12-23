@@ -30,8 +30,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "pharos_air.h"
 #include "pharos_dot11.h"
 #include "pharos_event.h"
+#include "pharos_frame.h"
 #include "pharos_roster.h"
 #include "pharos_vigil.h"
 #include "pharos_wps.h"
@@ -299,6 +301,146 @@ static void hit_truncation(const uint8_t *b, unsigned n)
     }
 }
 
+/* ---- the frame reader --------------------------------------------------
+ *
+ * pfr_read() is the function the radio callback hands every frame to. It is
+ * driven here three ways: against the reading as the callback used to do it
+ * (the same answer, byte for byte), against what an answer may be whatever
+ * the frame (a name is a clean string, a channel is one a 2.4 GHz access
+ * point can be on, a plate is only ever read off a beacon or a probe
+ * response), and cut short at random places in blocks of exactly the
+ * shorter length.
+ */
+#include "../host/frame_as_it_was.inc"
+#include "../host/frame_any.inc"
+
+static uint32_t rnd32(void) { return (uint32_t)(rnd() >> 16); }
+
+static pair_talk_t s_talk_was, s_talk_now;
+static pwps_seen_t s_seen_was, s_seen_now;
+static uint64_t s_frame_t = 1000000ull;
+static struct {
+    unsigned read, thinned, nothing, wps, tu, name, rsn, eapol, whisper, mfp, csa, sae, bad;
+} g_reach;
+
+static void check_read(const pfr_frame_t *f, unsigned n, uint64_t t)
+{
+    const pharos_ev_dot11_t *d = &f->ev.u.dot11;
+    FCHECK(f->ev.type == PHAROS_EV_DOT11 && f->ev.t_us == t, "not a stamped 802.11 event");
+    FCHECK(d->rssi == 0 && d->channel == 0, "the reader invented a level or a channel");
+    FCHECK(d->ssid_len <= PHAROS_EV_SSID_MAX && d->ssid[d->ssid_len] == '\0' &&
+               strlen(d->ssid) == d->ssid_len,
+           "the name is not a string of the length it says (%u)", (unsigned)d->ssid_len);
+    for (unsigned i = 0; i < d->ssid_len && i < PHAROS_EV_SSID_MAX; i++) {
+        const unsigned char c = (unsigned char)d->ssid[i];
+        FCHECK(c >= 0x20u && c != 0x7Fu, "a control byte 0x%02x in a name", c);
+    }
+    FCHECK(d->ap_channel <= 14u, "an access point on channel %u", (unsigned)d->ap_channel);
+    FCHECK(d->eapol <= 4u, "handshake message %u", (unsigned)d->eapol);
+    const bool advert = d->type == PHAROS_FT_MGMT &&
+                        (d->subtype == PHAROS_ST_BEACON || d->subtype == PHAROS_ST_PROBE_RESP);
+    FCHECK(advert || (d->rsn_flags == 0 && d->ap_channel == 0 && !f->has_wps &&
+                      !(d->flags & PHAROS_DOT11_F_WHISPER)),
+           "posture, a channel, a plate or a whisper off a frame that is not an advertisement");
+    FCHECK(d->type == PHAROS_FT_MGMT || (d->ssid_len == 0 && d->ie_count == 0 &&
+                                         d->sec_flags == 0),
+           "elements read out of a frame that is not management");
+    if (d->type == PHAROS_FT_DATA) {
+        FCHECK(d->frame_len == n - 4u, "a data frame of %u said to be %u", n - 4u,
+               (unsigned)d->frame_len);
+    } else {
+        FCHECK(d->frame_len == 0 && d->eapol == 0, "a size or a handshake off a non-data frame");
+    }
+    FCHECK(!f->has_beacon_tu || (d->type == PHAROS_FT_MGMT && d->subtype == PHAROS_ST_BEACON &&
+                                 n >= 40u),
+           "a beacon interval out of a frame with no room for one");
+    if (f->has_wps) {
+        const pharos_ev_wps_t *w = &f->wps;
+        FCHECK(memcmp(w->bssid, d->a3, 6) == 0, "the plate is about another access point");
+        FCHECK(memchr(w->vendor, 0, sizeof w->vendor) && memchr(w->model, 0, sizeof w->model),
+               "a maker or a model that is not a string");
+    }
+}
+
+static void hit_frame(const uint8_t *b, unsigned n, unsigned long i)
+{
+    s_frame_t += rnd_below(30000u);
+    const uint64_t t = s_frame_t;
+    const bool thin = (i / 4096u) % 2u == 1u;
+    if (i % 16384u == 0u) { /* a new capture forgets the plates it has read */
+        pwps_seen_reset(&s_seen_was);
+        pwps_seen_reset(&s_seen_now);
+    }
+
+    pharos_event_t ev_was, wps_was;
+    bool has_wps_was, has_tu_was;
+    uint16_t tu_was;
+    memset(&ev_was, 0, sizeof ev_was);
+    memset(&wps_was, 0, sizeof wps_was);
+    const int was = frame_as_it_was(thin ? &s_talk_was : NULL, &s_seen_was, b, n, t, &ev_was,
+                                    &wps_was, &has_wps_was, &has_tu_was, &tu_was);
+
+    static pfr_frame_t now;
+    memset(&now, 0x5a, sizeof now);
+    const pfr_ctx_t ctx = { .talk = thin ? &s_talk_now : NULL, .wps_seen = &s_seen_now };
+    const pfr_result_t r = pfr_read(&ctx, b, n, t, &now);
+
+    FCHECK((int)r == was, "the reader says %d where the callback said %d", (int)r, was);
+    if (r == PFR_READ && was == 2) {
+        FCHECK(memcmp(&now.ev, &ev_was, sizeof ev_was) == 0, "the event differs");
+        FCHECK(now.has_wps == has_wps_was &&
+                   (!has_wps_was || memcmp(&now.wps, &wps_was.u.wps, sizeof now.wps) == 0),
+               "the plate differs");
+        FCHECK(now.has_beacon_tu == has_tu_was && (!has_tu_was || now.beacon_tu == tu_was),
+               "the beacon interval differs");
+    }
+    FCHECK(memcmp(&s_talk_was, &s_talk_now, sizeof s_talk_was) == 0, "the thinning drifted");
+    FCHECK(memcmp(&s_seen_was, &s_seen_now, sizeof s_seen_was) == 0,
+           "the list of plates drifted");
+
+    if (r == PFR_READ) {
+        const pharos_ev_dot11_t *d = &now.ev.u.dot11;
+        check_read(&now, n, t);
+        g_reach.read++;
+        g_reach.wps += now.has_wps;
+        g_reach.tu += now.has_beacon_tu;
+        g_reach.name += d->ssid_len != 0;
+        g_reach.rsn += (d->rsn_flags & PHAROS_RSN_F_PRESENT) != 0;
+        g_reach.eapol += d->eapol != 0;
+        g_reach.whisper += (d->flags & PHAROS_DOT11_F_WHISPER) != 0;
+        g_reach.mfp += (d->flags & PHAROS_DOT11_F_MFP_SEEN) != 0;
+        g_reach.csa += (d->sec_flags & PHAROS_SEC_F_CSA) != 0;
+        g_reach.sae += (d->sec_flags & PHAROS_SEC_F_SAE_COMMIT) != 0;
+        g_reach.bad += (d->sec_flags & PHAROS_SEC_F_IE_BAD) != 0;
+    } else if (r == PFR_THINNED) {
+        g_reach.thinned++;
+    } else {
+        FCHECK(r == PFR_NOTHING, "an answer that is none of the three (%d)", (int)r);
+        g_reach.nothing++;
+    }
+
+    /* CUT SHORT, in a block of exactly the shorter length, with a list of
+     * plates and a thinning of its own so the comparison above is not
+     * disturbed. Whatever it says must still be an answer. */
+    static pwps_seen_t seen_cut;
+    static pair_talk_t talk_cut;
+    for (unsigned k = 0; k < 6u && n > 0u; k++) {
+        const unsigned cut = rnd_below(n);
+        uint8_t *part = (uint8_t *)malloc(cut ? cut : 1u);
+        if (!part) {
+            continue;
+        }
+        memcpy(part, b, cut);
+        pwps_seen_reset(&seen_cut);
+        const pfr_ctx_t cctx = { .talk = (k & 1u) ? &talk_cut : NULL, .wps_seen = &seen_cut };
+        static pfr_frame_t f;
+        if (pfr_read(&cctx, part, cut, t, &f) == PFR_READ) {
+            check_read(&f, cut, t);
+        }
+        free(part);
+    }
+}
+
 /* ---- the loop --------------------------------------------------------- */
 
 int main(int argc, char **argv)
@@ -315,11 +457,12 @@ int main(int argc, char **argv)
         g_state = g_seed ? g_seed : 0x9E3779B97F4A7C15ull;
 
         unsigned n;
-        switch (i % 4u) {
+        switch (i % 6u) {
         case 0:  n = gen_mgmt(buf, MAXBUF); break;
         case 1:  n = gen_adv(buf, MAXBUF); break;
         case 2:  n = gen_elements(buf, MAXBUF); break;
-        default: n = gen_noise(buf, MAXBUF); break;
+        case 3:  n = gen_noise(buf, MAXBUF); break;
+        default: n = (unsigned)any_frame(buf, MAXBUF, rnd32); break;
         }
 
         /* EXACTLY-SIZED, ON THE HEAP, FOR EVERY CALL.
@@ -344,11 +487,27 @@ int main(int argc, char **argv)
         hit_ble(exact, n);
         hit_text(exact, n);
         hit_truncation(exact, n);
+        hit_frame(exact, n, i);
 
         free(exact);
     }
 
     printf("%u post-conditions checked, %u failures\n", g_checks, g_fails);
+    printf("  frames: read=%u thinned=%u not-a-frame=%u plates=%u intervals=%u names=%u rsn=%u\n"
+           "          handshakes=%u whispers=%u mic=%u moves=%u sae=%u bad-chains=%u\n",
+           g_reach.read, g_reach.thinned, g_reach.nothing, g_reach.wps, g_reach.tu, g_reach.name,
+           g_reach.rsn, g_reach.eapol, g_reach.whisper, g_reach.mfp, g_reach.csa, g_reach.sae,
+           g_reach.bad);
+    /* A long enough run must have reached every branch of the reader; a
+     * replay of one input need not. */
+    if (iters >= 20000ul &&
+        (!g_reach.read || !g_reach.thinned || !g_reach.nothing || !g_reach.wps || !g_reach.tu ||
+         !g_reach.name || !g_reach.rsn || !g_reach.eapol || !g_reach.whisper || !g_reach.mfp ||
+         !g_reach.csa || !g_reach.sae || !g_reach.bad)) {
+        printf("  WARNING: a branch of the frame reader was never reached - its checks proved "
+               "nothing\n");
+        return 1;
+    }
     if (g_fails) {
         printf("replay a failure with: ./fuzz 1 <seed>\n");
     }

@@ -20,6 +20,7 @@ idf_component_register(
         "pharos_console.c"
         "pharos_dot11.c"
         "pharos_flood.c"
+        "pharos_frame.c"
         "pharos_harvest.c"
         "pharos_karma.c"
         "pharos_locate.c"

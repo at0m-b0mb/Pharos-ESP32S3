@@ -10,7 +10,8 @@
 #   make replay-state SEED=12345   # one verdict stream, likewise
 #   make replay-listen SEED=12345  # one stream to the listeners, likewise
 #
-# There are three harnesses. fuzz.c drives the PARSERS with hostile bytes;
+# There are three harnesses. fuzz.c drives the PARSERS with hostile bytes,
+# the radio callback's frame reader (pfr_read) first among them;
 # fuzz_state.c drives six SCORING ENGINES with hostile event streams and
 # checks that the verdicts stay honest - that no number ever exceeds the
 # ceiling its evidence earned. fuzz_listen.c does the same for every other
@@ -40,12 +41,15 @@ CFLAGS ?= -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
 # does not need to: the parsers are deliberately free of the platform.
 SRCS := fuzz.c \
   $(ROOT)/components/pharos_engine/pharos_dot11.c \
+  $(ROOT)/components/pharos_engine/pharos_frame.c \
+  $(ROOT)/components/pharos_engine/pharos_air.c \
   $(ROOT)/components/pharos_engine/pharos_wps.c \
   $(ROOT)/components/pharos_engine/pharos_vigil.c \
   $(ROOT)/components/pharos_engine/pharos_roster.c
 
 HDRS := $(wildcard $(ROOT)/components/pharos_engine/include/*.h) \
-        $(wildcard $(ROOT)/components/pharos_core/include/*.h)
+        $(wildcard $(ROOT)/components/pharos_core/include/*.h) \
+        $(wildcard ../host/*.inc)
 
 # The scoring engines, for the verdict harness.
 STATE_SRCS := fuzz_state.c \

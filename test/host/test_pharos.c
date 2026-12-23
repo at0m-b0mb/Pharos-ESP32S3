@@ -645,6 +645,7 @@ int main(void)
     test_motion();
     test_roster();
     test_wps();
+    test_frame();
     test_census();
     test_twin();
     test_report();

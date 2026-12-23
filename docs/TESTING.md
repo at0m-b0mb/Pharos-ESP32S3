@@ -53,6 +53,15 @@ output never exceeds the buffer it was given, that cleaning already-clean
 text changes nothing, and that a parser's answer about a truncated frame is
 never richer than its answer about the whole one.
 
+The frame reader, `pfr_read()`, is what the radio's callback hands every
+frame to, so it is driven hardest: with frames built to be right far enough
+in to reach every branch (a real header, the elements this firmware reads,
+lengths that lie, a check sequence that is sometimes missing), cut short at
+random places, and - for as long as `test/host/frame_as_it_was.inc` is kept -
+side by side with the reading as the callback did it before it moved, which
+must give the same event byte for byte. The run prints how often each branch
+was reached and fails if one never was.
+
 The sequence is seeded rather than coverage-guided. The same seed gives the
 same bytes on every machine, so a failure is replayable with one number.
 

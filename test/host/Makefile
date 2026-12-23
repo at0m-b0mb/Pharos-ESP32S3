@@ -47,6 +47,7 @@ SRCS := \
   test_motion.c \
   test_roster.c \
   test_wps.c \
+  test_frame.c \
   test_air.c \
   test_fan.c \
   test_fix_watch.c \
@@ -68,6 +69,7 @@ SRCS := \
   $(ROOT)/components/pharos_engine/pharos_motion.c \
   $(ROOT)/components/pharos_engine/pharos_roster.c \
   $(ROOT)/components/pharos_engine/pharos_wps.c \
+  $(ROOT)/components/pharos_engine/pharos_frame.c \
   $(ROOT)/components/pharos_core/pharos_bus.c \
   $(ROOT)/components/pharos_core/pharos_caps.c \
   $(ROOT)/components/pharos_core/pharos_lens.c \

@@ -28,6 +28,8 @@ Two rules hold the picture together.
 
 **The receive callback has the only hard time budget.** It runs in the Wi-Fi driver's context, so it copies what a detector could need out of the frame (addresses, type, signal, and from the body: the network name, the security it asks for, WPS, the channel it claims, the sign-in handshake's message number) into one fixed-size event, pushes it to a ring and returns. It never allocates, never takes a lock and never touches the screen. The frame itself is not kept. There is no capture buffer anywhere in the firmware.
 
+**The callback does not read the frame itself.** It hands the bytes to one function, `pfr_read()` in `components/pharos_engine/pharos_frame.c`, and keeps what is the radio's own: what the driver said about the frame (level, channel, whether it arrived broken), the counters, and the ring. The reading is the first code to touch bytes a stranger chose, and it used to be four hundred lines inside the callback, in a file that only builds for the board. It now builds on the laptop like every other engine, with a test for each thing the air has taught it and a place in the fuzzer.
+
 **An engine has one writer.** Every `on_event`, whether the lens holds the radio or is only overhearing, runs on the analytics task. So does the background judging of the listeners. The UI task ticks the one lens that holds the radio and reads everyone else's verdict through a snapshot taken under the lens's own lock.
 
 The other tasks are small: a motion sampler, the speaker, the microphone reader while Whisper has its turn, and LVGL's own drawing task.
@@ -54,7 +56,7 @@ Events cross from core 0 to core 1 through single-producer, single-consumer lock
 
 ## 4. Why the engines are pure C
 
-Everything in `components/pharos_engine/` is C11 with no ESP-IDF, no FreeRTOS, no allocation and no floating point: the detectors (`pharos_watch`, `pharos_twin`, `pharos_karma`, `pharos_harvest` and the rest), the things they share (`pharos_dot11`, `pharos_catalogue`, `pharos_skew`, `pharos_attrib`), the findings book (`pharos_sight`), the watchtower's scheduler (`pharos_tower`), the drill generator (`pharos_range`) and the console's command parser.
+Everything in `components/pharos_engine/` is C11 with no ESP-IDF, no FreeRTOS, no allocation and no floating point: the detectors (`pharos_watch`, `pharos_twin`, `pharos_karma`, `pharos_harvest` and the rest), the things they share (`pharos_dot11`, `pharos_frame`, `pharos_catalogue`, `pharos_skew`, `pharos_attrib`), the findings book (`pharos_sight`), the watchtower's scheduler (`pharos_tower`), the drill generator (`pharos_range`) and the console's command parser.
 
 That constraint buys three things:
 
