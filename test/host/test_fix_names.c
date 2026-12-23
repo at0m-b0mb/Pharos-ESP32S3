@@ -662,6 +662,197 @@ static void fix_mirage_dense_places_stay_quiet(void)
     }
 }
 
+/* ==== MORE NAMES THAN THE TABLE HOLDS, reproduced 2026-12-22 =============
+ *
+ * The table holds 128 names and gives up the one heard longest ago. In a
+ * city centre, or a block of flats with a view, a hopping receiver hears
+ * three hundred: by the time it comes back round to channel 1 the names it
+ * met there have been pushed out by the other twelve channels', and every
+ * one of them is "new" again - on every lap, for ever. New names by the
+ * hundred a minute, each heard two or three times before it is pushed out
+ * again: volume and churn, two families, SUSPICIOUS for as long as the
+ * device stays in that street. */
+static void city_name(unsigned i, uint8_t b[6], char name[24])
+{
+    /* Forty makers' prefixes, every address one a maker issued. */
+    b[0] = (uint8_t)(0x10u + 4u * (i % 40u));
+    b[1] = (uint8_t)(0x30u + (i % 40u));
+    b[2] = 0x5c;
+    b[3] = (uint8_t)(i >> 8);
+    b[4] = (uint8_t)i;
+    b[5] = 0x01;
+    snprintf(name, 24, "Flat-%u-wifi", i);
+}
+
+/* `names` honest networks spread over thirteen channels, each beaconing ten
+ * times a second in a full beacon, heard (four beacons in ten) by a
+ * receiver hopping 350 ms a channel for `seconds`. From `flood_at` (0 = never) a tool on channel 6
+ * also invents forty names a second, each sent twice, bare, from made-up
+ * addresses. Returns the highest score after the first minute; *sus counts
+ * judgements at SUSPICIOUS or more after it, *top is the highest band. */
+static unsigned city_run(unsigned names, unsigned seconds, unsigned flood_at, unsigned *sus,
+                         pf_band_t *top)
+{
+    unsigned high = 0, fake = 0;
+    *sus = 0;
+    *top = PF_BAND_QUIET;
+    mirage_begin(77);
+    for (unsigned ms = 0; ms < seconds * 1000u; ms += 10u) {
+        const uint64_t t = 1000000ull + (uint64_t)ms * 1000ull;
+        const unsigned ch = (ms / 350u) % 13u;
+        for (unsigned i = ch; i < names; i += 13u) {
+            /* ...of which a receiver in a crowded band catches about four
+             * in ten: the rest collide, or arrive too faint to decode. */
+            if ((ms / 10u + i) % 10u == 0u && ((ms / 100u) * 7u + i * 13u) % 10u < 4u) {
+                uint8_t b[6];
+                char nm[24];
+                city_name(i, b, nm);
+                mirage_beacon(b, nm, 16, t + i);
+            }
+        }
+        if (flood_at && ms >= flood_at * 1000u && ch == 5u && ms % 50u < 20u) {
+            uint8_t b[6] = { 0x02, 0x66, (uint8_t)(fake >> 16), (uint8_t)(fake >> 8),
+                             (uint8_t)fake, 0x01 };
+            char nm[24];
+            snprintf(nm, sizeof nm, "FREE_%05u", fake);
+            mirage_beacon(b, nm, 3, t + 500u);
+            if (ms % 50u == 10u) {
+                fake++;
+            }
+        }
+        if (ms % 250u == 0u) {
+            mirage_judge(t + 900u);
+            if (ms >= 60000u) {
+                if (g_m.v.score > high) high = g_m.v.score;
+                if (g_m.v.band >= PF_BAND_SUSPICIOUS) (*sus)++;
+                if (g_m.v.band > *top) *top = g_m.v.band;
+            }
+        }
+    }
+    return high;
+}
+
+/* A tool sending a FIXED list of `n` names round and round on channel 6,
+ * each twenty times a second, bare, from made-up addresses, among forty
+ * honest networks; the receiver hops. Returns the highest band in the
+ * third minute: long after the list stopped being news. */
+static pf_band_t list_run(unsigned n, unsigned *high)
+{
+    pf_band_t top = PF_BAND_QUIET;
+    *high = 0;
+    mirage_begin(78);
+    for (unsigned ms = 0; ms < 180000u; ms += 10u) {
+        const uint64_t t = 1000000ull + (uint64_t)ms * 1000ull;
+        const unsigned ch = (ms / 350u) % 13u;
+        for (unsigned i = ch; i < 40u; i += 13u) {
+            if ((ms / 10u + i) % 10u == 0u) {
+                uint8_t b[6];
+                char nm[24];
+                city_name(i, b, nm);
+                mirage_beacon(b, nm, 16, t + i);
+            }
+        }
+        if (ch == 5u) {
+            for (unsigned k = 0; k < n / 5u + 1u; k++) {
+                const unsigned i = ((ms / 10u) * (n / 5u + 1u) + k) % n;
+                uint8_t b[6] = { 0x02, 0x77, 0x00, (uint8_t)(i >> 8), (uint8_t)i, 0x01 };
+                char nm[24];
+                snprintf(nm, sizeof nm, "Listed %03u", i);
+                mirage_beacon(b, nm, 3, t + 600u + k);
+            }
+        }
+        if (ms % 250u == 0u) {
+            mirage_judge(t + 900u);
+            if (ms >= 120000u) {
+                if (g_m.v.band > top) top = g_m.v.band;
+                if (g_m.v.score > *high) *high = g_m.v.score;
+            }
+        }
+    }
+    return top;
+}
+
+static void fix_mirage_more_names_than_the_table(void)
+{
+    banner("mirage: three hundred honest networks are not three hundred new ones a lap");
+    unsigned sus = 0;
+    pf_band_t top;
+
+    unsigned high = city_run(300, 300, 0, &sus, &top);
+    CHECK(sus == 0 && high < 45u,
+          "300 networks, hopping, five minutes: SUSPICIOUS %u times after the first "
+          "minute (highest %u)", sus, high);
+    /* The table says it is full, and that stays said. */
+    CHECK(g_m.v.notes & PF_NOTE_TABLE_FULL, "and the table still says it is full");
+    /* A name that keeps coming back is not one that came and went. */
+    CHECK(!(g_m.v.families & PF_FAM_EPHEMERAL) && g_m.v.ephemeral_permil < 300u,
+          "nor are they names heard once and gone (%u per mille)", g_m.v.ephemeral_permil);
+
+    /* ONE NAME, WATCHED THROUGH IT. Heard five times, pushed out by 128
+     * others, heard again a minute later: not new, and it has six beacons
+     * to its name. Pushed out again and heard eleven minutes later: new,
+     * which is what new means. */
+    {
+        static pf_engine_t e;
+        const uint8_t b[6] = { 0x3c, 0x84, 0x6a, 1, 2, 3 };
+        uint64_t t = 1000000ull;
+        pf_reset(&e);
+        for (int k = 0; k < 5; k++) {
+            pf_observe_ies(&e, b, "TheOne", 6, 16, t += 100000ull);
+        }
+        for (unsigned round = 0; round < 2u; round++) {
+            for (unsigned i = 0; i < PF_MAX_SSIDS; i++) {
+                uint8_t ob[6];
+                char nm[24];
+                city_name(1000u * (round + 1u) + i, ob, nm);
+                pf_observe_ies(&e, ob, nm, (uint8_t)strlen(nm), 16, t += 1000ull);
+            }
+            t += round ? 660000000ull : 60000000ull;
+            const uint32_t before = pf_new_names(&e);
+            pf_observe_ies(&e, b, "TheOne", 6, 16, t);
+            const uint32_t made = pf_new_names(&e) - before;
+            unsigned beacons = 0;
+            for (unsigned i = 0; i < e.n_ssids; i++) {
+                if (e.ssids[i].len == 6 && memcmp(e.ssids[i].name, "TheOne", 6) == 0) {
+                    beacons = e.ssids[i].beacons;
+                }
+            }
+            if (round == 0) {
+                CHECK(made == 0 && beacons == 6,
+                      "pushed out and back a minute later: %u new, %u beacons to its name",
+                      (unsigned)made, beacons);
+            } else {
+                CHECK(made == 1 && beacons == 1,
+                      "pushed out and back eleven minutes later: %u new, %u beacons",
+                      (unsigned)made, beacons);
+            }
+        }
+    }
+
+    /* What 128 could always hold is as it was. */
+    high = city_run(100, 180, 0, &sus, &top);
+    CHECK(sus == 0 && high < 45u, "100 networks, hopping: highest %u", high);
+
+    /* THE TWIN: the same street, and a tool inventing forty names a second
+     * on one channel from the third minute. Names nobody has heard before
+     * are still new. */
+    high = city_run(300, 300, 120, &sus, &top);
+    CHECK(top >= PF_BAND_SUSPICIOUS && sus > 0,
+          "the same street with a flood from the third minute: %s (highest %u)",
+          pf_band_name(top), high);
+
+    /* AND WHAT THE OVERFLOW USED TO CATCH BY ACCIDENT. A fixed list longer
+     * than the table was new on every lap, like the street. It is not new
+     * now - so it has to be seen the way a list that fits is seen. */
+    unsigned h100 = 0, h200 = 0;
+    const pf_band_t b100 = list_run(100, &h100);
+    const pf_band_t b200 = list_run(200, &h200);
+    CHECK(b100 >= PF_BAND_SUSPICIOUS, "a fixed list of 100, in its third minute: %s %u",
+          pf_band_name(b100), h100);
+    CHECK(b200 >= b100, "a fixed list of 200 is seen as one of 100 is: %s %u against %s %u",
+          pf_band_name(b200), h200, pf_band_name(b100), h100);
+}
+
 /* ------------------------------------------------------------------ rival */
 
 #define RT0 20000000ull
@@ -984,6 +1175,7 @@ static void fix_rival_flipper_as_a_keyboard(void)
 
 void test_fix_names(void)
 {
+    fix_mirage_more_names_than_the_table();
     fix_probe_short_words();
     fix_karma_bait_that_beacons();
     fix_karma_full_table_of_answerers();
