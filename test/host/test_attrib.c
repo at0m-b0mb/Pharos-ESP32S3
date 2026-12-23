@@ -165,6 +165,49 @@ static void test_attrib_a_wandering_forgery_is_weak(void)
     CHECK(b.forged_spread > a.forged_spread, "and the spread is reported");
 }
 
+static void test_attrib_a_withdrawn_lead_names_nobody(void)
+{
+    banner("attrib: a lead too weak to act on leaves no name and no number");
+
+    /* One radio in the window, four decibels off a forged level that itself
+     * wanders fifteen: 85 - 32 - 30 = 23, under the 25 a lead needs. Found
+     * by the fuzzer: the verdict said "no lead" and still carried that
+     * radio's address and its percentage - which the page does not print
+     * today, and which the next reader of the structure would have. */
+    pat_engine_t e;
+    pat_reset(&e);
+    uint8_t ap[6];
+    mk(ap, 0xAA);
+    feed(&e, 0xAA, -70, 40);
+    feed(&e, 0xCC, -49, 30);
+    for (unsigned i = 0; i < 16; i++) {
+        pat_observe_forged(&e, (int8_t)((i & 1u) ? -38 : -53), (uint16_t)i,
+                           (uint16_t)(0x2C + i), 7);
+    }
+    pat_verdict_t v;
+    pat_evaluate(&e, ap, &v);
+    static const uint8_t nobody[6] = { 0 };
+    CHECK(!v.have_lead, "23 is not a lead");
+    CHECK(v.candidates == 1, "one radio was in the window, and that is still said (%u)",
+          v.candidates);
+    CHECK(v.confidence == 0, "no lead, no confidence (%u)", v.confidence);
+    CHECK(memcmp(v.lead_mac, nobody, 6) == 0, "and no address");
+
+    /* The twin: a forged level that wanders twelve, and it is a lead. */
+    pat_reset(&e);
+    feed(&e, 0xAA, -70, 40);
+    feed(&e, 0xCC, -49, 30);
+    for (unsigned i = 0; i < 16; i++) {
+        pat_observe_forged(&e, (int8_t)((i & 1u) ? -39 : -51), (uint16_t)i,
+                           (uint16_t)(0x2C + i), 7);
+    }
+    pat_evaluate(&e, ap, &v);
+    uint8_t cc[6];
+    mk(cc, 0xCC);
+    CHECK(v.have_lead && v.confidence >= 25, "29 is a lead (%u)", v.confidence);
+    CHECK(memcmp(v.lead_mac, cc, 6) == 0, "and it names the radio");
+}
+
 static void test_attrib_tools(void)
 {
     banner("attrib: what the attacker is running");
@@ -253,6 +296,7 @@ void test_attrib(void)
     test_attrib_ignores_the_spoofed_address();
     test_attrib_ignores_a_radio_heard_once();
     test_attrib_a_wandering_forgery_is_weak();
+    test_attrib_a_withdrawn_lead_names_nobody();
     test_attrib_tools();
     test_attrib_empty();
 }
