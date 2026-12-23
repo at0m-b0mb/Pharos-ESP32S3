@@ -2409,6 +2409,132 @@ static void test_rival_how_long_a_finding_is_held(void)
     CHECK(v.band < PRV_BAND_ACTIVE, "never called, so not held");
 }
 
+/* A CROWD MUST NOT HIDE AN ATTACK. Found in the simulator, 2026-12-22: with
+ * forty-eight accessories in range and strangers coming and going, spam at
+ * fifty a second was never called from the ring and stood for seconds when the
+ * lens was open, though the same spam at twenty a second was. The crowd held
+ * most of the address table and the spammer pushed itself out of the rest. And
+ * a flood of rotating names was not called there at any speed, because no
+ * radio is most of a crowd. */
+static void test_rival_a_crowd_does_not_hide_an_attack(void)
+{
+    banner("rival: fast spam is called in a crowd, and the crowd alone is not");
+    static const struct { int kind; unsigned hz; const char *what; } spam[] = {
+        { SIM_ROTATE_MODELS, 50, "models, 50 a second" },
+        { SIM_ONE_MODEL,     50, "one model, 50 a second" },
+        { SIM_ONE_MODEL,    100, "one model, 100 a second" },
+        { SIM_NAMES,         20, "names, 20 a second" },
+        { SIM_NAMES,         50, "names, 50 a second" },
+    };
+    g_sim_ring = NULL;
+    g_sim_again_s = 0;
+    for (int hand = 0; hand < 2; hand++) {
+        g_sim_by_hand = (hand != 0);
+        for (uint32_t seed = 1; seed <= 3; seed++) {
+            sim_out_t o;
+            for (unsigned k = 0; k < sizeof spam / sizeof spam[0]; k++) {
+                const sim_room_t r = { 8, 250000, 20, 20, spam[k].hz, spam[k].kind,
+                                       40, 80, 80, true, false };
+                rival_sim(&r, seed * 15485863u, &o);
+                /* Open, it is judged at once. From the ring it waits for a
+                 * turn, as in any room: seconds usually, half a minute at
+                 * worst. */
+                CHECK(o.first_alarm_ms >= 40000u &&
+                      o.first_alarm_ms <= 40000u + (hand ? 5000u : 30000u),
+                      "%s, %s #%u: said %d ms after it began", spam[k].what,
+                      hand ? "by hand" : "the ring", (unsigned)seed,
+                      (int)o.first_alarm_ms - 40000);
+            }
+            const sim_room_t calm = { 8, 250000, 20, 20, 0, 0, 0, 0, 80, true, false };
+            rival_sim(&calm, seed * 15485863u, &o);
+            CHECK(o.alarm == 0u, "nobody spamming, %s #%u: %u false judgements",
+                  hand ? "by hand" : "the ring", (unsigned)seed, o.alarm);
+        }
+    }
+    g_sim_by_hand = false;
+}
+
+/* AND A HALL FULL OF EARBUDS IS NOT SPAM. More accessories than the address
+ * table held were pushed out and came back as new ones, each heard once and
+ * gone, which is what a spammer's addresses look like: the alarm stood for as
+ * long as the hall was full. Judged from half a minute after power-on. Before
+ * that a slow accessory really is new, and heard once a second it can still
+ * look dropped; that is not solved here. */
+static void test_rival_a_hall_of_accessories_is_not_spam(void)
+{
+    banner("rival: ninety slow accessories fit in the table, and once met are not spam");
+    g_sim_ring = NULL;
+    g_sim_again_s = 0;
+    for (int hand = 0; hand < 2; hand++) {
+        g_sim_by_hand = (hand != 0);
+        for (uint32_t seed = 1; seed <= 3; seed++) {
+            sim_out_t o;
+            const sim_room_t hall = { 90, 1100000, 0, 0, 0, 0, 0, 0, 90, true, false };
+            rival_sim(&hall, seed * 15485863u, &o);
+            CHECK(o.last_alarm_ms < 30000u, "%s #%u: still called %u ms after power-on",
+                  hand ? "by hand" : "the ring", (unsigned)seed, o.last_alarm_ms);
+        }
+    }
+    g_sim_by_hand = false;
+}
+
+/* The two shares, to the address. The room is a hall: twenty-five phones heard
+ * all the time at every level, and twenty-five heard once in seven seconds from
+ * the back row, all at one level and with names of their own. Those are known,
+ * so they are nobody's strangers, though they are as seldom heard as a flood's
+ * addresses and there are more of them. */
+static void test_rival_strangers_are_judged_among_strangers(void)
+{
+    banner("rival: one level holding most of the STRANGERS is one radio");
+    static prv_state_t s;
+    static const struct { bool hall; unsigned one_level, elsewhere; bool attack; const char *why; } k[] = {
+        { true,  14, 0, true,  "a hall, and fourteen strangers at one level" },
+        { true,  13, 0, false, "a hall, and thirteen" },
+        { true,  16, 4, true,  "a hall, sixteen of twenty strangers: four fifths" },
+        { true,  16, 5, false, "a hall, sixteen of twenty-one: people walking past" },
+        { true,   0, 0, false, "the hall by itself" },
+        { false, 14, 0, true,  "an empty room and fourteen" },
+        { false, 13, 0, false, "an empty room and thirteen" },
+    };
+    static const char *const names[5] = { "Watch", "Buds", "Tab", "TV", "Band" };
+    for (unsigned c = 0; c < sizeof k / sizeof k[0]; c++) {
+        prv_verdict_t v;
+        uint64_t t = T0;
+        prv_reset(&s);
+        prv_new_room(&s, t);
+        const unsigned n = k[c].one_level + k[c].elsewhere;
+        /* Twenty-one seconds of the room, and the strangers in the last two. */
+        for (unsigned step = 0; step < 2100; step++, t += 10000ull) {
+            if (k[c].hall && step % 2u == 0u) {
+                const unsigned i = (step / 2u) % 25u;
+                const uint8_t a[6] = { 0x5C, 0x20, 0, 0, 0, (uint8_t)i };
+                prv_observe_ble_adv(&s, a, NULL, NULL, 0, (int8_t)(-40 - (int)i * 2), t);
+            }
+            if (k[c].hall && step % 28u == 1u) {
+                const unsigned i = (step / 28u) % 25u;
+                const uint8_t a[6] = { 0x5C, 0x21, 0, 0, 0, (uint8_t)i };
+                prv_observe_ble_adv(&s, a, names[i % 5u], NULL, 0, (int8_t)(-80 - (int)(i % 3u)), t);
+            }
+            if (step >= 1900u && (step - 1900u) % 8u == 3u && (step - 1900u) / 8u < n) {
+                const unsigned i = (step - 1900u) / 8u;
+                const uint8_t a[6] = { 0x02, 0x99, 0, 0, 0, (uint8_t)i };
+                prv_observe_ble_adv(&s, a, NULL, NULL, 0,
+                                    i < k[c].one_level ? (int8_t)-55
+                                    : (int8_t)(-62 - (int)(i - k[c].one_level) * 8), t);
+            }
+        }
+        prv_evaluate(&s, t, &v);
+        CHECK(((v.families & PRV_FAM_ONE_RADIO) != 0) == k[c].attack, "%s: %s", k[c].why,
+              prv_band_name(v.band));
+        if (k[c].attack) {
+            CHECK(v.cohere_addrs == k[c].one_level && v.cohere_rssi == -55,
+                  "%s: that level is the one shown (%u at %d)", k[c].why,
+                  v.cohere_addrs, (int)v.cohere_rssi);
+            CHECK(!(v.notes & PRV_NOTE_MANY_NAMES), "the hall's names are not its names");
+        }
+    }
+}
+
 /* HOW SOON, AND HOW SHORT A BURST. Reported from the device, 2026-12-22: an
  * attack was started and took a while to be said. Asked for only by a full
  * lead and through a scan opened every 100 ms, half of the attacks at ten a
@@ -2999,6 +3125,9 @@ void test_rival(void)
     test_rival_a_second_run_is_a_second_attack();
     test_rival_a_lens_held_open_lets_go();
     test_rival_how_long_a_finding_is_held();
+    test_rival_a_crowd_does_not_hide_an_attack();
+    test_rival_a_hall_of_accessories_is_not_spam();
+    test_rival_strangers_are_judged_among_strangers();
     test_rival_a_lead_is_not_an_alarm();
     test_rival_a_room_is_not_churn_when_the_windows_start_empty();
     test_rival_lead_rules();

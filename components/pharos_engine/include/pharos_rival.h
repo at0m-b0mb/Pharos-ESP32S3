@@ -177,7 +177,14 @@ typedef enum {
  * carrying a pairing payload in the window? Eight in four seconds is not a
  * room with accessories in it. */
 #define PRV_SPAM_ADDRS    8
-#define PRV_PAIR_ADDR_SLOTS 64 /* a cafe fits; evicting a crowd made it all "fresh" */
+/* A CROWD AND A FAST FLOOD HAVE TO FIT TOGETHER. An address counts as thrown
+ * away once it has been quiet for PRV_CHURN_QUIET_US, so it has to still be
+ * here a second later. With 64 slots a room of 48 accessories left sixteen for
+ * the spammer: at fifty a second each was pushed out in two thirds of a
+ * second, none was ever seen to go quiet, and the attack read QUIET - 0 rooms
+ * of 16 in the simulator, 16 of 16 with the same spam at twenty a second. And
+ * a hall that did not fit was itself "fresh" each time it was evicted. */
+#define PRV_PAIR_ADDR_SLOTS 160
 
 /* ---- A CROWD IS NOT A FLOOD --------------------------------------------
  *
@@ -421,9 +428,24 @@ typedef enum {
  * SHARE of what is tracked.
  *
  * This is the same shape as the cap in pharos_flood: a dense city is BUSY, not
- * attacked, and volume alone may never reach the alarm band. */
+ * attacked, and volume alone may never reach the alarm band.
+ *
+ * ...AND THEN THE SAME QUESTION ABOUT STRANGERS ONLY. In a room of fifty
+ * phones no radio can be 60% of what is in view, so a flood of rotating names
+ * there was never called at any speed. But the fifty have been heard before
+ * and a flood's addresses never have (PRV_KNOWN_BITS), so the band is measured
+ * a second time against the addresses heard for the first time and only a few
+ * times since. A seated crowd adds next to nothing to that count, and people
+ * walking past are at every distance.
+ *
+ * NOT "everybody seldom heard", which was tried first: in a hall of slow
+ * advertisers all sitting far away that is most of the hall, at one level, and
+ * the false alarms went up by half. And a LARGER share than of the whole room,
+ * because strangers passing behind a wall arrive at nearly one level too: at
+ * 60% they were called for four times as long as before, at 80% as long. */
 #define PRV_COHERE_SHARE  60   /* percent of tracked addresses, minimum  */
-#define PRV_COHERE_SLOTS  64   /* how many we track at once             */
+#define PRV_STRANGER_SHARE 80  /* percent of the strangers, minimum      */
+#define PRV_COHERE_SLOTS  160  /* how many we track at once             */
 #define PRV_COHERE_MAX_HITS 3  /* heard more often than this: a device  */
 #define PRV_COHERE_WINDOW_US 6000000ull
 
@@ -639,6 +661,8 @@ typedef struct {
      * once or twice; a crowd's devices keep theirs for minutes, so a cafe
      * at similar distances is told apart from one radio by this alone. */
     uint8_t coh_hits[PRV_COHERE_SLOTS];
+    /* Never heard before it was put here: see PRV_COHERE_SHARE. */
+    bool coh_new[PRV_COHERE_SLOTS];
     uint8_t coh_n;
 
     uint32_t coh_name_h[PRV_NAME_SLOTS];

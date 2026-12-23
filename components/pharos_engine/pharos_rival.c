@@ -792,6 +792,7 @@ static void cohere_expire(prv_state_t *s, uint64_t now_us)
             s->coh_rssi[w] = s->coh_rssi[i];
             s->coh_us[w] = s->coh_us[i];
             s->coh_hits[w] = s->coh_hits[i];
+            s->coh_new[w] = s->coh_new[i];
             w++;
         }
     }
@@ -808,11 +809,18 @@ static void cohere_expire(prv_state_t *s, uint64_t now_us)
     s->coh_n_names = (uint8_t)w;
 }
 
-static unsigned cohere_peak(const prv_state_t *s, uint64_t now_us,
-                            int8_t *at_rssi);
+/* One radio wearing many addresses: is it here, and what does it look like? */
+typedef struct {
+    bool found;
+    bool whole_room; /* measured against everybody, not only strangers */
+    unsigned n;      /* addresses at one level ...                     */
+    int8_t rssi;     /* ... and the level                              */
+} prv_one_radio_t;
 
-static void cohere_note(prv_state_t *s, const uint8_t addr[6], const char *name,
-                        int8_t rssi, uint64_t t_us)
+static prv_one_radio_t find_one_radio(const prv_state_t *s, uint64_t now_us);
+
+static void cohere_note(prv_state_t *s, const uint8_t addr[6], bool stranger,
+                        const char *name, int8_t rssi, uint64_t t_us)
 {
     cohere_expire(s, t_us);
 
@@ -840,6 +848,7 @@ static void cohere_note(prv_state_t *s, const uint8_t addr[6], const char *name,
         s->coh_rssi[s->coh_n] = rssi;
         s->coh_us[s->coh_n] = t_us;
         s->coh_hits[s->coh_n] = 1;
+        s->coh_new[s->coh_n] = stranger;
         s->coh_n++;
     }
 
@@ -868,18 +877,11 @@ static void cohere_note(prv_state_t *s, const uint8_t addr[6], const char *name,
      * alone would hold a crowd as a flood for PRV_FLOOD_HOLD_US after the
      * verdict had already stopped calling it one - the screen would disagree
      * with itself, and the stale half would be the alarming one. */
-    {
-        const unsigned peak = cohere_peak(s, t_us, 0);
-        if (peak >= PRV_COHERE_ADDRS && s->coh_n &&
-            peak * 100u >= (unsigned)s->coh_n * PRV_COHERE_SHARE) {
-            s->coh_flood_us = t_us;
-        }
+    if (find_one_radio(s, t_us).found) {
+        s->coh_flood_us = t_us;
     }
 }
 
-/* The densest PRV_COHERE_DB-wide band of levels, and how many addresses sit
- * in it. A sliding window over a small array - forty entries, so the obvious
- * quadratic scan is cheaper than sorting and easier to be sure of. */
 /* COUNTED AT A MOMENT IN TIME, because the table is only COMPACTED on the
  * write path.
  *
@@ -920,36 +922,73 @@ static unsigned cohere_live_names(const prv_state_t *s, uint64_t now_us)
     return n;
 }
 
-static unsigned cohere_peak(const prv_state_t *s, uint64_t now_us,
-                            int8_t *at_rssi)
+/* Heard only a few times, so it can be a flood's: see coh_hits. And, when
+ * only strangers are asked about, never heard before that. */
+static bool coh_counts(const prv_state_t *s, unsigned i, uint64_t now_us,
+                       bool strangers)
 {
-    unsigned best = 0;
+    return coh_fresh(s, i, now_us) && s->coh_hits[i] <= PRV_COHERE_MAX_HITS &&
+           (!strangers || s->coh_new[i]);
+}
+
+/* The densest PRV_COHERE_DB-wide band of levels: how many addresses sit in
+ * it, and where it starts. Counted by level first, because this runs for
+ * every advertisement and comparing each address with every other one stopped
+ * being cheap when the table grew. `of` is how many were counted at all. */
+static unsigned cohere_peak(const prv_state_t *s, uint64_t now_us, bool strangers,
+                            int8_t *at_rssi, unsigned *of)
+{
+    uint8_t at[256 + PRV_COHERE_DB];
+    memset(at, 0, sizeof(at));
+    unsigned total = 0, best = 0;
     int8_t best_r = 0;
     for (unsigned i = 0; i < s->coh_n; i++) {
-        if (!coh_fresh(s, i, now_us) || s->coh_hits[i] > PRV_COHERE_MAX_HITS) {
+        if (coh_counts(s, i, now_us, strangers)) {
+            at[(int)s->coh_rssi[i] + 128]++;
+            total++;
+        }
+    }
+    for (unsigned i = 0; i < s->coh_n; i++) {
+        if (!coh_counts(s, i, now_us, strangers)) {
             continue;
         }
-        const int lo = s->coh_rssi[i];
         unsigned n = 0;
-        for (unsigned j = 0; j < s->coh_n; j++) {
-            /* Only addresses heard a few times: see coh_hits. */
-            if (!coh_fresh(s, j, now_us) || s->coh_hits[j] > PRV_COHERE_MAX_HITS) {
-                continue;
-            }
-            const int d = (int)s->coh_rssi[j] - lo;
-            if (d >= 0 && d < PRV_COHERE_DB) {
-                n++;
-            }
+        for (int d = 0; d < PRV_COHERE_DB; d++) {
+            n += at[(int)s->coh_rssi[i] + 128 + d];
         }
         if (n > best) {
             best = n;
             best_r = s->coh_rssi[i];
         }
     }
-    if (at_rssi) {
-        *at_rssi = best_r;
-    }
+    *at_rssi = best_r;
+    *of = total;
     return best;
+}
+
+/* Large enough AND a large enough share: of the whole room, or failing that
+ * of the strangers in it. See PRV_COHERE_SHARE. */
+static prv_one_radio_t find_one_radio(const prv_state_t *s, uint64_t now_us)
+{
+    prv_one_radio_t r = { false, false, 0, 0 };
+    unsigned seldom = 0;
+    r.n = cohere_peak(s, now_us, false, &r.rssi, &seldom);
+    if (r.n < PRV_COHERE_ADDRS) {
+        return r; /* and strangers are fewer still */
+    }
+    if (r.n * 100u >= cohere_live(s, now_us) * PRV_COHERE_SHARE) {
+        r.found = r.whole_room = true;
+        return r;
+    }
+    int8_t at = 0;
+    unsigned strangers = 0;
+    const unsigned n = cohere_peak(s, now_us, true, &at, &strangers);
+    if (n >= PRV_COHERE_ADDRS && n * 100u >= strangers * PRV_STRANGER_SHARE) {
+        r.found = true;
+        r.n = n;
+        r.rssi = at;
+    }
+    return r;
 }
 
 /* One more thing no settled room does, while only overhearing. */
@@ -997,15 +1036,16 @@ void prv_observe_ble_adv_from(prv_state_t *s, const uint8_t addr[6],
         s->adv_slot = (uint8_t)((s->adv_slot + 1u) % 8u);
         s->adv_distinct[s->adv_slot] = 0;
     }
-    if (!known_before(s, addr_hash(addr), h_us) &&
-        !(s->new_room_until_us && h_us < s->new_room_until_us)) {
+    const bool stranger = !known_before(s, addr_hash(addr), h_us) &&
+                          !(s->new_room_until_us && h_us < s->new_room_until_us);
+    if (stranger) {
         s->adv_distinct[s->adv_slot]++;
         hint_note(s, rssi, t_us);
     }
     s->adv_slot_sec[s->adv_slot] = sec; /* so a stale slot can be told apart */
 
     /* Every advertisement feeds the coherence test, whatever it carries. */
-    cohere_note(s, addr, name, rssi, h_us);
+    cohere_note(s, addr, stranger, name, rssi, h_us);
 
     /* Pairing-popup spam, into a window that slides. Each model carries its
      * own last-seen stamp and the advertisements go into per-second buckets;
@@ -1582,8 +1622,7 @@ typedef struct {
     uint64_t now_us;   /* the wall clock: how long ago it was heard */
     uint64_t h_now;    /* time HEARD: what the spam windows run on  */
     bool flood;        /* one radio is wearing many addresses       */
-    unsigned tight;    /* how many, at one signal level             */
-    int8_t tight_rssi; /* and that level                            */
+    prv_one_radio_t one; /* is it one now, and at what level        */
 } prv_look_t;
 
 static prv_look_t look_at(const prv_state_t *s, uint64_t now_us)
@@ -1593,7 +1632,7 @@ static prv_look_t look_at(const prv_state_t *s, uint64_t now_us)
      * heard, not wall time. See PRV_HEAR_FULL. Device ages below stay on
      * the wall clock - how long ago something was heard is a wall fact. */
     l.h_now = prv_heard_at(s, now_us);
-    l.tight = cohere_peak(s, l.h_now, &l.tight_rssi);
+    l.one = find_one_radio(s, l.h_now);
     l.flood = flood_holding(s, l.h_now);
     return l;
 }
@@ -1919,21 +1958,16 @@ static uint32_t score_flood(uint32_t score, prv_verdict_t *out)
 static uint32_t score_one_radio(const prv_look_t *l, uint32_t score,
                                 prv_verdict_t *out)
 {
-    out->cohere_addrs = (uint8_t)(l->tight > 255u ? 255u : l->tight);
+    out->cohere_addrs = (uint8_t)(l->one.n > 255u ? 255u : l->one.n);
     out->cohere_names = (uint8_t)cohere_live_names(l->s, l->h_now);
-    out->cohere_rssi = l->tight_rssi;
-    if (l->tight < PRV_COHERE_ADDRS) {
-        return score;
-    }
-
-    /* Large enough AND a large enough share of the room. See
-     * PRV_COHERE_SHARE: the count alone fires on a crowd. */
-    const unsigned tracked = cohere_live(l->s, l->h_now);
-    if (!tracked || l->tight * 100u < tracked * PRV_COHERE_SHARE) {
+    out->cohere_rssi = l->one.rssi;
+    if (!l->one.found) {
         /* Busy enough to look like a flood, too spread out to be one.
          * Said out loud rather than dropped: refusing to answer is a
          * different statement from finding nothing. */
-        out->notes |= PRV_NOTE_CROWDED;
+        if (l->one.n >= PRV_COHERE_ADDRS) {
+            out->notes |= PRV_NOTE_CROWDED;
+        }
         return score;
     }
 
@@ -1963,7 +1997,9 @@ static uint32_t score_one_radio(const prv_look_t *l, uint32_t score,
      * this makes the note and the number printed beside it
      * structurally incapable of disagreeing, and it removes a trap
      * for whoever next changes when cohere_note() is called. */
-    if (out->cohere_names >= PRV_COHERE_NAMES) {
+    /* ...and only when that radio is most of the room. The names are not kept
+     * per address, so in a crowd they are the crowd's. */
+    if (l->one.whole_room && out->cohere_names >= PRV_COHERE_NAMES) {
         out->notes |= PRV_NOTE_MANY_NAMES;
         score = at_least(score, 74u);
     }
