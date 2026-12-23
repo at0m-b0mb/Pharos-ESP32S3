@@ -329,9 +329,24 @@ int pp_observe(pp_engine_t *e, const pp_probe_t *p)
 
     if (!dev) {
         if (e->n_devices >= PP_MAX_DEVICES) {
-            return -1;
+            /* See pp_engine_t.displaced. */
+            pp_device_t *silent = NULL, *named = NULL;
+            for (unsigned i = 0; i < e->n_devices; i++) {
+                pp_device_t *c = &e->devices[i];
+                pp_device_t **best = c->n_networks ? &named : &silent;
+                if (!*best || c->last_us < (*best)->last_us) {
+                    *best = c;
+                }
+            }
+            dev = silent ? silent : (p->ssid_len ? named : NULL);
+            if (!dev) {
+                e->refused++;
+                return -1;
+            }
+            e->displaced++;
+        } else {
+            dev = &e->devices[e->n_devices++];
         }
-        dev = &e->devices[e->n_devices++];
         memset(dev, 0, sizeof(*dev));
         dev->in_use = true;
         dev->identities = 1;
