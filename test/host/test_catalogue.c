@@ -469,6 +469,136 @@ static void test_there_is_no_counter_for_what_we_cannot_see(void)
     }
 }
 
+/* THE MAKERS ADDED FROM THE REGISTRY, AND THE ONES THAT LOOK LIKE THEM.
+ *
+ * The table grew from 35 rows to a few hundred in one go, every row cut
+ * from the IEEE registry by registrant. A table that size is where a
+ * confident mistake hides, so the mistakes worth fearing are written down
+ * here as addresses that must NOT match:
+ *
+ *   - a company with nearly the same NAME and a different business. The
+ *     rival project's audit found Sonos speakers filed as plate readers;
+ *     the same trap is open here twice over. "WatchGuard Video" makes body
+ *     cameras and "WatchGuard Technologies" makes firewalls. "Axon
+ *     Enterprise" makes body cameras and "Axon Networks" makes network
+ *     equipment.
+ *   - a company that owns a camera brand and makes a hundred other things.
+ *     Blink belongs to Amazon, and an Echo is not a camera. Only the block
+ *     the registry gives to "Blink by Amazon" may say Blink.
+ *   - a maker in the same family whose product has no lens and no rotors:
+ *     DJI's gimbal company is not DJI's drone company. */
+static const pcat_sig_t *sig_for(uint8_t a, uint8_t b, uint8_t c)
+{
+    const uint8_t mac[6] = { a, b, c, 0x10, 0x20, 0x30 };
+    return pcat_lookup(mac);
+}
+
+static void test_makers_from_the_registry_and_their_lookalikes(void)
+{
+    banner("catalogue: the makers added from the registry, and their look-alikes");
+
+    static const struct {
+        uint8_t oui[3];
+        const char *word;   /* must be in the name on the glass */
+        uint8_t cat, conf;
+    } k_is[] = {
+        { { 0x00, 0xBC, 0x99 }, "Hikvision", PCAT_CAMERA, PH_CONF_HIGH },
+        { { 0x08, 0xED, 0xED }, "Dahua",     PCAT_CAMERA, PH_CONF_HIGH },
+        { { 0x3C, 0xA0, 0x70 }, "Blink",     PCAT_CAMERA, PH_CONF_HIGH },
+        { { 0x00, 0xB4, 0x63 }, "Ring",      PCAT_CAMERA, PH_CONF_MED },
+        { { 0x98, 0x59, 0x49 }, "glasses",   PCAT_CAMERA, PH_CONF_MED },
+        { { 0x38, 0x1D, 0x14 }, "Skydio",    PCAT_DRONE,  PH_CONF_HIGH },
+        { { 0x04, 0xA8, 0x5A }, "DJI",       PCAT_DRONE,  PH_CONF_MED },
+    };
+    for (unsigned i = 0; i < sizeof k_is / sizeof k_is[0]; i++) {
+        const pcat_sig_t *g = sig_for(k_is[i].oui[0], k_is[i].oui[1], k_is[i].oui[2]);
+        CHECK(g != NULL, "%s: its registered block is not in the table", k_is[i].word);
+        if (g) {
+            CHECK(strstr(g->name, k_is[i].word) != NULL,
+                  "%s: the glass would say \"%s\"", k_is[i].word, g->name);
+            CHECK_EQ(g->cat, k_is[i].cat);
+            CHECK_EQ(g->conf, k_is[i].conf);
+        }
+    }
+
+    /* THE BENIGN TWINS. Each of these is a real block, registered to the
+     * company named, and none of them is a camera or a drone. */
+    static const struct {
+        uint8_t oui[3];
+        const char *who;
+    } k_is_not[] = {
+        { { 0x00, 0x01, 0x21 }, "WatchGuard Technologies (firewalls)" },
+        { { 0x00, 0x58, 0x28 }, "Axon Networks (not Axon Enterprise)" },
+        { { 0x78, 0x28, 0xCA }, "Sonos (a speaker)" },
+        { { 0x84, 0x28, 0x59 }, "Amazon Technologies (not Blink)" },
+        { { 0x64, 0x16, 0x66 }, "Nest Labs (thermostats too)" },
+        { { 0x24, 0x91, 0x23 }, "DJI Ronin (a gimbal)" },
+        { { 0x2C, 0x26, 0x17 }, "Oculus VR (a headset)" },
+        { { 0xD4, 0x8A, 0xFC }, "Espressif (this board's maker)" },
+    };
+    for (unsigned i = 0; i < sizeof k_is_not / sizeof k_is_not[0]; i++) {
+        const pcat_sig_t *g =
+            sig_for(k_is_not[i].oui[0], k_is_not[i].oui[1], k_is_not[i].oui[2]);
+        CHECK(g == NULL, "%s was named \"%s\"", k_is_not[i].who, g ? g->name : "");
+    }
+}
+
+/* A LARGE TABLE HAS ITS OWN WAYS TO BE WRONG. Three, asserted over every
+ * row so that the next two hundred rows are held to them as well. */
+static void test_a_large_table_keeps_its_own_rules(void)
+{
+    banner("catalogue: no block twice, a hedged grade has a hedged name, "
+           "a drone can be found");
+
+    unsigned n = 0;
+    const pcat_sig_t *t = pcat_table(&n);
+
+    /* The table is what a rival would be measured by, so its size is a
+     * claim too: more than two hundred blocks, every one from the registry. */
+    CHECK(n >= 200u, "the table holds %u blocks", n);
+
+    unsigned drones = 0;
+    for (unsigned i = 0; i < n; i++) {
+        /* NO BLOCK TWICE. The lookup returns the first match, so a second
+         * row for the same three bytes can never be reached - and if the
+         * two rows disagree, which one is on the glass depends on the order
+         * of a list nobody reads in order. */
+        for (unsigned j = i + 1u; j < n; j++) {
+            CHECK(memcmp(t[i].oui, t[j].oui, 3) != 0,
+                  "%02X:%02X:%02X is listed twice, as \"%s\" and \"%s\"",
+                  t[i].oui[0], t[i].oui[1], t[i].oui[2], t[i].name, t[j].name);
+        }
+
+        /* A HEDGED GRADE HAS A HEDGED NAME. MEDIUM means the block is right
+         * and the product is an inference. The grade is a number on a
+         * detail page; the name is what is read. So the doubt has to be in
+         * the words: a question mark, or "kit" where the honest claim is
+         * "part of a security installation" and not "a camera". */
+        if (t[i].conf == PH_CONF_MED) {
+            const size_t len = strlen(t[i].name);
+            const bool asks = strchr(t[i].name, '?') != NULL;
+            const bool kit = len >= 4u && strcmp(t[i].name + len - 4u, " kit") == 0;
+            CHECK(asks || kit, "\"%s\" is graded MEDIUM and says it flatly",
+                  t[i].name);
+        }
+        /* ...and a certain grade does not ask. */
+        if (t[i].conf == PH_CONF_HIGH) {
+            CHECK(strchr(t[i].name, '?') == NULL,
+                  "\"%s\" is graded HIGH and its name doubts itself", t[i].name);
+        }
+        if (t[i].cat == PCAT_DRONE) {
+            drones++;
+        }
+    }
+
+    /* EVERY CATEGORY ON THE FRONT PAGE MUST HAVE SOMETHING THAT CAN FILL
+     * IT. The skimmer counter was removed for reading a zero it could never
+     * leave; the DRONES counter was the same thing with a better excuse,
+     * because nothing in this firmware could ever put a drone in it. A
+     * drone maker's registered block can. */
+    CHECK(drones > 0u, "nothing in the table can ever fill the DRONES counter");
+}
+
 /* A DEVICE FIND CAN BE CLEARED, COMES BACK, AND STOPS BEING THE HEADLINE.
  *
  * "Flipper Zero, 3h ago / WORTH A LOOK" stayed on the front page for the
@@ -645,6 +775,8 @@ void test_catalogue(void)
     test_a_rehearsals_finds_leave_the_lists();
     test_there_is_no_counter_for_what_we_cannot_see();
     test_no_row_claims_our_own_chip();
+    test_makers_from_the_registry_and_their_lookalikes();
+    test_a_large_table_keeps_its_own_rules();
     test_every_grade_is_legal_for_its_source();
     test_a_randomised_address_matches_nothing();
     test_the_book_counts_things_not_frames();

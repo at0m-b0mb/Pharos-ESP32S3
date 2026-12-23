@@ -1690,7 +1690,7 @@ const char *ph_todo_for(int cat)
     case PCAT_ATTACK:  return "stay off Wi-Fi here";
     case PCAT_TRACKER: return "check bags and coat";
     case PCAT_CAMERA:  return "you may be recorded";
-    case PCAT_DRONE:   return "a drone is overhead";
+    case PCAT_DRONE:   return "a drone may be near";
     case PCAT_TOOL:    return "keep your phone locked";
     case PCAT_LEAK:    return "a phone is oversharing";
     default:           return "worth a closer look";
@@ -2088,8 +2088,10 @@ const char *ph_explain_for(int cat)
         return "A surveillance camera or sensor is fixed to this place. "
                "Assume you are recorded.";
     case PCAT_DRONE:
-        return "A drone is broadcasting Remote ID nearby. It may be "
-               "filming; its pilot is close.";
+        /* Found by the maker of its radio (pharos_catalogue.c): it may
+         * be the aircraft or the controller, in the air or in a bag. */
+        return "A radio from a drone maker is near: the drone or its "
+               "controller. It may film, and its pilot is close.";
     case PCAT_TOOL:
         return "Someone nearby carries hacking gear. Lock your phone, and "
                "turn Bluetooth off if unsure.";

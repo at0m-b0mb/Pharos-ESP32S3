@@ -373,9 +373,13 @@ Flipper, rogue-AP box, cable implant, Pwnagotchi and deauther are filed as `HACK
 
 A tag can also state the opposite: that its owner is beside it (the short Find My message, or the near-owner bit of the standard unwanted-tracking advert). Such a tag is your own AirTag, the earbuds you are wearing, or a companion's. It is listed with its places and filed as nearby, and it is held at `SEEN`. Only the statement itself is believed, and one advert without it removes the allowance for that address for good. A planted tag cannot use this: away from its owner it switches to the separated message by itself.
 
-### Cameras and surveillance equipment (the catalogue)
+### Cameras, glasses and drones (the catalogue)
 
 These are **manufacturer address-prefix matches**: the first three bytes of a Wi-Fi address, checked against the IEEE registry. A match says who registered the address block. It does not say the unit is recording, and the source is explicit that it is never evidence of wrongdoing.
+
+The table holds 255 blocks, 235 under CAMERAS and 20 under DRONES. Every row was cut from the registry by registrant, and `tools/check_catalogue.py` re-checks every row against the live registry.
+
+**Cameras and surveillance equipment**
 
 | Name | Grade | Prefixes |
 |---|---|---|
@@ -388,15 +392,58 @@ These are **manufacturer address-prefix matches**: the first three bytes of a Wi
 | Wyze camera | HIGH | 5 |
 | Reolink camera | HIGH | 1 |
 | Axis camera | HIGH | 4 |
+| Hikvision camera | HIGH | 87 |
+| Dahua camera | HIGH | 32 |
+| Uniview camera | HIGH | 5 |
+| Tiandy camera | HIGH | 3 |
+| Hanwha camera | HIGH | 2 |
+| Vivotek camera | HIGH | 1 |
+| Mobotix camera | HIGH | 1 |
+| i-PRO camera | HIGH | 1 |
+| INSTAR camera | HIGH | 1 |
+| Amcrest camera | HIGH | 3 |
+| Lorex camera | HIGH | 1 |
+| Swann camera | HIGH | 1 |
+| Blink camera | HIGH | 6 |
+| YI camera | HIGH | 1 |
+| GoPro camera | HIGH | 8 |
+| Insta360 camera | HIGH | 1 |
+| DJI Osmo camera | HIGH | 2 |
+| Pro-Vision camera | HIGH | 1 |
+| 70mai dash camera | HIGH | 2 |
+| BlackVue dash camera | HIGH | 1 |
+| Thinkware dash camera | HIGH | 1 |
 | ShotSpotter sensor | HIGH | 1 (an acoustic sensor, counted under CAMERAS) |
-| GoPro camera | HIGH | 3 |
 | Genetec security kit | MEDIUM | 2 |
-| Meta device, glasses? | MEDIUM | 7 |
+| Meta device, glasses? | MEDIUM | 13 |
+| Ring device, camera? | MEDIUM | 13 |
+| EZVIZ device, camera? | MEDIUM | 16 |
+| Rhombus security kit | MEDIUM | 1 |
+| Avigilon security kit | MEDIUM | 1 |
+| Bosch security kit | MEDIUM | 2 |
+| SimpliSafe security kit | MEDIUM | 1 |
+| Neology plate reader? | MEDIUM | 1 |
+| Luxottica glasses, camera? | MEDIUM | 3 |
+| Vuzix glasses, camera? | MEDIUM | 1 |
+| Snap device, glasses? | MEDIUM | 1 |
 
-HIGH means the block belongs to a company that makes essentially one kind of thing. MEDIUM means the block is right and the product is an inference. Three limits matter:
+A "camera" from a company that also sells recorders may be the recorder. Dash cameras, action cameras and camera glasses are counted here too: the name on the glass says which.
+
+**Drones**
+
+| Name | Grade | Prefixes |
+|---|---|---|
+| Skydio drone | HIGH | 1 |
+| DJI device, drone? | MEDIUM | 14 |
+| Parrot device, drone? | MEDIUM | 5 |
+
+A drone is named by the maker of its radio and by nothing else. Pharos does not decode Remote ID, so it has no serial number, height or pilot position, and the card says only that a radio from a drone maker is near: the aircraft or its controller, flying or not. Many drones talk to their controller on a link that is not Wi-Fi and will not be heard at all.
+
+HIGH means the block belongs to a company that makes essentially one kind of thing. MEDIUM means the block is right and the product is an inference, and the name says so with a question mark or the word "kit". Four limits matter:
 
 - Only two detectors offer addresses to the catalogue: Census (access points it has graded) and Probe (devices sending probe requests; off by default). Bluetooth advertisers are not offered to it.
 - A randomised address never matches, so a device using one is missed.
+- A company that owns a camera brand and makes many other things on the same blocks is left out (Amazon, Google, TP-Link, Anker), so its cameras are not named. Blink is matched only on the blocks registered to Blink.
 - A camera from a maker not in the table is not named here. Roster's `UPLOADING` test is the only thing that speaks to it.
 
 ### Makers and classes (Roster)
@@ -414,7 +461,7 @@ Each of these is stated in the source.
 - **Bluetooth Classic.** Only Low Energy adverts are heard. The serial modules found in real card skimmers are Classic, which is why there is no skimmer category and a serial bridge is never called one.
 - **Sub-GHz, NFC, infrared, iButton, cellular, LoRa.** No receiver for any of them. A Flipper using those radios is silent here.
 - **Anything not transmitting.** A device that is switched off, in a shielded bag, or purely listening (a passive handshake sniffer, a camera recording to a card) gives nothing to hear.
-- **Drones.** There is a `DRONE` card and a DRONES tally, and a Remote ID decoder is being written, but it is **not yet** part of the firmware or connected to either radio. Nothing can raise a drone finding today. Even once wired it would only see aircraft that broadcast Remote ID.
+- **Drones, mostly.** A drone is found only by the maker of its Wi-Fi radio (three makers; see the catalogue above), and only when that radio is an access point Census has graded or a device Probe has heard. A drone on its maker's own long-range link, or from any other maker, raises nothing. A Remote ID decoder is being written and is **not yet** part of the firmware, so Pharos reads no serial number, height or pilot position.
 - **Renamed or re-addressed hardware.** Name matches fail on a rename; prefix matches fail on a randomised address.
 - **A careful evil twin.** Same settings, same channel, synchronised clock: Twin has nothing left to measure.
 - **Sound above about 22 kHz**, and anything near 21 kHz is at the edge of the microphone.

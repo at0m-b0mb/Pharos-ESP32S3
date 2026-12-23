@@ -1461,6 +1461,22 @@ static void test_the_keeper_says_something_useful(void)
         CHECK(ph_cat_level(c) >= 1u && ph_cat_level(c) <= 3u, "cat %d level", c);
         CHECK(ph_cat_kicker(c)[0], "cat %d kicker", c);
     }
+    /* A DRONE IS FOUND BY THE MAKER OF ITS RADIO, AND THE WORDS SAY NO MORE
+     * THAN THAT. The card said "a drone is overhead" and "broadcasting
+     * Remote ID" for a category nothing could fill. What fills it now is an
+     * address block registered to a drone maker: the aircraft, or the
+     * controller in somebody's hands, on the ground or in the air. Nothing
+     * in this firmware decodes Remote ID, so nothing may say it heard one. */
+    CHECK(strstr(ph_todo_for(PCAT_DRONE), "overhead") == NULL,
+          "\"%s\" says where a drone is, and nothing measured that",
+          ph_todo_for(PCAT_DRONE));
+    CHECK(strstr(ph_explain_for(PCAT_DRONE), "Remote ID") == NULL,
+          "the drone card claims a Remote ID broadcast nothing here decodes");
+    CHECK(strstr(ph_explain_for(PCAT_DRONE), "controller") != NULL,
+          "the drone card does not say it may be the controller");
+    /* The twin: a camera's words are about a camera and are left alone. */
+    CHECK(strstr(ph_explain_for(PCAT_CAMERA), "recorded") != NULL,
+          "the camera card lost its advice");
     /* A possible attack is orange, says so, and hedges - and still fits. */
     CHECK(ph_item_level(PCAT_ATTACK, PH_CONF_HIGH) == 3u, "sure attack is red");
     CHECK(ph_item_level(PCAT_ATTACK, PH_CONF_MED) == 2u, "possible attack is orange");
