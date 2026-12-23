@@ -349,6 +349,90 @@ void prv_reset(prv_state_t *s)
     }
 }
 
+static uint32_t addr_hash(const uint8_t addr[6]);
+static uint8_t kind_weight(prv_kind_t k);
+static uint64_t listen_clock(const prv_state_t *s, const prv_device_t *d);
+static bool stale_on_listen(const prv_device_t *d, uint64_t listen_now);
+
+/* Was this address among the last PRV_RECENT heard from this kind? Either
+ * way it is now the most recent of them, and when one has to be forgotten
+ * it is the one heard longest ago. */
+static bool recently_heard(prv_device_t *d, uint32_t h)
+{
+    unsigned at = d->recent_n;
+    for (unsigned k = 0; k < d->recent_n; k++) {
+        if (d->recent_h[k] == h) {
+            at = k;
+            break;
+        }
+    }
+    const bool seen = (at < d->recent_n);
+    if (!seen) {
+        if (d->recent_n < PRV_RECENT) {
+            d->recent_n++;
+        }
+        at = d->recent_n - 1u; /* the oldest falls off the end */
+    }
+    for (unsigned k = at; k > 0; k--) {
+        d->recent_h[k] = d->recent_h[k - 1u];
+    }
+    d->recent_h[0] = h;
+    return seen;
+}
+
+/* THE LIST IS FULL, AND SOMETHING ELSE HAS BEEN HEARD.
+ *
+ * It was first come, first served, for ever: twenty-four rows, never given
+ * back. Two dozen smart plugs in a block of flats took all of them in the
+ * first minute, and after that a Flipper Zero on the table was not seen at
+ * all, because there was no row to put it in. The lens was blinded by the
+ * things it exists to shrug at.
+ *
+ * Two rules, in this order.
+ *
+ * A row whose device has GONE is a free row. Gone by the same rule the
+ * count and the list use, so nothing still shown is ever taken.
+ *
+ * Otherwise a newcomer takes a row only from something that matters LESS
+ * than it does: the least capable kind in the list, and of those the one
+ * heard longest ago. Strictly less. A twenty-fifth plug does not push out
+ * the first, or a street of them would take turns in the list for ever and
+ * every one of them would look as if it had just arrived.
+ *
+ * What this does not do: twenty-four of the most capable kind, all present,
+ * still shut out anything that matters no more than they do. By then the
+ * verdict is as high as presence can take it, and `full` says the list is
+ * not the whole room. */
+static prv_device_t *make_room(prv_state_t *s, prv_kind_t kind)
+{
+    prv_device_t *gone = NULL, *least = NULL;
+    for (unsigned i = 0; i < s->n; i++) {
+        prv_device_t *d = &s->dev[i];
+        if (!d->in_use) {
+            return d;
+        }
+        if (stale_on_listen(d, listen_clock(s, d))) {
+            if (!gone || d->last_us < gone->last_us) {
+                gone = d;
+            }
+            continue;
+        }
+        const uint8_t w = kind_weight(d->kind);
+        if (!least || w < kind_weight(least->kind) ||
+            (w == kind_weight(least->kind) && d->last_us < least->last_us)) {
+            least = d;
+        }
+    }
+    if (gone) {
+        return gone;
+    }
+    s->full = true; /* from here on something present is going unlisted */
+    if (least && kind_weight(kind) > kind_weight(least->kind)) {
+        return least;
+    }
+    return NULL;
+}
+
 static prv_device_t *admit(prv_state_t *s, const uint8_t addr[6],
                            prv_kind_t kind, int8_t rssi, bool ble,
                            uint64_t t_us)
@@ -370,25 +454,10 @@ static prv_device_t *admit(prv_state_t *s, const uint8_t addr[6],
                 continue;
             }
             if (memcmp(d->addr, addr, 6) != 0) {
-                bool seen = false;
-                for (uint8_t k = 0; k < d->recent_n; k++) {
-                    if (memcmp(d->recent[k], addr, 6) == 0) {
-                        seen = true;
-                        break;
-                    }
-                }
-                if (!seen) {
+                if (!recently_heard(d, addr_hash(addr)) && d->addresses < 0xFFFFu) {
                     /* A rotation is an address never heard from this kind,
-                     * not two units of it taking turns. */
-                    if (d->addresses < 0xFFFFu) {
-                        d->addresses++;
-                    }
-                    const uint8_t at = (uint8_t)(d->recent_n < 4u ? d->recent_n
-                                                                 : (d->addresses % 4u));
-                    memcpy(d->recent[at], addr, 6);
-                    if (d->recent_n < 4u) {
-                        d->recent_n++;
-                    }
+                     * not several units of it taking turns. */
+                    d->addresses++;
                 }
                 memcpy(d->addr, addr, 6); /* the one it is using now */
             }
@@ -403,11 +472,15 @@ static prv_device_t *admit(prv_state_t *s, const uint8_t addr[6],
         }
     }
 
-    if (s->n >= PR_MAX_SIGHTINGS) {
-        s->full = true;
-        return NULL;
+    prv_device_t *d;
+    if (s->n < PR_MAX_SIGHTINGS) {
+        d = &s->dev[s->n++];
+    } else {
+        d = make_room(s, kind);
+        if (!d) {
+            return NULL;
+        }
     }
-    prv_device_t *d = &s->dev[s->n++];
     memset(d, 0, sizeof(*d));
     memcpy(d->addr, addr, 6);
     d->in_use = true;
@@ -416,6 +489,8 @@ static prv_device_t *admit(prv_state_t *s, const uint8_t addr[6],
     d->last_listen_us = s->listen_us;
     d->best_rssi = rssi;
     d->addresses = 1;
+    d->recent_h[0] = addr_hash(addr); /* the first address is one of them */
+    d->recent_n = 1;
     return d;
 }
 
@@ -819,6 +894,63 @@ typedef struct {
 
 static prv_one_radio_t find_one_radio(const prv_state_t *s, uint64_t now_us);
 
+/* THE TABLE IS FULL OF THE ROOM, AND SOMEBODY NEVER HEARD BEFORE HAS SPOKEN.
+ *
+ * It emptied only by age, and a full room refreshes every slot every
+ * second: with 160 or more ordinary devices in range it was permanently
+ * full of them, a flood's addresses were dropped at the door, and the one
+ * test that sees a flood of rotating names counted nothing at all. A hall
+ * full of people is exactly where somebody does this.
+ *
+ * So a STRANGER takes a slot. From a device that has shown itself to be
+ * one - heard too often to be a flood's address, so it was not being
+ * counted anyway - and of those the one heard longest ago; and when the
+ * table holds nothing but the seldom-heard, from the one heard longest
+ * ago. Returns the slot.
+ *
+ * ONLY A STRANGER. A known address that is not in the table is somebody
+ * the table turned out, speaking again, and if that could take a slot back
+ * a full room would go round and round in here, every device in it for
+ * ever newly arrived and heard once: which is what a flood looks like. The
+ * room would be called one.
+ *
+ * When the flood stops, its addresses age out and the people it pushed out
+ * come back in as the slots fall free. For the three seconds that takes,
+ * where they all sit at one distance, they still read as one radio: a
+ * finding that has just been made stands a little longer, and no new one
+ * is made. */
+static unsigned cohere_make_room(const prv_state_t *s)
+{
+    unsigned v = 0;
+    bool v_device = false;
+    for (unsigned i = 0; i < s->coh_n; i++) {
+        const bool device = s->coh_hits[i] > PRV_COHERE_MAX_HITS;
+        if (i == 0 || (device && !v_device) ||
+            (device == v_device && s->coh_us[i] < s->coh_us[v])) {
+            v = i;
+            v_device = device;
+        }
+    }
+    return v;
+}
+
+/* A ROOM HEARD FOR THE FIRST TIME IS LEARNED, NOT COUNTED - here as well.
+ *
+ * At power-on every device in range is newly in this table and heard once.
+ * Where they sit at about one distance, a lecture hall or a train carriage,
+ * that is many addresses at one level: twenty of them were called one radio
+ * wearing many addresses, at 66, for the first three seconds of a session,
+ * and for ten where they advertise slowly. prv_new_room() already says the
+ * room is new and the count of new addresses waits for it; this table did
+ * not. While it lasts, whoever is heard goes in as a device.
+ *
+ * A flood already running at switch-on is learned with the rest for those
+ * few seconds, and called from its first address after them. */
+static bool cohere_learning(const prv_state_t *s, uint64_t t_us)
+{
+    return s->new_room_until_us && t_us < s->new_room_until_us;
+}
+
 static void cohere_note(prv_state_t *s, const uint8_t addr[6], bool stranger,
                         const char *name, int8_t rssi, uint64_t t_us)
 {
@@ -843,13 +975,24 @@ static void cohere_note(prv_state_t *s, const uint8_t addr[6], bool stranger,
             break;
         }
     }
-    if (fresh_addr && s->coh_n < PRV_COHERE_SLOTS) {
-        s->coh_addr_h[s->coh_n] = h;
-        s->coh_rssi[s->coh_n] = rssi;
-        s->coh_us[s->coh_n] = t_us;
-        s->coh_hits[s->coh_n] = 1;
-        s->coh_new[s->coh_n] = stranger;
-        s->coh_n++;
+    if (fresh_addr) {
+        unsigned at = s->coh_n;
+        if (at >= PRV_COHERE_SLOTS && stranger) {
+            at = cohere_make_room(s);
+        }
+        if (at < PRV_COHERE_SLOTS) {
+            s->coh_addr_h[at] = h;
+            s->coh_rssi[at] = rssi;
+            s->coh_us[at] = t_us;
+            /* Everybody in a room that is being heard for the first time
+             * is a device, not an arrival: see cohere_learning(). */
+            s->coh_hits[at] = cohere_learning(s, t_us)
+                                  ? (uint8_t)(PRV_COHERE_MAX_HITS + 1u) : 1u;
+            s->coh_new[at] = stranger;
+            if (at == s->coh_n) {
+                s->coh_n++;
+            }
+        }
     }
 
     /* Names are tracked alongside, not per-address: the question is how many
@@ -1710,10 +1853,18 @@ static uint8_t find_tools(const prv_look_t *l, prv_verdict_t *out)
         }
     }
     /* Give the headline the steadiest name for that kind rather than whichever
-     * address happened to be loudest - see prv_device_at. */
+     * address happened to be loudest - see prv_device_at.
+     *
+     * ASKED WITH THE CLOCK. Without one that lookup suppresses nothing, so
+     * the loop above left the flood's rows out of the count and this put one
+     * of them straight back as the name: a real deauther board on Wi-Fi,
+     * correctly found, was announced as "deauth-gift-00" at an address that
+     * did not exist a second later. What is left out of the count is left
+     * out of the headline. */
     if (out->worst_kind != PRV_KIND_NONE) {
         prv_device_t top;
-        if (prv_device_at(l->s, 0, &top) && top.kind == out->worst_kind) {
+        if (prv_device_at_now(l->s, 0, l->now_us, &top) &&
+            top.kind == out->worst_kind) {
             snprintf(out->worst_name, sizeof(out->worst_name), "%s", top.name);
             memcpy(out->worst_addr, top.addr, 6);
             out->worst_rssi = top.best_rssi;
