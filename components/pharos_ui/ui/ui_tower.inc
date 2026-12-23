@@ -649,10 +649,10 @@ static void tower_rotate(void)
              * rather than an event in progress - and a standing fact will
              * still be there next lap. An ALARM might not be. A lens that
              * counts hostile frames may ask to keep the radio while they
-             * keep coming (Watch does); that hold is not capped, because
-             * walking away from an attack in progress is the one thing the
-             * ring must never do, and it ends by itself when the frames
-             * stop. */
+             * keep coming (Watch does). That hold is long, because walking
+             * away from an attack in progress is the one thing the ring
+             * must not do - and it is capped, because whoever sends the
+             * frames decides when they stop (PTW_MAX_LENS_HOLD_SLICES). */
             s_tower.lens_hold = d.hold;
             hold = (st >= PTW_ALARM) || d.hold;
         } else {
@@ -706,7 +706,10 @@ static void tower_rotate(void)
                 }
                 /* It wants the radio: evidence is arriving and only time on
                  * the channel can confirm it. */
-                if (d.hold && !wants_radio) {
+                /* ...unless its hold was just cut: then it is resting, the
+                 * ring is owed its turns, and its asking must not shut out
+                 * another watch that is asking too. */
+                if (d.hold && !wants_radio && !ptw_resting(&s_tower, l->id, now)) {
                     wants_radio = l;
                     wants_channel = d.subject_channel;
                 }

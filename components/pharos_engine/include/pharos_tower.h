@@ -106,6 +106,33 @@ typedef enum {
  * round - by which point anything real is still there to be found. */
 #define PTW_MAX_HOLD_SLICES 4u
 
+/* A LENS HOLD IS LONGER, AND IT ENDS TOO.
+ *
+ * A watch that counts hostile frames may ask to keep the radio while they
+ * keep coming (struct pharos_lens_display.hold). That hold had no cap, on
+ * the reasoning that it "ends by itself when the frames stop". Whoever is
+ * sending the frames decides when that is: a slow flood on one channel held
+ * the whole device there, deaf to twelve channels and to every other
+ * watch's turn, for as long as the sender liked. Not walking away from an
+ * attack is right. Being nailed to one is how a distraction works.
+ *
+ * So: this many held slices (a minute at the default five-second slice),
+ * and then the ring is OWED some turns - see PTW_HOLD_REST_SLICES. */
+#define PTW_MAX_LENS_HOLD_SLICES 12u
+
+/* WHAT THE RING IS OWED AFTER A HOLD IS CUT.
+ *
+ * A cap alone did nothing. The moment the ring moved on, the same evidence
+ * that earned the hold asked for the radio back out of turn (ptw_grab), got
+ * it, and held for another minute: the others had a quarter of a second in
+ * every sixty. So for this many slices after a hold is cut BY THE CAP, the
+ * watch that was cut cannot take the radio out of turn. Any other watch
+ * still can - a different attack is a different matter, and this is not a
+ * general deafness. A hold that ended because the evidence stopped owes
+ * nothing. Under one unending attack that leaves it about four fifths of
+ * the radio and gives the ring three turns in every cycle. */
+#define PTW_HOLD_REST_SLICES 3u
+
 typedef struct {
     char id[PTW_ID_MAX + 1];     /* lens id, for activation      */
     char name[PTW_NAME_MAX + 1]; /* rim label                    */
@@ -183,9 +210,20 @@ typedef struct {
     uint32_t held;        /* consecutive slices the turn was held */
     bool advance;         /* the current watch left: move on now  */
     /* The live lens itself asks for the hold (struct pharos_lens_display
-     * .hold): evidence is arriving now. Such a hold is not capped by
-     * PTW_MAX_HOLD_SLICES - it lasts while the lens keeps asking. */
+     * .hold): evidence is arriving now. Such a hold outlives
+     * PTW_MAX_HOLD_SLICES and is capped by PTW_MAX_LENS_HOLD_SLICES. */
     bool lens_hold;
+    /* WHERE THE RING WAS when a watch took the radio out of turn
+     * (ptw_preempt), so that it can go back there. `resume_again` says the
+     * interrupted watch had less than half its slice and is owed the turn;
+     * otherwise the ring takes the one after it. */
+    bool resume_set;
+    bool resume_again;
+    unsigned resume;
+    /* The watch whose hold the cap cut, and until when it may not take the
+     * radio out of turn (PTW_HOLD_REST_SLICES). 0 = nobody is resting. */
+    unsigned rest_who;
+    uint64_t rest_until_us;
     /* The slice (named by when it began) whose watch has already been asked
      * to start - see ptw_start_due. */
     uint64_t asked_us;
@@ -411,8 +449,20 @@ uint64_t ptw_grab_last(const ptw_grabs_t *g);
 /* HAND THE RADIO TO `id` NOW, out of turn: the radio reported disconnects
  * and the watch that judges them is not listening. A fresh slice starts.
  * Returns true when the watch is armed (whether or not the cursor moved:
- * the caller switches lenses by the LIVE lens, which may differ). */
+ * the caller switches lenses by the LIVE lens, which may differ).
+ *
+ * THIS IS AN INTERRUPTION, NOT A NEW PLACE IN THE ROTA. The ring remembers
+ * whose turn it broke into and ptw_turn goes back there when the slice
+ * (and anything it holds) is over. It used to carry on from the watch that
+ * took the radio, so a trickle of disconnects every fifteen seconds
+ * restarted the ring from the same place every fifteen seconds, and on a
+ * sixteen-watch ring ten watches never ran. A second hand-over during the
+ * first does not move the bookmark. */
 bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us);
+
+/* Is `id` resting after its hold was cut by the cap? While it is, ptw_grab
+ * refuses it and charges nothing. */
+bool ptw_resting(const ptw_state_st *s, const char *id, uint64_t now_us);
 
 /* TAKE THE RADIO OUT OF TURN FOR `id`, WITHIN THE BUDGET. True when the
  * hand-over happened, and only then is it charged: a grab for a watch that
