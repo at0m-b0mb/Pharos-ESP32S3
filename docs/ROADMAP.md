@@ -25,7 +25,7 @@ This page is written from the source, not from the plan. [CHANGELOG.md](../CHANG
 | The round screen | LVGL 9 on the 466 px AMOLED, set in Inter: touch (tap zones, four swipes, hold for home), a splash, pages that change in the dark and fade up, a screen saver, themes, rotation. |
 | The board | Battery level and charging from the AXP2101, stillness and steps from the QMI8658, chimes on the speaker, 18-21 kHz band levels from the microphone. |
 | Serial console | A receive-only REPL over USB: status, lens control, `drill`, `air`, `devices`, `screen dump` and the rest. |
-| Tests | The host suite (`make -C test/host` prints the count), two seeded fuzz harnesses under ASan and UBSan, and a CI firmware build on two ESP-IDF versions. |
+| Tests | The host suite (`make -C test/host` prints the count), three seeded fuzz harnesses under ASan and UBSan, and a CI firmware build on two ESP-IDF versions. |
 
 Everything in this table is in v4.8.1. [CHANGELOG.md](../CHANGELOG.md) says which release brought each part.
 

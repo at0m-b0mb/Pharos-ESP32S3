@@ -47,15 +47,15 @@ jobs:
           set -o pipefail
           make -C test/fuzz CC=gcc ITERS=1000000 STATE_ITERS=250000 2>&1 \
             | tee fuzz.out
-          # Two harnesses report, and BOTH must say zero. Grepping for the
-          # presence of "0 failures" was not enough once there were two:
-          # one clean line satisfied it while the other reported failures.
+          # Three harnesses report, and ALL must say zero. Grepping for the
+          # presence of "0 failures" was not enough once there was more than
+          # one: a clean line satisfied it while another reported failures.
           if grep -qE '[1-9][0-9]* failures' fuzz.out; then
             echo "fuzzing reported failures"; exit 1
           fi
           n=$(grep -c '0 failures' fuzz.out)
-          if [ "$n" -ne 2 ]; then
-            echo "expected both harnesses to report, saw $n"; exit 1
+          if [ "$n" -ne 3 ]; then
+            echo "expected three harnesses to report, saw $n"; exit 1
           fi
 
       - name: Host suite under ASan and UBSan

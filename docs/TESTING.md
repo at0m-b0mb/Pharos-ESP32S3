@@ -8,6 +8,7 @@ page says where, and how to run each part.
 | Detection engines and layout maths | A laptop, no board | `make -C test/host` |
 | Parsers, against hostile input | A laptop, under ASan and UBSan | `make -C test/fuzz` |
 | Verdicts, against hostile sequences | A laptop | `make -C test/fuzz` |
+| Every other engine that listens | A laptop | `make -C test/fuzz` |
 | The transmit fence | The source and the linked image | `tools/check_tx_fence.sh build/pharos.elf` |
 | Every detector is in the image | The linked image | `tools/check_lenses.sh` |
 | What the panel actually drew | The board | `python3 tools/screen/sweep.py --detail --port <port>` |
@@ -37,10 +38,11 @@ Every 802.11 frame and Bluetooth advertisement the firmware reads is a buffer
 somebody else chose.
 
 ```bash
-make -C test/fuzz                          # about 200k inputs and 50k streams
-make -C test/fuzz long                     # a million
+make -C test/fuzz                          # 200k inputs, 50k streams, 20k streams
+make -C test/fuzz long                     # a million, 250k and 250k
 make -C test/fuzz replay SEED=12345        # one input, to reproduce a failure
 make -C test/fuzz replay-state SEED=12345  # one verdict stream, likewise
+make -C test/fuzz replay-listen SEED=12345 # one stream to the listeners, likewise
 ```
 
 It builds with ASan and UBSan on, and each input is handed to the targets in
@@ -67,6 +69,42 @@ checks the invariants after every step, with time deliberately misbehaving:
 timestamps arrive out of order, repeat, and jump by an hour. It reports which
 guarded states it reached and fails if one was never exercised, because an
 invariant behind a condition that never held has proved nothing.
+
+## Fuzzing everything else that listens
+
+Those two harnesses cover nine of the engines. The third,
+`test/fuzz/fuzz_listen.c`, covers the rest of what is handed something this
+device did not choose:
+
+| Fed by | Engines |
+|---|---|
+| Frames a stranger transmits | Watch, Ward's checks, Tamper, Karma, Probe, Skew, Locate, the attribution, Rival, Sentinel, the red-team mirror |
+| The air itself | Squall, the channel ledger, the pulse |
+| The board's own senses | the microphone, the motion sensor |
+| What was kept | the survey, the sightings book, the ring's saved choice |
+| Names and addresses going out | the report writer |
+| The cable | the console |
+
+Every frame is one the radio could hand over, so a failure is a fault and
+not an argument about the contract; the contents and the order are hostile.
+Half the streams keep honest time and half do not, because an engine that
+needs twenty seconds of one transmitter's beacons never reaches a verdict
+under a clock that jumps, and a verdict that was never reached had nothing
+checked. After every step it asks what the earlier harness asks - no score
+above its ceiling, none at 100, the same answer twice - and what belongs to
+each engine: a name is a string inside its field, a count is no larger than
+its table, a lead names exactly one radio heard at least three times and
+never the address that was forged, saved bytes that are refused change
+nothing, a ring is never left watching nothing, and a report that is called
+whole parses as JSON with exactly as many values as were asked for, whatever
+the network was called.
+
+It prints how often each engine spoke and fails a run in which one never
+did. The harness was itself checked by planting faults in the engines and
+confirming a run reports each.
+
+What no harness drives: the drill generator, the battery arithmetic,
+SHA-256 and the custody chain. Nothing a stranger chooses reaches them.
 
 ## Photographing the glass
 

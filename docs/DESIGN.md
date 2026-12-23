@@ -173,6 +173,6 @@ Without `.display` the page has nothing to show and says so. A large engine on t
 - The Twin tests in `test_engines.c`: several radios on one name score zero, because roaming is not an attack.
 - `test_range_hs_grab` and `test_range_pmkid`: each drill, through the real engine, ends in the verdict its lesson claims.
 - `test_report`: a hostile network name cannot forge fields in a report, truncation never overruns, and redaction happens at write.
-- `test/fuzz`: two seeded harnesses. One feeds hostile frames to every parser. The other drives the scoring engines with random event streams, time deliberately out of order, and checks the invariants after every step.
+- `test/fuzz`: three seeded harnesses. One feeds hostile frames to every parser. The second drives six scoring engines with random event streams, time deliberately out of order, and checks the invariants after every step. The third does the same for every other engine that is handed something the device did not choose: frames, the air, its own sensors, what it saved, the names it writes into a report, and lines typed at the cable.
 
 If you change scoring, a failing test comes first. That is not process for its own sake. It is how the honesty model stays true across refactors.
