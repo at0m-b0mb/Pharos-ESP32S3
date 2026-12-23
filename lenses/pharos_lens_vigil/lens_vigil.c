@@ -303,6 +303,12 @@ static void vigil_notes_locked(uint64_t now)
             if (!pv_tag_at(&s_engine, i, now, &t, &mins)) {
                 break;
             }
+            /* A tag that has gone is not told to the front page as here:
+             * this loop runs every tick, and it used to renew the sighting
+             * of every tag in the table for as long as the table held it. */
+            if (pv_tag_lapsed(&t, now)) {
+                continue;
+            }
             /* Gated exactly as the lens' own verdict is below, so the
              * front page never says "following you" while this screen says
              * "you have not moved". And by the engine's own test of what
@@ -377,8 +383,15 @@ static void vigil_evaluate(uint64_t now, uint32_t dt_ms)
      * walk, not from whatever s_verdict holds at the instant the clock runs
      * out - a remount clears that to zero, and "0 following" read straight
      * after one was a false all-clear. */
-    if (s_chk_until_us && !s_motion_gated &&
-        s_verdict.band >= PV_BAND_FOLLOWING &&
+    /* The walk is three minutes and FOLLOWING now takes ten minutes of
+     * hearing a tag (PV_FOLLOW_MIN_US). `brief` is the engine saying time is
+     * the only thing missing, which on a deliberate walk is the answer
+     * asked for - with the same proof that somebody moved as the gate
+     * above asks of the band. */
+    const bool walk_follow =
+        s_verdict.band >= PV_BAND_FOLLOWING ||
+        (s_verdict.brief && pharos_sense_travelled(s_step_mark));
+    if (s_chk_until_us && !s_motion_gated && walk_follow &&
         s_verdict.n_following > s_chk_seen) {
         s_chk_seen = s_verdict.n_following;
     }
@@ -823,7 +836,11 @@ static bool k_vigil_row(unsigned index, struct pharos_lens_row *out)
     snprintf(out->left, sizeof(out->left), "%.16s %02x:%02x:%02x",
              pv_kind_name(t.kind), t.addr[3], t.addr[4], t.addr[5]);
     out->thing = true; /* read for which device it is */
-    if (t.n_locales >= 2) {
+    if (pv_tag_lapsed(&t, (uint64_t)esp_timer_get_time())) {
+        /* Still listed, with nothing said about now: see PV_TAG_LAPSE_US. */
+        snprintf(out->right, sizeof(out->right), "gone");
+        out->tone = PHAROS_TONE_DIM;
+    } else if (t.n_locales >= 2) {
         /* The one fact that turns a neighbour into a follower - unless the
          * tag says its owner is beside it, which is the operator's own keys
          * or a companion's. Its places are still shown; the colour is kept
