@@ -961,6 +961,12 @@ static bool k_twin_display(struct pharos_lens_display *o)
         snprintf(o->advice, sizeof(o->advice), "%s",
                  "One radio with this name asks for less security than the "
                  "others. Do not join it while I listen longer.");
+    } else if (v.band == PT_BAND_TWIN_LIKELY && !(v.families & PT_FAM_POSTURE)) {
+        /* ...and the top band's sentence says it asks for LESS. A stranger
+         * called on the baseline asks for the same; say what is true. */
+        snprintf(o->advice, sizeof(o->advice), "%s",
+                 "One radio with this name is not one you adopted, and does "
+                 "not match the ones you did. Do not join it. Preserve the log.");
     } else {
         snprintf(o->advice, sizeof(o->advice), "%s", pt_band_advice(v.band));
     }

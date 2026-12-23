@@ -693,9 +693,12 @@ static void test_twin_a_name_on_many_radios(void)
         n++;
     }
     pt_worst(aps, n, NULL, NULL, NULL, &v, NULL, NULL, NULL);
-    CHECK(v.best_grade_score > v.worst_grade_score && v.c_posture > 0,
-          "a mixed estate of 25 is seen as mixed (%u vs %u)", v.worst_grade_score,
-          v.best_grade_score);
+    /* Mixed is said of the estate, and of no one radio in it: the weakest
+     * of twenty alike asks for no less than nineteen siblings do. */
+    CHECK(v.best_grade_score > v.worst_grade_score && v.band == PT_BAND_MIXED &&
+              !(v.families & PT_FAM_POSTURE),
+          "a mixed estate of 25 is seen as mixed (%u vs %u, %s, posture %u)",
+          v.worst_grade_score, v.best_grade_score, pt_band_name(v.band), v.c_posture);
     CHECK(v.band < PT_BAND_TWIN_LIKELY, "and a migration is not an alarm (%s %u)",
           pt_band_name(v.band), v.score);
 }
@@ -1059,6 +1062,280 @@ static void test_range_twin_on_a_maker_address(void)
     CHECK((was.twin_bssid[0] & 0x02u) != 0u, "below full intensity the made-up address stays");
 }
 
+/* ==== Twin: who is asking for less, reproduced 2026-12-22 ================
+ *
+ * "Asks for less than its siblings" was measured over the GROUP: the gap
+ * between the best and worst grade in it, plus twelve if some member had
+ * 802.11w and some had not, plus twelve if some offered WPA3 and some did
+ * not. None of that is about the radio being accused.
+ *
+ * So a home router in WPA3 transition mode with a WPA2 extender beside it -
+ * a different maker's box, on a derived address, in the room, built
+ * differently, which is to say an extender - read TWIN LIKELY 83. The
+ * extender asks for nothing the router does not: transition mode IS the
+ * router accepting WPA2, without 802.11w, from anyone who wants it. And a
+ * new mesh node that asks for MORE than an old router was accused on the
+ * strength of the old router's weakness. */
+#define WPA3T_RSN (PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK | PHAROS_RSN_F_SAE | \
+                   PHAROS_RSN_F_MFP_CAPABLE | PHAROS_RSN_F_PRIVACY)
+#define WPA3_RSN  (PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_SAE | PHAROS_RSN_F_MFP_CAPABLE | \
+                   PHAROS_RSN_F_MFP_REQUIRED | PHAROS_RSN_F_PRIVACY)
+
+static pc_ap_t member_as(const uint8_t bssid[6], uint8_t rsn, uint8_t ch, int8_t rssi,
+                         uint8_t ies)
+{
+    pc_ap_t ap = row_of(bssid);
+    const pharos_ev_dot11_t f = rsn ? beacon(bssid, "HomeNet", rsn, WPA2_SEC, ch, rssi, ies)
+                                    : beacon(bssid, "HomeNet", 0, 0, ch, rssi, ies);
+    hear_n(&ap, &f, 30);
+    return ap;
+}
+
+static pt_verdict_t judge_with(const pc_ap_t *g, unsigned n, const pt_profile_t *prof)
+{
+    const pt_context_t camped = { .dwell_permil = 1000 };
+    pt_verdict_t v;
+    pt_evaluate(g, n, prof, &camped, &v);
+    return v;
+}
+
+static void test_twin_an_extender_is_not_a_downgrade(void)
+{
+    banner("twin: asking for less is about the radio accused, not the group");
+    uint8_t router[6], box[6];
+    mac(router, 0x3c, 0x84, 0x6a, 0xaa, 0xbb, 0xcc);
+    mac(box, 0x52, 0xc7, 0xbf, 0x01, 0x02, 0x03); /* a derived, local address */
+    pt_verdict_t v;
+
+    /* The home: router in transition mode, WPA2 extender in the room. */
+    pc_ap_t home[2] = { member_as(router, WPA3T_RSN, 1, -62, 22),
+                        member_as(box, WPA2_RSN, 1, -40, 14) };
+    v = judge(home, 2);
+    CHECK(!(v.families & PT_FAM_POSTURE) && v.c_posture == 0,
+          "a WPA2 extender beside a transition-mode router asks for no less (posture %u)",
+          v.c_posture);
+    CHECK(v.band < PT_BAND_TWIN_LIKELY, "and is not called a twin: %s %u",
+          pt_band_name(v.band), v.score);
+    /* The two do differ, and that is still said - of the estate. */
+    {
+        uint8_t alike[6];
+        mac(alike, 0x3c, 0x84, 0x6a, 0xaa, 0xbb, 0xd0);
+        pc_ap_t plain[2] = { member_as(router, WPA3T_RSN, 1, -62, 22),
+                             member_as(alike, WPA2_RSN, 1, -62, 22) };
+        v = judge(plain, 2);
+        CHECK(v.band == PT_BAND_MIXED && v.families == 0 && !(v.notes & PT_NOTE_ROAMING),
+              "transition mode beside WPA2, nothing else odd: %s %u (families 0x%02x)",
+              pt_band_name(v.band), v.score, v.families);
+        /* Found by the fuzzer, 2026-12-23: what is published is never above
+         * the raw score it was made from. */
+        CHECK(v.score <= v.raw_score && v.score <= v.ceiling,
+              "and what is published is not above what was found (%u, raw %u)", v.score,
+              v.raw_score);
+        pc_ap_t same[2] = { member_as(router, WPA2_RSN, 1, -62, 22),
+                            member_as(alike, WPA2_RSN, 1, -62, 22) };
+        v = judge(same, 2);
+        CHECK(v.band == PT_BAND_CONSISTENT && (v.notes & PT_NOTE_ROAMING),
+              "two alike: %s %u", pt_band_name(v.band), v.score);
+    }
+
+    /* An old WPA2 router and a new mesh node that asks for MORE. */
+    pc_ap_t mesh[2] = { member_as(router, WPA2_RSN, 1, -62, 22),
+                        member_as(box, WPA3T_RSN, 1, -40, 14) };
+    v = judge(mesh, 2);
+    CHECK(memcmp(v.suspect, box, 6) == 0, "premise: the new node is the odd address");
+    CHECK(!(v.families & PT_FAM_POSTURE) && v.c_posture == 0,
+          "a node that asks for more than its sibling is not asking for less (posture %u)",
+          v.c_posture);
+    CHECK(v.band < PT_BAND_TWIN_LIKELY, "and is not called a twin: %s %u",
+          pt_band_name(v.band), v.score);
+
+    /* ...and one that asks for a great deal more: WPA3 only. */
+    pc_ap_t mesh3[2] = { member_as(router, WPA2_RSN, 1, -62, 22),
+                         member_as(box, WPA3_RSN, 1, -40, 14) };
+    v = judge(mesh3, 2);
+    CHECK(memcmp(v.suspect, box, 6) == 0 && v.c_posture == 0,
+          "a WPA3-only node beside a WPA2 router: posture %u", v.c_posture);
+
+    /* THE TWINS: what the genuine network would never accept. A WPA3-only
+     * router, and a copy that takes WPA2... */
+    pc_ap_t down[2] = { member_as(router, WPA3_RSN, 1, -62, 22),
+                        member_as(box, WPA2_RSN, 1, -40, 14) };
+    v = judge(down, 2);
+    CHECK((v.families & PT_FAM_POSTURE) && v.band == PT_BAND_TWIN_LIKELY,
+          "WPA3-only, and a copy that takes WPA2: %s %u (posture %u)", pt_band_name(v.band),
+          v.score, v.c_posture);
+    /* ...or a copy in transition mode, which takes WPA2 just the same... */
+    pc_ap_t down2[2] = { member_as(router, WPA3_RSN, 1, -62, 22),
+                         member_as(box, WPA3T_RSN, 1, -40, 14) };
+    v = judge(down2, 2);
+    CHECK((v.families & PT_FAM_POSTURE) && v.band == PT_BAND_TWIN_LIKELY,
+          "WPA3-only, and a copy in transition mode: %s %u (posture %u)",
+          pt_band_name(v.band), v.score, v.c_posture);
+    /* ...and the classic: no key at all. */
+    pc_ap_t open[2] = { member_as(router, WPA3T_RSN, 1, -62, 22),
+                        member_as(box, 0, 1, -40, 14) };
+    v = judge(open, 2);
+    CHECK(v.c_posture == 40 && v.band == PT_BAND_TWIN_LIKELY,
+          "a transition-mode router and an open copy: %s %u (posture %u)",
+          pt_band_name(v.band), v.score, v.c_posture);
+
+    /* WHO IS NAMED. A router, its own mesh node on a derived address, and
+     * an open copy on another maker's factory address. The node's address
+     * weighs more than the copy's (made up, 18, against another maker,
+     * 16), so the owner's own node was named as the twin, and "the copy at
+     * <address>" on the glass was their own hardware. A radio that needs
+     * no key on a name that does is the one accused, whatever its address. */
+    {
+        uint8_t node[6], cpy[6];
+        mac(node, 0x3e, 0x84, 0x6a, 0xaa, 0xbb, 0xcd);  /* derived from the router's */
+        mac(cpy, 0x24, 0x0a, 0xc4, 0x10, 0x20, 0x31);   /* another maker's */
+        pc_ap_t g3[3] = { member_as(router, WPA2_RSN, 1, -62, 22),
+                          member_as(node, WPA2_RSN, 1, -58, 22),
+                          member_as(cpy, 0, 6, -38, 8) };
+        v = judge(g3, 3);
+        CHECK(memcmp(v.suspect, cpy, 6) == 0,
+              "router, its mesh node and an open copy: the copy is the one named "
+              "(named %02x:..:%02x)", v.suspect[0], v.suspect[5]);
+        CHECK(v.band == PT_BAND_TWIN_LIKELY && v.c_posture == 40, "and it is called: %s %u",
+              pt_band_name(v.band), v.score);
+        CHECK(v.c_identity == 16 && !(v.notes & PT_NOTE_STRANGER),
+              "on what is odd about ITS address, not the node's (%u)", v.c_identity);
+        /* Two open copies: one of them is named, not the node. */
+        uint8_t cpy2[6];
+        mac(cpy2, 0x24, 0x0a, 0xc4, 0x10, 0x20, 0x77);
+        pc_ap_t g4[4] = { g3[0], g3[1], g3[2], member_as(cpy2, 0, 11, -45, 8) };
+        v = judge(g4, 4);
+        CHECK((memcmp(v.suspect, cpy, 6) == 0 || memcmp(v.suspect, cpy2, 6) == 0) &&
+                  v.c_posture == 40,
+              "two open copies: one of them is named (named %02x:..:%02x, posture %u)",
+              v.suspect[0], v.suspect[5], v.c_posture);
+        /* THE TWIN OF THAT: every radio on the name is open. Nobody is
+         * asking for less than anybody, and the address rule is as it was. */
+        pc_ap_t cafe[2] = { member_as(router, 0, 1, -62, 22), member_as(box, 0, 1, -40, 14) };
+        v = judge(cafe, 2);
+        CHECK(v.c_posture == 0 && memcmp(v.suspect, box, 6) == 0,
+              "an open network on two radios: posture %u", v.c_posture);
+    }
+
+    /* THREE: a router, its extender, and a third radio that takes WPA2 as
+     * the extender does. It asks for no less than a sibling already does. */
+    uint8_t third[6];
+    mac(third, 0x02, 0x11, 0x22, 0x33, 0x44, 0x55);
+    pc_ap_t three[3] = { member_as(router, WPA3T_RSN, 1, -62, 22),
+                         member_as(box, WPA2_RSN, 1, -58, 22),
+                         member_as(third, WPA2_RSN, 6, -38, 9) };
+    v = judge(three, 3);
+    CHECK(!(v.families & PT_FAM_POSTURE), "a third that asks what the extender asks (posture %u)",
+          v.c_posture);
+    /* ...and the same where the router is WPA3-only: it is the weakest
+     * sibling the third is measured against, not the strongest. */
+    pc_ap_t three2[3] = { member_as(router, WPA3_RSN, 1, -62, 22),
+                          member_as(box, WPA2_RSN, 1, -58, 22),
+                          member_as(third, WPA2_RSN, 6, -38, 9) };
+    v = judge(three2, 3);
+    CHECK(memcmp(v.suspect, third, 6) == 0, "premise: the third is the one picked out");
+    CHECK(!(v.families & PT_FAM_POSTURE) && v.c_posture == 0,
+          "beside a WPA3-only router and its WPA2 extender (posture %u)", v.c_posture);
+
+    /* A LITTLE LESS IS A LITTLE. A box that also offers the old cipher is
+     * weaker than its sibling by nine points of grade: not a family, and
+     * neither bonus - those are for what NONE of its siblings would take. */
+    {
+        pc_ap_t old[2] = { member_as(router, WPA2_RSN, 1, -62, 22), row_of(box) };
+        const pharos_ev_dot11_t f = beacon(box, "HomeNet", WPA2_RSN,
+                                           PHAROS_SEC_F_CCMP | PHAROS_SEC_F_TKIP, 1, -62, 22);
+        hear_n(&old[1], &f, 30);
+        v = judge(old, 2);
+        CHECK(v.c_posture > 0 && v.c_posture < 14 && !(v.families & PT_FAM_POSTURE),
+              "a box that also offers TKIP: posture %u", v.c_posture);
+    }
+    /* A WPS button on one box and not the other is not a mixed estate. */
+    {
+        uint8_t alike[6];
+        mac(alike, 0x3c, 0x84, 0x6a, 0xaa, 0xbb, 0xd0);
+        pc_ap_t wps[2] = { member_as(router, WPA2_RSN, 1, -62, 22),
+                           member_as(alike, WPA2_RSN | PHAROS_RSN_F_WPS, 1, -62, 22) };
+        v = judge(wps, 2);
+        CHECK(v.best_grade_score > v.worst_grade_score && v.band == PT_BAND_CONSISTENT,
+              "WPS on one box of two: %s %u (%u vs %u)", pt_band_name(v.band), v.score,
+              v.worst_grade_score, v.best_grade_score);
+    }
+}
+
+/* ==== Twin: the same key, reproduced 2026-12-22 ==========================
+ *
+ * "An alarm requires the posture family specifically." So a copy that asks
+ * for exactly what the original asks - WPA2 with any passphrase, which is
+ * all it takes to collect the first half of every handshake offered to it -
+ * could never be called, whatever else was wrong with it. And without help
+ * that is honest: a radio on a made-up address, in the room, built
+ * differently, with the same security, is also every extender ever sold.
+ *
+ * The help exists. The owner can adopt the radios that belong here, and
+ * then a radio that is NOT among them, wearing the name of one that is,
+ * is a stranger on the owner's own word - not a guess about addresses. */
+static void test_twin_a_stranger_with_the_same_key(void)
+{
+    banner("twin: a copy with the same security, and a baseline that does not know it");
+    uint8_t router[6], copy[6], elsewhere[6], same[6];
+    mac(router, 0x3c, 0x84, 0x6a, 0xaa, 0xbb, 0xcc);
+    mac(copy, 0x02, 0x11, 0x22, 0x33, 0x44, 0x55);
+    mac(elsewhere, 0x00, 0x0b, 0x86, 0x50, 0x04, 0x01);
+    mac(same, 0x3c, 0x84, 0x6a, 0xaa, 0xbb, 0xd0);
+    pt_verdict_t v;
+    pt_profile_t prof;
+
+    pc_ap_t g[2] = { member_as(router, WPA2_RSN, 1, -62, 22),
+                     member_as(copy, WPA2_RSN, 6, -35, 9) };
+
+    /* With nothing adopted it is an extender as far as anyone can tell. */
+    v = judge(g, 2);
+    CHECK(v.band == PT_BAND_ANOMALOUS && v.score <= 59u,
+          "no baseline: odd, and no more can be said (%s %u)", pt_band_name(v.band), v.score);
+
+    /* The owner adopted the router. The copy is a stranger. */
+    pt_profile_reset(&prof);
+    pt_profile_add(&prof, router);
+    v = judge_with(g, 2, &prof);
+    CHECK(v.band == PT_BAND_TWIN_LIKELY, "a stranger wearing an adopted radio's name: %s %u",
+          pt_band_name(v.band), v.score);
+    CHECK(memcmp(v.suspect, copy, 6) == 0, "and the stranger is the one named");
+    CHECK(v.score <= v.ceiling && v.score < 100u, "under its ceiling (%u/%u)", v.score,
+          v.ceiling);
+
+    /* THE TWINS. The owner adopted both: it is their extender. */
+    pt_profile_add(&prof, copy);
+    v = judge_with(g, 2, &prof);
+    CHECK(v.score <= 59u && !(v.notes & PT_NOTE_STRANGER), "both adopted: %s %u",
+          pt_band_name(v.band), v.score);
+
+    /* A baseline from somewhere else knows neither: it says nothing about
+     * which of two unknown radios belongs. */
+    pt_profile_reset(&prof);
+    pt_profile_add(&prof, elsewhere);
+    v = judge_with(g, 2, &prof);
+    CHECK(v.band < PT_BAND_TWIN_LIKELY && v.score <= 59u,
+          "a baseline that knows neither radio: %s %u", pt_band_name(v.band), v.score);
+
+    /* A stranger that differs in one way only - built differently, no
+     * louder - is a finding, and not yet the alarm. */
+    pt_profile_reset(&prof);
+    pt_profile_add(&prof, router);
+    pc_ap_t quiet[2] = { member_as(router, WPA2_RSN, 1, -62, 22),
+                         member_as(copy, WPA2_RSN, 6, -60, 9) };
+    v = judge_with(quiet, 2, &prof);
+    CHECK(v.band == PT_BAND_ANOMALOUS, "a stranger that only looks different: %s %u",
+          pt_band_name(v.band), v.score);
+
+    /* A second box of the same make and build, not adopted yet: the owner
+     * bought another one. Nothing about it is odd but its newness. */
+    pc_ap_t second[2] = { member_as(router, WPA2_RSN, 1, -62, 22),
+                          member_as(same, WPA2_RSN, 6, -60, 22) };
+    v = judge_with(second, 2, &prof);
+    CHECK(v.band == PT_BAND_CONSISTENT, "a second box of the same make, not adopted yet: %s %u",
+          pt_band_name(v.band), v.score);
+}
+
 void test_fix_estate(void)
 {
     test_census_posture_follows_the_air();
@@ -1069,6 +1346,8 @@ void test_fix_estate(void)
     test_twin_an_open_copy_on_a_maker_address();
     test_twin_an_estate_of_local_addresses();
     test_twin_a_name_on_many_radios();
+    test_twin_an_extender_is_not_a_downgrade();
+    test_twin_a_stranger_with_the_same_key();
     test_sentinel_remembers_the_whole_table();
     test_sentinel_wps_heard_later_is_not_a_downgrade();
     test_skew_two_clocks_on_one_address();

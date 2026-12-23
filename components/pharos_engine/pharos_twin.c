@@ -91,6 +91,30 @@ static bool addr_lower(const uint8_t *a, const uint8_t *b, unsigned len)
     return memcmp(a, b, len) < 0;
 }
 
+/* THE LEAST THIS RADIO WILL ACCEPT FROM A CLIENT, on the census scale.
+ *
+ * A grade credits what a network OFFERS: WPA3 beside WPA2 in transition
+ * mode, 802.11w for the clients that can do it. A client that joins a copy
+ * is not offered anything; it is asked for something, and the question is
+ * whether the original would have let it in on those terms. A transition
+ * mode network takes WPA2 from anyone, and one where 802.11w is optional
+ * takes clients without it - so on this scale both count as WPA2 without
+ * 802.11w, which is what they accept. */
+#define PT_AUTH_AS_WPA2 28 /* pc_grade()'s credit for WPA2-Personal */
+/* Grades this far apart on one name are a mixed estate: WPA2 beside a
+ * transition-mode router is 20; a WPS button on one box and not another, 7. */
+#define PT_MIXED_GAP 10u
+static uint8_t least_asked(const pc_ap_t *ap, const pc_verdict_t *g)
+{
+    uint32_t auth = g->c_auth;
+    if ((g->notes & PC_NOTE_TRANSITION) && auth > PT_AUTH_AS_WPA2) {
+        auth = PT_AUTH_AS_WPA2;
+    }
+    const uint32_t mfp = ap->rsn.mfp_required ? g->c_mfp : 0u;
+    const uint32_t least = auth + mfp + g->c_cipher + g->c_exposure;
+    return (uint8_t)(least < g->score ? least : g->score); /* the grade's caps apply */
+}
+
 /* The median level of the suspect's SIBLINGS - everyone in the group but
  * the suspect itself.
  *
@@ -155,8 +179,6 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
     unsigned graded = 0;
     uint8_t best = 0, worst = 100;
     bool any_open = false, any_protected = false;
-    bool any_mfp = false, any_no_mfp = false;
-    bool any_sae = false, any_no_sae = false;
 
     for (unsigned i = 0; i < n; i++) {
         pc_grade(&aps[i], &grades[i]);
@@ -174,8 +196,6 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
         } else {
             any_protected = true;
         }
-        if (aps[i].rsn.mfp_capable || aps[i].rsn.mfp_required) any_mfp = true; else any_no_mfp = true;
-        if (aps[i].rsn.has_sae) any_sae = true; else any_no_sae = true;
     }
     if (graded < 2) {
         /* Not enough graded members to compare. Say so rather than scoring. */
@@ -185,20 +205,6 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
     }
     out->best_grade_score = best;
     out->worst_grade_score = worst;
-
-    /* ---- posture: does one member ask for less than its siblings? ----- */
-    uint32_t posture = 0;
-    if (any_open && any_protected) {
-        /* The classic. An unprotected member of a protected SSID is not a
-         * configuration nuance; it is the shape of the attack. */
-        posture = 40;
-    } else {
-        const uint32_t gap = (uint32_t)(best - worst);
-        posture = (gap * 34u) / 40u;
-        if (any_mfp && any_no_mfp) posture += 12; /* one sibling can be deauthed */
-        if (any_sae && any_no_sae) posture += 12; /* one sibling accepts WPA2   */
-    }
-    out->c_posture = (uint8_t)clamp_u32(posture, 0, 40);
 
     /* ---- identity: does one member wear an address it should not? ----- */
     /* Majority OUI. Multiplicity itself is ignored entirely - a roaming
@@ -265,6 +271,7 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
      * not be what makes every genuine node's address look made up. */
     unsigned suspect = 0;
     uint32_t suspect_weight = 0;
+    uint32_t weight[PT_MAX_GROUP];
 
     for (unsigned i = 0; i < n; i++) {
         uint32_t w = 0;
@@ -292,11 +299,43 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
         if (profile && profile->loaded && !pt_profile_contains(profile, aps[i].bssid)) {
             w += 14; /* the baseline says this radio should not be here */
         }
+        weight[i] = w;
         if (w > suspect_weight ||
             (w == suspect_weight && w > 0 &&
              addr_lower(aps[i].bssid, aps[suspect].bssid, 6))) {
             suspect_weight = w;
             suspect = i;
+        }
+    }
+    /* A RADIO THAT NEEDS NO KEY, ON A NAME THAT DOES, IS THE ONE ACCUSED.
+     *
+     * The suspect was whoever's address weighed most, and a made-up address
+     * (18) outweighs another maker's (16). So with a router, its own mesh
+     * node on a derived address, and an open copy on a stock board, the
+     * owner's node was the suspect: "the copy at <address>" on the glass
+     * was their own hardware, and its level and its beacon were what got
+     * measured, so the copy in the room earned nothing for being loud and
+     * bare and the verdict stopped at 58.
+     *
+     * Asking for no key at all among radios that ask for one is the
+     * strongest single thing this engine knows. It decides who is accused;
+     * the addresses decide only between two such radios. */
+    if (any_open && any_protected) {
+        unsigned pick = n;
+        for (unsigned i = 0; i < n; i++) {
+            if (grades[i].grade == PC_GRADE_UNGRADED ||
+                !(grades[i].caps_applied & (PC_CAP_OPEN | PC_CAP_WEP))) {
+                continue;
+            }
+            if (pick == n || weight[i] > weight[pick] ||
+                (weight[i] == weight[pick] &&
+                 addr_lower(aps[i].bssid, aps[pick].bssid, 6))) {
+                pick = i;
+            }
+        }
+        if (pick != n) {
+            suspect = pick;
+            suspect_weight = weight[pick];
         }
     }
     /* With nothing suspicious about any address, the natural suspect is the
@@ -317,6 +356,79 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
         }
     }
     out->c_identity = (uint8_t)clamp_u32(suspect_weight, 0, 30);
+
+    /* ---- posture: does THE SUSPECT ask for less than its siblings? ----- */
+    /* IT WAS MEASURED OVER THE GROUP, AND ACCUSED WHOEVER WAS PICKED.
+     *
+     * The gap between the best and the worst grade in the group, twelve
+     * more if some member had 802.11w and some had not, twelve more if some
+     * offered WPA3 and some did not: none of it about the suspect. A home
+     * router in WPA3 transition mode with a WPA2 extender beside it - a
+     * different maker's box on a derived address, in the room, built
+     * differently, which is what an extender is - read TWIN LIKELY 84. And
+     * a new mesh node asking for MORE than an old router was accused on the
+     * strength of the old router's weakness.
+     *
+     * So it is the suspect against its siblings, and on what each will
+     * ACCEPT (least_asked): the suspect has to ask for less than every one
+     * of them does. The classic stays as it was - an open member of a
+     * protected name is the shape of the attack whoever is odd.
+     *
+     * What this gives up, knowingly: a WPA2-only copy of a transition-mode
+     * network is a real attack, and is also every WPA2 extender. Posture
+     * cannot tell them apart and no longer pretends to; a baseline can
+     * (see `vouched` below). */
+    uint32_t posture = 0;
+    if (any_open && any_protected) {
+        /* The classic. An unprotected member of a protected SSID is not a
+         * configuration nuance; it is the shape of the attack. */
+        posture = 40;
+    } else if (grades[suspect].grade != PC_GRADE_UNGRADED) {
+        const uint8_t mine = least_asked(&aps[suspect], &grades[suspect]);
+        uint8_t theirs = 255;
+        bool all_require_mfp = true, all_sae_only = true;
+        for (unsigned i = 0; i < n; i++) {
+            if (i == suspect || grades[i].grade == PC_GRADE_UNGRADED) {
+                continue;
+            }
+            const uint8_t f = least_asked(&aps[i], &grades[i]);
+            if (f < theirs) {
+                theirs = f;
+            }
+            if (!aps[i].rsn.mfp_required) all_require_mfp = false;
+            if (!aps[i].rsn.has_sae || aps[i].rsn.has_psk) all_sae_only = false;
+        }
+        if (theirs != 255 && theirs > mine) {
+            posture = ((uint32_t)(theirs - mine) * 34u) / 40u;
+            /* It can be disconnected by anyone, and none of them can. */
+            if (all_require_mfp && !aps[suspect].rsn.mfp_required) posture += 12;
+            /* It takes WPA2, and none of them does. */
+            if (all_sae_only && (!aps[suspect].rsn.has_sae || aps[suspect].rsn.has_psk)) {
+                posture += 12;
+            }
+        }
+    }
+    out->c_posture = (uint8_t)clamp_u32(posture, 0, 40);
+
+    /* ---- a stranger, on the owner's word -------------------------------- */
+    /* "AN ALARM REQUIRES THE POSTURE FAMILY" - so a copy asking for exactly
+     * what the original asks could never be called, whatever else was wrong
+     * with it. WPA2 with any passphrase at all is enough to be offered the
+     * first half of every handshake. Unaided, that limit is honest: a radio
+     * on a made-up address, in the room, built differently, with the same
+     * security, is also every extender ever sold.
+     *
+     * The owner can end the ambiguity, by adopting the radios that belong.
+     * A radio that is NOT among them, wearing the name of one that IS, is
+     * a stranger on their word and not on a guess about addresses. A
+     * baseline from somewhere else, which knows none of these radios, says
+     * nothing about which of them belongs. */
+    bool vouched = false;
+    if (profile && profile->loaded && !pt_profile_contains(profile, aps[suspect].bssid)) {
+        for (unsigned i = 0; i < n && !vouched; i++) {
+            vouched = pt_profile_contains(profile, aps[i].bssid);
+        }
+    }
 
     /* ---- behaviour: where the suspect sits, and how loud it is --------- */
     const int8_t med = median_rssi_others(aps, n, suspect);
@@ -434,6 +546,15 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
     if (out->c_behaviour >= 12) out->families |= PT_FAM_BEHAVIOUR;
 
     uint32_t raw = (uint32_t)out->c_posture + out->c_identity + out->c_behaviour;
+    /* The stranger: an odd address AND odd behaviour, in a radio the owner
+     * did not adopt beside one they did. Twenty, so that it takes two
+     * things about how it behaves, not one, to reach the alarm. */
+    const bool stranger = vouched && (out->families & PT_FAM_IDENTITY) &&
+                          (out->families & PT_FAM_BEHAVIOUR);
+    if (stranger) {
+        out->notes |= PT_NOTE_STRANGER;
+        raw += 20u;
+    }
     out->raw_score = (uint8_t)clamp_u32(raw, 0, 100);
     uint32_t score = raw;
 
@@ -445,8 +566,11 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
     /* The roaming guard. Same vendor, same posture, nobody using a software
      * address: this is one deployment with many radios, and no number of
      * BSSIDs changes that. */
+    const uint32_t estate_gap = (uint32_t)(best - worst);
     if (family_count == 0) {
-        out->notes |= PT_NOTE_ROAMING;
+        if (estate_gap < PT_MIXED_GAP) {
+            out->notes |= PT_NOTE_ROAMING;
+        }
         if (score > 19) score = 19;
     }
     if (family_count < 2 && score > 44) {
@@ -455,11 +579,30 @@ void pt_evaluate(const pc_ap_t *aps, unsigned n, const pt_profile_t *profile,
     /* An alarm requires the posture family specifically. A different vendor
      * on an odd channel is a different vendor on an odd channel; it becomes
      * impersonation when it also asks for less than its siblings. */
-    if (!(out->families & PT_FAM_POSTURE) && score > 59) {
+    if (!(out->families & PT_FAM_POSTURE) && !stranger && score > 59) {
         score = 59;
     }
     if ((out->notes & PT_NOTE_THIN) && score > 59) {
         score = 59;
+    }
+    /* MIXED IS A FACT ABOUT THE ESTATE, AND AN ACCUSATION OF NOBODY.
+     *
+     * The gap between the best and worst grade used to BE the posture
+     * family, which is how it came to accuse whoever was picked. It is not
+     * evidence against any one radio - twenty WPA2 radios and five WPA3
+     * ones are a migration - but it is true, and "every radio carrying
+     * this name looks like part of the same deployment" would not be. So
+     * it holds the verdict in the band that says so, and lights nothing. */
+    if (estate_gap >= PT_MIXED_GAP) {
+        const uint32_t mixed = 20u + clamp_u32(estate_gap / 2u, 0, 24);
+        if (score < mixed) {
+            score = mixed;
+            /* What is published is never above what was found: the raw
+             * score is this much too. */
+            if (out->raw_score < mixed) {
+                out->raw_score = (uint8_t)mixed;
+            }
+        }
     }
     if (score > out->ceiling) {
         score = out->ceiling;
