@@ -924,8 +924,121 @@ static void test_roster_runs_for_hours_without_a_reset(void)
     CHECK(r.n <= PR_ROSTER_MAX, "the table is intact");
 }
 
+static bool roster_find(const rd_roster_t *r, const uint8_t mac[6], rd_device_t *out)
+{
+    for (unsigned i = 0; i < PR_ROSTER_MAX; i++) {
+        rd_device_t d;
+        if (rd_at(r, i, &d) && memcmp(d.mac, mac, 6) == 0) {
+            if (out) {
+                *out = d;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Seventy private addresses, each heard once, a tenth of a second apart. */
+static uint64_t roster_crowd(rd_roster_t *r, uint8_t tag, uint64_t t)
+{
+    for (unsigned i = 0; i < 70; i++) {
+        const uint8_t m[6] = { 0x4E, 0x77, tag, (uint8_t)i, 0x01, 0x02 };
+        t += 100000ull;
+        rd_observe_wifi(r, m, false, NULL, NULL, 6, -70, NULL, t);
+    }
+    return t;
+}
+
+/* CHURN FLUSHED THE ROSTER, reproduced 2026-12-22. A full table gave the
+ * newcomer the row of whoever had been silent longest, whatever it was: a
+ * camera that speaks every twenty seconds, or a router on a channel the
+ * receiver had hopped away from, lost its row to a crowd of phones walking
+ * past - and came back as a stranger, first seen "now", its model string
+ * and everything counted about it gone. */
+static void test_roster_fix_churn_does_not_flush_what_matters(void)
+{
+    banner("roster: a crowd walking past does not flush what is here");
+    rd_roster_t r;
+    rd_reset(&r);
+    const rd_secpost_t w = sec_wpa2();
+    const uint64_t S = 1000000ull;
+
+    rd_observe_wifi(&r, AP_TPLINK, true, "Sunset12", &w, 1, -42, NULL, T0);
+    rd_observe_wps(&r, AP_TPLINK, "TP-Link", "Archer C7 v2", false, T0);
+    for (unsigned k = 0; k < 10; k++) {
+        rd_observe_wifi(&r, CAM_WYZE, false, NULL, NULL, 6, -60, NULL, T0 + k * 1000ull);
+    }
+    uint64_t t = roster_crowd(&r, 1, T0 + S);
+    rd_observe_wifi(&r, CAM_WYZE, false, NULL, NULL, 6, -60, NULL, t + S);
+    rd_observe_wifi(&r, AP_TPLINK, true, "Sunset12", &w, 1, -42, NULL, t + S);
+
+    rd_device_t d;
+    CHECK(roster_find(&r, CAM_WYZE, &d) && d.sightings == 11 && d.first_us == T0,
+          "the camera came back as a stranger: %u sightings, first seen %us after it was",
+          (unsigned)d.sightings, (unsigned)((d.first_us - T0) / S));
+    CHECK(roster_find(&r, AP_TPLINK, &d) && strcmp(d.model, "Archer C7 v2") == 0,
+          "the router lost the model it had stated: \"%s\"", d.model);
+
+    /* THE TWINS. The table did not freeze: the last of the crowd is on it,
+     * and it is full. */
+    {
+        const uint8_t m[6] = { 0x4E, 0x77, 1, 69, 0x01, 0x02 };
+        CHECK(roster_find(&r, m, NULL) && rd_count(&r) == PR_ROSTER_MAX,
+              "the newest passer-by is not on the roster (%u held)", rd_count(&r));
+    }
+    /* Something that has GONE is given up before anybody still here,
+     * whatever it was: three minutes on, the camera's row goes first. */
+    rd_reset(&r);
+    rd_observe_wifi(&r, CAM_WYZE, false, NULL, NULL, 6, -60, NULL, T0);
+    for (unsigned i = 0; i < PR_ROSTER_MAX - 1u; i++) {
+        const uint8_t m[6] = { 0x4E, 0x78, 2, (uint8_t)i, 0x01, 0x02 };
+        rd_observe_wifi(&r, m, false, NULL, NULL, 6, -70, NULL, T0 + 170 * S + i * 1000ull);
+    }
+    {
+        const uint8_t m[6] = { 0x4E, 0x79, 3, 3, 0x01, 0x02 };
+        rd_observe_wifi(&r, m, false, NULL, NULL, 6, -70, NULL, T0 + 180 * S);
+        CHECK(!roster_find(&r, CAM_WYZE, NULL) && roster_find(&r, m, NULL),
+              "a camera three minutes gone was kept over a phone that is here");
+    }
+    /* A table of things all worth keeping still turns over, stalest first. */
+    rd_reset(&r);
+    for (unsigned i = 0; i < PR_ROSTER_MAX; i++) {
+        const uint8_t m[6] = { 0x2C, 0xAA, 0x8E, 0x09, 0x09, (uint8_t)i };
+        rd_observe_wifi(&r, m, false, NULL, NULL, 6, -60, NULL, T0 + i * 1000ull);
+    }
+    {
+        const uint8_t m0[6] = { 0x2C, 0xAA, 0x8E, 0x09, 0x09, 0 };
+        const uint8_t m1[6] = { 0x2C, 0xAA, 0x8E, 0x09, 0x09, 1 };
+        rd_observe_wifi(&r, PHONE_RAND, false, NULL, NULL, 6, -70, NULL, T0 + S);
+        CHECK(roster_find(&r, PHONE_RAND, NULL) && !roster_find(&r, m0, NULL) &&
+                  roster_find(&r, m1, NULL),
+              "a full table of cameras did not give its stalest row to a newcomer");
+    }
+    /* So is one whose model was read off a probe response before any
+     * beacon said it was an access point. */
+    rd_reset(&r);
+    {
+        const uint8_t soft[6] = { 0x16, 0xCC, 0x20, 0x11, 0x22, 0x44 };
+        rd_observe_wps(&r, soft, "TP-Link", "Archer C7 v2", false, T0);
+        (void)roster_crowd(&r, 5, T0 + S);
+        CHECK(roster_find(&r, soft, &d) && strcmp(d.model, "Archer C7 v2") == 0,
+              "a device that had stated its model was flushed by the crowd");
+    }
+    /* A private address that SAID something about itself is not a
+     * passer-by: a named Bluetooth device keeps its row through the crowd. */
+    rd_reset(&r);
+    {
+        const uint8_t band[6] = { 0x5A, 0x01, 0x02, 0x03, 0x04, 0x05 };
+        rd_observe_ble(&r, band, true, "Jo's Band", 0, NULL, 0, -60, T0);
+        (void)roster_crowd(&r, 4, T0 + S);
+        CHECK(roster_find(&r, band, &d) && strcmp(d.name, "Jo's Band") == 0,
+              "a named device on a private address was flushed by the crowd");
+    }
+}
+
 void test_roster(void)
 {
+    test_roster_fix_churn_does_not_flush_what_matters();
     test_roster_a_fixed_weakness_stops_being_reported();
     test_roster_any_exposure_is_one_honest_pass();
     test_roster_runs_for_hours_without_a_reset();
