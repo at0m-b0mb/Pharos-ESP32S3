@@ -55,7 +55,9 @@
 #include "pharos_survey.h"
 #include "pharos_survey_hook.h"
 #include "pharos_tower.h"
+#include "esp_task_wdt.h"
 #include "pharos_radio.h"
+#include "pharos_air.h"
 #include "pharos_lens.h"
 #include "pharos_fan.h"
 #include "pharos_range.h"
@@ -390,7 +392,15 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
     uint32_t heartbeat = 0;
     uint32_t since_paint = 0;
     s_ui_task = xTaskGetCurrentTaskHandle();
+    /* Watched: this loop switches the lenses and paints the verdict, and a
+     * device whose loop has stopped shows its last page for ever. */
+    (void)esp_task_wdt_add(NULL);
     for (;;) {
+        (void)esp_task_wdt_reset();
+        while (s_bench_hang) {
+            /* `diag hang`: spin without yielding the watchdog its reset. */
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
         /* Set when this pass has a touch to act on: it paints at once. */
         bool touched = false;
         /* A paint that a touch asked for and the display was too busy to
@@ -522,6 +532,7 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
             }
             s_tower_switching = false;
         }
+        radio_keep_listening(now);
 
         /* Repaint at ~5 Hz. LVGL runs on the BSP's own task, so all we do here
          * is push fresh text/values in under its lock; a short timeout means a

@@ -108,6 +108,11 @@ static ptw_state_t tower_state_of(const struct pharos_lens_display *d)
     if (!d) {
         return PTW_QUIET;
     }
+    /* A lens that cannot hear has no opinion - not a quiet one, and not a
+     * finding. See pharos_lens_display::deaf. */
+    if (d->deaf) {
+        return PTW_UNKNOWN;
+    }
     /* A lens whose score is not a threat scale states its own ring severity;
      * see pharos_lens_display::alert. Only the lenses whose score genuinely
      * measures threat let the ring read it off the number. */
