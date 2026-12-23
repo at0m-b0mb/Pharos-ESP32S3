@@ -58,7 +58,9 @@ STATE_SRCS := fuzz_state.c \
   $(ROOT)/components/pharos_engine/pharos_twin.c \
   $(ROOT)/components/pharos_engine/pharos_flood.c \
   $(ROOT)/components/pharos_engine/pharos_harvest.c \
-  $(ROOT)/components/pharos_engine/pharos_vigil.c
+  $(ROOT)/components/pharos_engine/pharos_vigil.c \
+  $(ROOT)/components/pharos_engine/pharos_vigil_page.c \
+  $(ROOT)/components/pharos_engine/pharos_motion.c
 
 # Everything else that listens.
 E := $(ROOT)/components/pharos_engine

@@ -40,6 +40,7 @@ idf_component_register(
         "pharos_squall.c"
         "pharos_twin.c"
         "pharos_vigil.c"
+        "pharos_vigil_page.c"
         "pharos_ward11.c"
         "pharos_tamper.c"
         "pharos_watch.c"

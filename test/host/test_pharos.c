@@ -682,6 +682,7 @@ int main(void)
     test_squall();
     test_ie_offsets();
     test_vigil();
+    test_vigil_page();
     test_ward11();
     test_tamper();
 

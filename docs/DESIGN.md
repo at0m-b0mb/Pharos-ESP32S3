@@ -66,6 +66,8 @@ That constraint buys three things:
 
 The rule for contributors follows: **if a lens contains an `if` that decides whether something is an attack, it is in the wrong file.** Lenses are plumbing; judgement lives in an engine, behind a test.
 
+That rule covers more than the score. A lens also chooses how loud the ring is, which words go on the face, what colour a row is, and when to hold a verdict back, and those are judgements a person acts on. Where a lens had grown them, they move to a `_page` file beside the engine: `pharos_vigil_page.c` holds Vigil's stillness gate, its "you moved lately" baseline, the place window, the guided walk and every word of its page, as functions of plain values that fill the same `pharos_lens_display` and `pharos_lens_row` the lens used to fill by hand. The lens keeps the lock, the clock, the sensors and the radio.
+
 Two honest exceptions, so nobody is surprised by them:
 
 - The screen geometry (`pharos_round.c`, `pharos_dial.c`) lives in `components/pharos_ui` and uses floats. It is host-tested too, and it scores nothing.

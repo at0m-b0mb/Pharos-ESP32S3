@@ -79,6 +79,14 @@ timestamps arrive out of order, repeat, and jump by an hour. It reports which
 guarded states it reached and fails if one was never exercised, because an
 invariant behind a condition that never held has proved nothing.
 
+It also drives the decisions that used to sit in a lens, where no test could
+build them. Vigil's are in `pharos_vigil_page.c` and are handed every band,
+with and without movement, on the same misbehaving clock: a countdown may
+never take the face from a live FOLLOWING, a walk's answer is never quieter
+than the room, a person who has not moved is never told a tag is following
+them, a short walk does not unsee a follower, and "you moved lately" is never
+measured over more than half an hour.
+
 ## Fuzzing everything else that listens
 
 Those two harnesses cover nine of the engines. The third,

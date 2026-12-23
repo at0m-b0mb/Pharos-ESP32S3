@@ -34,6 +34,7 @@ SRCS := \
   test_aegis.c \
   test_squall.c \
   test_vigil.c \
+  test_vigil_page.c \
   test_watch.c \
   test_rival.c \
   test_acoustic.c test_attrib.c test_pulse.c test_skew.c \
@@ -99,6 +100,7 @@ SRCS := \
   $(ROOT)/components/pharos_engine/pharos_squall.c \
   $(ROOT)/components/pharos_engine/pharos_twin.c \
   $(ROOT)/components/pharos_engine/pharos_vigil.c \
+  $(ROOT)/components/pharos_engine/pharos_vigil_page.c \
   $(ROOT)/components/pharos_engine/pharos_ward11.c \
   $(ROOT)/components/pharos_engine/pharos_tamper.c \
   $(ROOT)/components/pharos_engine/pharos_watch.c \
