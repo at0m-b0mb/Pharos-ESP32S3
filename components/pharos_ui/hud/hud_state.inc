@@ -220,6 +220,10 @@ static uint32_t s_h_beam_tick;
  * each costs can be measured on the board instead of argued about. Zero in
  * normal use. */
 static volatile uint32_t s_fx_off;
+/* Which way the next page change went (pharos_hud_travel), and which way
+ * the headings now settling came from. */
+static volatile int8_t s_travel;
+static int8_t s_glide_dir;
 static bool s_h_beam_swept;
 static int s_h_dot_px = HOME_DOT_LIVE_PX;
 
@@ -355,6 +359,7 @@ static lv_obj_t *s_zone_main[4];
 static lv_obj_t *s_zone_row[PHAROS_HUD_ROWS];
 static lv_obj_t *s_zone_page[2];
 static lv_obj_t *s_zone_start;
+static lv_obj_t *s_zone_say; /* home: the two lines under the verdict */
 static int s_zones_detail = -1;
 
 static pharos_hud_nav_cb_t s_nav_cb;

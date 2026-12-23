@@ -85,6 +85,39 @@ pharos_scan_plan_t pharos_scan_plan_camp(uint8_t channel);
  * pharos_ev_dot11_t summaries; the raw body is not kept anywhere. */
 bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus);
 void pharos_radio_rx_stop(void);
+/* Is a capture running right now - a lens's own or the background sweep. */
+bool pharos_radio_rx_running(void);
+
+/* THE BACKGROUND SWEEP: Wi-Fi for the listening detectors when the lens on
+ * the glass has no receiver of its own (the microphone lens and the pages).
+ * An ordinary sweep of every channel into a ring the radio owns; the pump
+ * drains pharos_radio_wifi_background_bus() and delivers with no active lens.
+ * Refused, returning false, unless a LISTENING lens holds both Wi-Fi
+ * capabilities and asked for something Wi-Fi, and while a lens's own capture
+ * is running. A lens's rx_start always takes the receiver from it. Called on
+ * the task that switches lenses, like every other start and stop. */
+bool pharos_radio_wifi_background(bool on);
+bool pharos_radio_wifi_background_on(void);
+pharos_bus_t *pharos_radio_wifi_background_bus(void);
+
+/* IS THE RECEIVER HEARING? The facts, for whoever has to say so on the
+ * glass; the judgement is ptw_ears() in pharos_tower.h. */
+typedef struct {
+    bool on;                 /* a capture is running                        */
+    bool background;         /* ...and it is the background sweep           */
+    uint32_t on_ms;          /* how long this capture has run               */
+    uint32_t off_ms;         /* receiver off for this long (0 while on)     */
+    uint32_t unheard_ms;     /* LISTENING time since the last decoded frame */
+    uint32_t start_fail;     /* starts failed since one last worked         */
+    uint32_t refused;        /* channel switches the driver refused, ever   */
+    uint32_t refused_run;    /* ...and how many in a row, up to now         */
+    uint16_t refused_mask;   /* ...and on which channels                    */
+} pharos_radio_health_t;
+void pharos_radio_health(pharos_radio_health_t *out);
+/* Bench only: make the running capture stop delivering frames without saying
+ * so (the silence watchdog should restart it), or `hard`, leave it as a
+ * receiver that would not restart. Nothing is transmitted either way. */
+void pharos_radio_bench_stall(bool hard);
 
 /* BLE observer (scan-only). Refuses without CAP_BLE_SCAN. NimBLE is built
  * observer-only, so this cannot advertise or connect. */
@@ -249,9 +282,18 @@ typedef struct {
      * in the callback. See pharos_radio_overhear_data(). */
     uint32_t data_kept, data_thinned;
     uint32_t sw_n, sw_us_sum, sw_us_max;   /* one channel switch             */
+    /* Switches the driver refused, and which channels (bit n = channel n). */
+    uint32_t sw_refused;
+    uint16_t sw_refused_mask;
+    /* Frames the driver stamped with a channel other than the hopper's. */
+    uint32_t ch_other;
+    uint32_t start_fail;                /* captures that would not start     */
+    /* A receiver that listened to nothing was restarted / would not restart. */
+    uint32_t revives, revive_fail;
     uint32_t starts, start_ms_last, start_ms_max;
     uint32_t stops, stop_ms_last, stop_ms_max, hop_wait_ms_max;
     uint32_t deaf_ms_total;             /* receiver off between captures     */
+    uint32_t deaf_open_ms;              /* of which: the gap open right now  */
     uint32_t on_ms[PHAROS_METER_CH];    /* listening time per channel        */
     /* The metronome: per channel, and split by whether BLE was scanning. */
     uint32_t pilot_heard[PHAROS_METER_CH], pilot_on_ms[PHAROS_METER_CH];

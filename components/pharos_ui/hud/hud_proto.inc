@@ -22,6 +22,8 @@ static void opa_anim_cb(void *obj, int32_t v);
 static void text_opa_anim_cb(void *obj, int32_t v);
 static void track_anim_cb(void *obj, int32_t v);
 static void fade_in(lv_obj_t *const *objs, unsigned n);
+static void glide_cb(void *obj, int32_t t_ms);
+static void glide_in(lv_obj_t *const *objs, unsigned n, int dir, uint32_t delay_ms);
 static void set_arc_value(lv_obj_t *o, int v);
 static const lv_font_t *font_of(ps_type_t t);
 static lv_obj_t *mk_box(lv_obj_t *parent);

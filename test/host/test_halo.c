@@ -36,6 +36,7 @@
 #include "pharos_lens.h"
 #include "pharos_round.h"
 #include "pharos_style.h"
+#include "pharos_audio.h"
 #include "test_support.h"
 
 /* ---- the contract ----------------------------------------------------- */
@@ -1569,30 +1570,49 @@ static void test_the_keeper_says_something_useful(void)
     /* Whose find it is. A drill owns what it raises and never what was
      * already in the book; nothing outside a drill is ever the drill's. */
     {
-        for (unsigned m = 0; m < 16u; m++) {
+        for (unsigned m = 0; m < 32u; m++) {
             const bool in = m & 1u, was = m & 2u, fresh = m & 4u, atk = m & 8u;
-            const bool own = ph_drill_owns(in, was, fresh, atk);
+            const bool other = m & 16u;
+            const bool own = ph_drill_owns(in, was, fresh, atk, other);
             if (!in) {
                 CHECK(!own, "noted outside a drill and called the drill's (%u)", m);
             }
-            if (in && atk) {
+            if (in && atk && !other) {
                 CHECK(own, "an attack during a drill read as the room's (%u)", m);
             }
-            if (in && fresh) {
+            if (in && fresh && !(atk && other)) {
                 CHECK(own, "first heard during a drill read as the room's (%u)", m);
             }
+            /* A REAL ATTACK DURING A DRILL IS NOT THE DRILL'S. Every network
+             * a drill attacks is called DRILL-NET; an attack that names any
+             * other network is on somebody's real one. It used to take the
+             * drill's mark and be wiped with the drill's findings. */
+            if (in && atk && other) {
+                CHECK(!own, "a real network's attack was called a drill (%u)", m);
+            }
         }
-        CHECK(!ph_drill_owns(true, false, false, false),
+        CHECK(!ph_drill_owns(true, false, false, false, false),
               "a device found before the drill became the drill's");
-        CHECK(ph_drill_owns(true, true, false, false),
+        CHECK(ph_drill_owns(true, true, false, false, false),
               "a drill's device heard again stopped being the drill's");
+        /* Which names are another network's. */
+        CHECK(ph_attack_names_other_net("Deauth: Home-WiFi ch6"), "a real network");
+        CHECK(ph_attack_names_other_net("Twin: Cafe"), "and a copied one");
+        CHECK(!ph_attack_names_other_net("Deauth: DRILL-NET ch6"), "the drill's own");
+        CHECK(!ph_attack_names_other_net("Twin: DRILL-NET 2 ch1"), "any of the drill's");
+        CHECK(!ph_attack_names_other_net("Deauth: unnamed net ch6"), "no name is no proof");
+        CHECK(!ph_attack_names_other_net("someone is deauthing"), "nor no victim at all");
+        CHECK(!ph_attack_names_other_net("fake networks flooding"), "nor a flood");
+        CHECK(!ph_attack_names_other_net("Bluetooth spam"), "nor spam");
+        CHECK(!ph_attack_names_other_net("Deauth: "), "nor an empty name");
+        CHECK(!ph_attack_names_other_net(NULL), "nor nothing");
         /* The one that was photographed: a real Flipper, in the book for
          * five minutes, heard again while a flood drill played, and again
          * in the drill's tail. */
         {
-            bool mark = ph_drill_owns(false, false, true, false);  /* found, no drill */
-            mark = ph_drill_owns(true, mark, false, false);        /* heard in the drill */
-            mark = ph_drill_owns(true, mark, false, false);        /* and in its tail */
+            bool mark = ph_drill_owns(false, false, true, false, false);  /* found, no drill */
+            mark = ph_drill_owns(true, mark, false, false, false);        /* heard in the drill */
+            mark = ph_drill_owns(true, mark, false, false, false);        /* and in its tail */
             CHECK(!mark, "a real device was called a drill");
         }
     }
@@ -2592,7 +2612,17 @@ static void test_halo_who_may_interrupt(void)
     for (unsigned i = 0; i < sizeof others / sizeof others[0]; i++) {
         CHECK(!ph_attack_interrupts(PH_CONF_MED, others[i]), "%s: possible waits", others[i]);
         CHECK(ph_attack_interrupts(PH_CONF_HIGH, others[i]), "%s: sure does not", others[i]);
-        CHECK(strstr(ph_attack_stopped(others[i]), "network") != NULL, "%s", others[i]);
+        /* What has stopped is said in that attack's own terms: a tone, a
+         * jammed band and a changed site are not "this network". */
+        const bool net = strcmp(others[i], "wifi.squall") != 0 &&
+                         strcmp(others[i], "wifi.sentinel") != 0 &&
+                         strcmp(others[i], "mic.whisper") != 0;
+        CHECK((strstr(ph_attack_stopped(others[i]), "network") != NULL) == net,
+              "%s: %s", others[i], ph_attack_stopped(others[i]));
+        CHECK(strstr(ph_attack_stopped(others[i]), "Tap me to clear") != NULL,
+              "%s says how to clear it", others[i]);
+        CHECK(strlen(ph_attack_stopped(others[i])) <=
+              strlen(ph_attack_stopped("wifi.watch")), "%s fits where Watch's does", others[i]);
     }
     CHECK(ph_attack_interrupts(PH_CONF_MED, "rf.rival"), "spam interrupts as possible");
     CHECK(!ph_attack_interrupts(PH_CONF_LOW, "rf.rival"), "but not on a weak sign");
@@ -2601,8 +2631,421 @@ static void test_halo_who_may_interrupt(void)
           "and its card does not talk about a network");
 }
 
+/* EVERY CHECK THAT CAN RAISE ITS VOICE IS EITHER AN ATTACK WITH WORDS FOR
+ * IT, OR IS SAID NOT TO BE ONE.
+ *
+ * The list of attacks was a table in the UI that named nine checks. Ward was
+ * not one of them, so the one check that guards a single network could go to
+ * ALARM on the ring and never reach WHAT I FOUND, the card or the sound. The
+ * table is here now, where a check added without an answer fails the suite. */
+static void test_halo_every_check_is_an_attack_or_not(void)
+{
+    banner("halo: every check is an attack with words, or is said not to be one");
+    static const char *const not_attacks[] = {
+        "wifi.census", "wifi.probe", "ble.vigil", "net.roster",
+        "wifi.spectrum", "wifi.locate",
+    };
+    for (unsigned i = 0; i < ph_check_count(); i++) {
+        const char *id = ph_check_at(i)->id;
+        const char *say = ph_attack_say(id);
+        bool listed = false;
+        for (unsigned k = 0; k < sizeof not_attacks / sizeof not_attacks[0]; k++) {
+            listed = listed || strcmp(id, not_attacks[k]) == 0;
+        }
+        CHECK((say != NULL) != listed, "%s: %s", id,
+              say ? "an attack AND on the not-an-attack list" : "has no answer");
+        if (say) {
+            CHECK(strlen(say) < PSG_NAME, "\"%s\" does not fit the book", say);
+            CHECK(ph_prop_of(PCAT_ATTACK, say) != PH_PROP_NONE, "%s has a picture", id);
+            CHECK(ph_attack_stopped(id)[0], "%s can be said to have stopped", id);
+        }
+    }
+    CHECK(ph_attack_say("wifi.ward") != NULL, "Ward's alarm is an attack");
+    CHECK(ph_attack_say("wifi.watch") && strcmp(ph_attack_say("wifi.watch"),
+          "someone is deauthing") == 0, "and Watch's words did not change");
+    CHECK(ph_attack_say(NULL) == NULL && ph_attack_say("sys.audit") == NULL,
+          "nobody, and a page, raise no attack");
+}
+
+/* A SOUND FOLLOWS THE SAME SCALE THE RING DOES.
+ *
+ * The chime under an open page was taken from its score, whatever the score
+ * measured: the System page's is the battery, and it played the ALARM chime
+ * as the charge passed 75%. A lens whose score is not a threat scale says
+ * its own severity (has_alert), and that is what is sounded. */
+static void test_halo_a_chime_follows_the_threat_not_the_number(void)
+{
+    banner("halo: a chime follows the threat, not whatever the number measures");
+    struct pharos_lens_display d;
+    memset(&d, 0, sizeof d);
+    CHECK_EQ(ph_chime_band(NULL), 0);
+    CHECK_EQ(ph_chime_band(&d), 0);
+    /* The battery at 80%, on a page that says it is no threat. */
+    d.has_score = true; d.score = 80; d.has_alert = true; d.alert = 0;
+    CHECK_EQ(ph_chime_band(&d), 0);
+    /* Proximity on FIND IT: walking toward your own target is not an alarm. */
+    d.score = 95;
+    CHECK_EQ(ph_chime_band(&d), 0);
+    /* A lens stating its severity is sounded at that severity... */
+    d.score = 10; d.alert = 3;
+    CHECK_EQ(ph_chime_band(&d), 4);
+    d.alert = 2;
+    CHECK_EQ(ph_chime_band(&d), 3);
+    d.alert = 1;
+    CHECK_EQ(ph_chime_band(&d), 1);
+    /* ...and one whose score IS the threat keeps the bands it had. */
+    memset(&d, 0, sizeof d);
+    d.has_score = true;
+    static const struct { uint8_t score, band; } k[] = {
+        { 0, 0 }, { 19, 0 }, { 20, 1 }, { 39, 1 }, { 40, 2 }, { 59, 2 },
+        { 60, 3 }, { 74, 3 }, { 75, 4 }, { 100, 4 },
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+        d.score = k[i].score;
+        CHECK(ph_chime_band(&d) == k[i].band, "score %u", k[i].score);
+    }
+    /* A lens that cannot hear, and a drill's simulation, say nothing here. */
+    d.score = 90; d.deaf = true;
+    CHECK_EQ(ph_chime_band(&d), 0);
+}
+
+/* THE LOUDER ALERT IS THE ONE THAT PLAYS.
+ *
+ * A request that arrived while any chime was sounding was dropped, so the
+ * ALARM for an attack that began during the two notes of a lesser warning
+ * was never heard at all. */
+static void test_audio_the_louder_alert_wins(void)
+{
+    banner("audio: a louder alert is not dropped behind a quieter one");
+    CHECK(pharos_audio_takes(PHAROS_ALERT_ALARM, PHAROS_ALERT_NONE, PHAROS_ALERT_NONE),
+          "nothing sounding: it plays");
+    CHECK(pharos_audio_takes(PHAROS_ALERT_ACK, PHAROS_ALERT_NONE, PHAROS_ALERT_NONE),
+          "even a tick");
+    CHECK(pharos_audio_takes(PHAROS_ALERT_ALARM, PHAROS_ALERT_NONE, PHAROS_ALERT_SUSPECT),
+          "an alarm over a playing warning");
+    CHECK(pharos_audio_takes(PHAROS_ALERT_ALARM, PHAROS_ALERT_NOTICE, PHAROS_ALERT_ACK),
+          "and over a waiting notice");
+    CHECK(pharos_audio_takes(PHAROS_ALERT_SUSPECT, PHAROS_ALERT_NONE, PHAROS_ALERT_CLEAR),
+          "a warning over the all-clear");
+    /* The honest twins: a backlog is still only a longer alarm. */
+    CHECK(!pharos_audio_takes(PHAROS_ALERT_ALARM, PHAROS_ALERT_NONE, PHAROS_ALERT_ALARM),
+          "the same again is dropped");
+    CHECK(!pharos_audio_takes(PHAROS_ALERT_NOTICE, PHAROS_ALERT_NONE, PHAROS_ALERT_ALARM),
+          "a quieter one does not cut an alarm short");
+    CHECK(!pharos_audio_takes(PHAROS_ALERT_SUSPECT, PHAROS_ALERT_ALARM, PHAROS_ALERT_NOTICE),
+          "nor take the place of a waiting alarm");
+    CHECK(!pharos_audio_takes(PHAROS_ALERT_ACK, PHAROS_ALERT_NONE, PHAROS_ALERT_CLEAR),
+          "a tick waits for nothing");
+    CHECK(!pharos_audio_takes(PHAROS_ALERT_NONE, PHAROS_ALERT_NONE, PHAROS_ALERT_NONE),
+          "nothing asked, nothing played");
+}
+
+/* AN ALERT IS NOT CLOSED BY A PRESS THAT WAS NOT MEANT FOR IT.
+ *
+ * The alert takes the glass by itself. A finger already on its way down to
+ * the page that was there a moment ago landed on the card instead, and one
+ * tap on an alert opens everything found - the card was gone unread. A
+ * press only counts once the card has been up long enough to have been
+ * seen: the page takes a third of a second to reach the glass. */
+static void test_halo_an_alert_is_not_closed_by_a_stray_press(void)
+{
+    banner("halo: an alert is not closed by a press that was not meant for it");
+    const uint64_t at = 5000000ull;
+    CHECK(ph_alert_swallows(at, at), "the same instant");
+    CHECK(ph_alert_swallows(at + 300000ull, at), "while the page is still arriving");
+    CHECK(ph_alert_swallows(at + PH_ALERT_GUARD_US - 1ull, at), "just inside");
+    CHECK(!ph_alert_swallows(at + PH_ALERT_GUARD_US, at), "a press after that is meant");
+    CHECK(!ph_alert_swallows(at + 10000000ull, at), "and so is one ten seconds on");
+    CHECK(!ph_alert_swallows(at, 0), "no alert shown, nothing swallowed");
+    CHECK(!ph_alert_swallows(at - 1ull, at), "a clock that ran backwards swallows nothing");
+    CHECK(PH_ALERT_GUARD_US >= 500000ull && PH_ALERT_GUARD_US <= 1000000ull,
+          "long enough to see, short enough not to feel stuck");
+
+    /* A card's text turns its pages from when the card went up, not from
+     * a clock that has been running since boot. */
+    CHECK_EQ(ph_card_page(0, 7000, 3), 0);
+    CHECK_EQ(ph_card_page(6999, 7000, 3), 0);
+    CHECK_EQ(ph_card_page(7000, 7000, 3), 1);
+    CHECK_EQ(ph_card_page(14000, 7000, 3), 2);
+    CHECK_EQ(ph_card_page(21000, 7000, 3), 0);
+    CHECK_EQ(ph_card_page(99999, 7000, 1), 0);
+    CHECK_EQ(ph_card_page(99999, 7000, 0), 0);
+    CHECK_EQ(ph_card_page(99999, 0, 3), 0);
+
+    /* The home page's "tap me" lines lie inside a zone that takes a tap,
+     * and that zone stops short of the bottom strip's. */
+    {
+        const int top = PH_HOME_SAY_ZONE_Y - PH_HOME_SAY_ZONE_H / 2;
+        const int bot = PH_HOME_SAY_ZONE_Y + PH_HOME_SAY_ZONE_H / 2;
+        CHECK(top <= PH_HOME_SAY1_Y - 10 && bot >= PH_HOME_SAY2_Y + 10,
+              "both lines are inside it (%d..%d)", top, bot);
+        CHECK(bot <= 176 - 84 / 2, "and it leaves the bottom strip alone (%d)", bot);
+        CHECK(PH_HOME_SAY_ZONE_W >= PH_HOME_SAY_W, "as wide as the widest line");
+        CHECK(ps_touchable(PH_HOME_SAY_ZONE_W, PH_HOME_SAY_ZONE_H), "and a fingertip fits");
+    }
+
+    /* A drill is not drawn in the colour of a finding. */
+    CHECK(PS_DRILL != PS_BAD && PS_DRILL != PS_HIGH && PS_DRILL != PS_WARN &&
+          PS_DRILL != PS_GOOD, "a rehearsal has a colour no verdict uses");
+}
+
+/* FOUR QUESTIONS, AND EVERY CHECK BEHIND EXACTLY ONE OF THEM.
+ *
+ * The front page drew one unnamed dot per armed check - sixteen of them on
+ * the owner's board - and its owner could not say what any of them was.
+ * It draws one named light per QUESTION now, lit by the worst of the checks
+ * behind it. The same table is the family pages', so the light on the front
+ * page and the page it opens can never list different things. */
+static void test_halo_four_questions_cover_every_check(void)
+{
+    banner("halo: four questions, and every check is behind exactly one");
+    /* The one check that answers no question: a tool you walk with. */
+    static const char *const k_tool_only[] = { "wifi.locate" };
+    /* Members that are pages, not checks: they have no light of their own. */
+    static const char *const k_pages[] = { "sys.survey" };
+    for (unsigned i = 0; i < ph_check_count(); i++) {
+        const char *id = ph_check_at(i)->id;
+        unsigned in = 0;
+        for (unsigned g = 0; g < PH_GROUP_N; g++) {
+            const char *const *m = ph_group_members((ph_group_t)g);
+            for (unsigned k = 0; m && m[k]; k++) {
+                in += strcmp(m[k], id) == 0 ? 1u : 0u;
+            }
+        }
+        bool tool = false;
+        for (unsigned k = 0; k < sizeof k_tool_only / sizeof k_tool_only[0]; k++) {
+            tool = tool || strcmp(k_tool_only[k], id) == 0;
+        }
+        CHECK(in == (tool ? 0u : 1u), "%s is behind %u questions", id, in);
+        CHECK((ph_group_of(id) == PH_GROUP_NONE) == tool, "%s: the lookup disagrees", id);
+    }
+    for (unsigned g = 0; g < PH_GROUP_N; g++) {
+        const char *const *m = ph_group_members((ph_group_t)g);
+        unsigned checks = 0;
+        CHECK(m && m[0], "question %u has nothing behind it", g);
+        for (unsigned k = 0; m && m[k]; k++) {
+            CHECK_EQ(ph_group_of(m[k]), g);
+            if (ph_check_of(m[k])) {
+                checks++;
+                continue;
+            }
+            bool page = false;
+            for (unsigned p = 0; p < sizeof k_pages / sizeof k_pages[0]; p++) {
+                page = page || strcmp(k_pages[p], m[k]) == 0;
+            }
+            CHECK(page, "%s is neither a check nor a known page", m[k]);
+        }
+        CHECK(checks >= 1u, "question %u has no check behind it", g);
+        /* The light's name is drawn on the ring, which holds seven letters. */
+        const char *lt = ph_group_light((ph_group_t)g);
+        CHECK(lt && lt[0] && strlen(lt) <= PD_RING_NAME_MAX, "light %u: '%s'", g, lt ? lt : "");
+        for (unsigned o = 0; o < g; o++) {
+            CHECK(strcmp(lt, ph_group_light((ph_group_t)o)) != 0, "two lights are called %s", lt);
+        }
+    }
+    CHECK(ph_group_members(PH_GROUP_N) == NULL, "a fifth question");
+    CHECK_EQ(ph_group_of("wifi.ward"), PH_GROUP_ATTACK);
+    CHECK_EQ(ph_group_of("rf.rival"), PH_GROUP_TOOLS);
+    CHECK_EQ(ph_group_of("ble.vigil"), PH_GROUP_FOLLOW);
+    CHECK_EQ(ph_group_of("wifi.census"), PH_GROUP_PLACE);
+    CHECK_EQ(ph_group_of("sys.audit"), PH_GROUP_NONE);
+    CHECK_EQ(ph_group_of("no.such"), PH_GROUP_NONE);
+    CHECK_EQ(ph_group_of(NULL), PH_GROUP_NONE);
+
+    /* THE LIGHT IS ITS WORST MEMBER. Dot states: 0 quiet, 1 noted, 2 a
+     * finding, 3 alarm, 4 has not listened yet. "Not listened" is the least
+     * of them - one check that has had its turn and found nothing is an
+     * answer, and an unheard one beside it does not take that away - but a
+     * light none of whose checks has listened says so, and is not green. */
+    {
+        static const uint8_t k_order[5] = { 4, 0, 1, 2, 3 }; /* least to worst */
+        for (unsigned a = 0; a < 5u; a++) {
+            for (unsigned b = 0; b < 5u; b++) {
+                const uint8_t want = k_order[a > b ? a : b];
+                CHECK_EQ(ph_light_fold(k_order[a], k_order[b]), want);
+            }
+        }
+        CHECK_EQ(ph_light_fold(4, 4), 4);
+        CHECK_EQ(ph_light_fold(0, 3), 3);
+        CHECK_EQ(ph_light_fold(9, 2), 2);   /* nonsense in is "not listened" */
+        CHECK_EQ(ph_light_fold(2, 200), 2);
+    }
+}
+
+/* THE FOUR NAMES, WHERE THEY ARE DRAWN.
+ *
+ * The first photograph of four named lights had ATTACK and PLACE written
+ * through the ends of "WORTH A LOOK": the layout that was supposed to keep
+ * names off the headline modelled a ring the device stopped drawing long
+ * ago. So this asserts the positions the HUD really uses, against the
+ * things really on the home face. */
+static bool light_names_clear(int16_t name_r, char *why, size_t cap)
+{
+    const unsigned n = PH_GROUP_N;
+    const float h = (float)PS_TYPE_PX[PS_TYPE_LABEL];
+    float bx0[PH_GROUP_N], bx1[PH_GROUP_N], by0[PH_GROUP_N], by1[PH_GROUP_N];
+    why[0] = '\0';
+    for (unsigned i = 0; i < n; i++) {
+        const float w = (float)ps_text_w(PS_TYPE_LABEL,
+                            (unsigned)strlen(ph_group_light((ph_group_t)i)));
+        const pr_point_t c = pr_polar(name_r, ph_beam_deg(i, i, n, 0));
+        const float cx = (float)(c.x - PR_CX), cy = (float)(c.y - PR_CY);
+        const float x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - h / 2, y1 = cy + h / 2;
+        bx0[i] = x0; bx1[i] = x1; by0[i] = y0; by1[i] = y1;
+        /* On the glass, corners and all. */
+        const float fx = fabsf(x0) > fabsf(x1) ? fabsf(x0) : fabsf(x1);
+        const float fy = fabsf(y0) > fabsf(y1) ? fabsf(y0) : fabsf(y1);
+        if (sqrtf(fx * fx + fy * fy) > (float)PR_SAFE_R) {
+            snprintf(why, cap, "name %u leaves the glass", i);
+            return false;
+        }
+        /* Off its own light, at the size of the one that is listening
+         * (22 px across) and with four pixels of air. */
+        const pr_point_t d = pr_polar(PD_RING_DOT_R, ph_beam_deg(i, i, n, 0));
+        const float ddx = (float)(d.x - PR_CX), ddy = (float)(d.y - PR_CY);
+        const float px = ddx < x0 ? x0 : ddx > x1 ? x1 : ddx;
+        const float py = ddy < y0 ? y0 : ddy > y1 ? y1 : ddy;
+        if (sqrtf((ddx - px) * (ddx - px) + (ddy - py) * (ddy - py)) < 11.0f + 4.0f) {
+            snprintf(why, cap, "name %u is on its own light", i);
+            return false;
+        }
+        /* Off the verdict word, which runs the width of the face. */
+        const float word0 = (float)PH_HOME_WORD_Y - (float)PS_TYPE_PX[PS_TYPE_HERO] / 2;
+        const float word1 = (float)PH_HOME_WORD_Y + (float)PS_TYPE_PX[PS_TYPE_HERO] / 2;
+        if (y1 + 6.0f > word0 && y0 - 6.0f < word1) {
+            snprintf(why, cap, "name %u is on the verdict word", i);
+            return false;
+        }
+        /* Off the keeper: its WHOLE box, at both ends of its float. The top
+         * of the calm picture is only a lamp on a hat, and a name beside
+         * that looked clear in a photograph - but the keeper cheers, dances
+         * and juggles, and measured over all 138 frames it reaches 57 px
+         * either side of the middle right up to the top. */
+        const float ktop = (float)(PH_KEEPER_Y - PH_KEEPER_H / 2 - PH_KEEPER_FLOAT);
+        const float kbot = (float)(PH_KEEPER_Y + PH_KEEPER_H / 2 + PH_KEEPER_FLOAT);
+        const bool in_body = y1 > ktop && y0 < kbot &&
+                             x0 < (float)PH_KEEPER_W / 2 + 4.0f && x1 > -((float)PH_KEEPER_W / 2 + 4.0f);
+        if (in_body) {
+            snprintf(why, cap, "name %u is on the keeper", i);
+            return false;
+        }
+    }
+    for (unsigned i = 0; i < n; i++) {
+        for (unsigned k = i + 1u; k < n; k++) {
+            const float gx = (bx0[k] - bx1[i]) > (bx0[i] - bx1[k]) ? (bx0[k] - bx1[i]) : (bx0[i] - bx1[k]);
+            const float gy = (by0[k] - by1[i]) > (by0[i] - by1[k]) ? (by0[k] - by1[i]) : (by0[i] - by1[k]);
+            if ((gx > gy ? gx : gy) < 12.0f) {
+                snprintf(why, cap, "names %u and %u touch", i, k);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static void test_halo_the_four_names_are_clear_of_everything(void)
+{
+    banner("halo: the four names clear their lights, the keeper and the word");
+    char why[48];
+    CHECK(light_names_clear(PH_LIGHT_NAME_R, why, sizeof why), "%s", why);
+    /* The rule has teeth: further out a name is on its light, further in it
+     * is on the keeper. */
+    CHECK(!light_names_clear(PH_LIGHT_NAME_R + 14, why, sizeof why), "14 px out passed");
+    CHECK(!light_names_clear(PH_LIGHT_NAME_R - 20, why, sizeof why), "20 px in passed");
+    /* And the function the HUD calls is the position asserted. */
+    for (unsigned i = 0; i < PH_GROUP_N; i++) {
+        int16_t dx = 0, dy = 0;
+        ph_light_name_at(i, PH_GROUP_N, &dx, &dy);
+        const pr_point_t c = pr_polar(PH_LIGHT_NAME_R, ph_beam_deg(i, i, PH_GROUP_N, 0));
+        CHECK_EQ(dx, c.x - PR_CX);
+        CHECK_EQ(dy, c.y - PR_CY);
+    }
+    ph_light_name_at(9, PH_GROUP_N, NULL, NULL); /* survivable */
+    /* The lights do not move: a pair on each shoulder of the keeper. */
+    CHECK_NEAR(ph_beam_deg(0, 0, PH_GROUP_N, 0), 270.0, 0.01);
+    CHECK_NEAR(ph_beam_deg(1, 1, PH_GROUP_N, 0), 310.0, 0.01);
+    CHECK_NEAR(ph_beam_deg(2, 2, PH_GROUP_N, 0), 410.0, 0.01);
+    CHECK_NEAR(ph_beam_deg(3, 3, PH_GROUP_N, 0), 450.0, 0.01);
+}
+
+/* WHICH WAY A PAGE CHANGE WENT, AND HOW ITS HEADING SETTLES.
+ *
+ * Coming back out of a page and going down into one were the same blink.
+ * The heading now settles in from the side the change came from. */
+static void test_halo_a_page_says_which_way_it_came(void)
+{
+    banner("halo: a page change says which way it went");
+    /* Deeper is on, shallower is back, whatever the gesture was. */
+    CHECK_EQ(ph_travel(0, 1, 0), 1);
+    CHECK_EQ(ph_travel(1, 2, -1), 1);
+    CHECK_EQ(ph_travel(2, 1, 0), -1);
+    CHECK_EQ(ph_travel(5, 0, 1), -1);   /* hold for home, from the bottom */
+    /* Along the row of places, the gesture decides. */
+    CHECK_EQ(ph_travel(1, 1, 1), 1);
+    CHECK_EQ(ph_travel(1, 1, -1), -1);
+    CHECK_EQ(ph_travel(1, 1, 7), 1);
+    /* THE BENIGN TWIN: a page that only repainted went nowhere, and its
+     * heading must not twitch four times a second. */
+    CHECK_EQ(ph_travel(0, 0, 0), 0);
+    CHECK_EQ(ph_travel(3, 3, 0), 0);
+
+    /* The glide: starts a full step out on the right side, ends at exactly
+     * nothing, never moves away from where it is going, never overshoots. */
+    CHECK_EQ(ph_glide_at(-1, 0), -PH_GLIDE_PX);
+    CHECK_EQ(ph_glide_at(1, 0), PH_GLIDE_PX);
+    CHECK_EQ(ph_glide_at(1, PH_GLIDE_MS), 0);
+    CHECK_EQ(ph_glide_at(-1, PH_GLIDE_MS), 0);
+    CHECK_EQ(ph_glide_at(1, 999999u), 0);
+    CHECK_EQ(ph_glide_at(0, 0), 0);
+    CHECK_EQ(ph_glide_at(0, 100), 0);
+    int16_t last = PH_GLIDE_PX;
+    for (uint32_t t = 0; t <= PH_GLIDE_MS + 20u; t++) {
+        const int16_t f = ph_glide_at(1, t);
+        const int16_t b = ph_glide_at(-1, t);
+        CHECK(f >= 0 && f <= last, "on: %d px at %u ms after %d", f, (unsigned)t, last);
+        CHECK_EQ(b, -f);                /* back is its mirror */
+        last = f;
+    }
+    /* Eased OUT: most of the way there in the first third, so a page that
+     * is ready is seen nearly in place and settles. */
+    CHECK(ph_glide_at(1, PH_GLIDE_MS / 3u) <= PH_GLIDE_PX / 3,
+          "a third of the way through it is still %d px out", ph_glide_at(1, PH_GLIDE_MS / 3u));
+    /* And not a jump: no frame of thirty milliseconds moves it further
+     * than a third of the whole step. */
+    for (uint32_t t = 0; t + 30u <= PH_GLIDE_MS; t += 5u) {
+        CHECK(ph_glide_at(1, t) - ph_glide_at(1, t + 30u) <= PH_GLIDE_PX / 3 + 1,
+              "a %d px jump at %u ms", ph_glide_at(1, t) - ph_glide_at(1, t + 30u), (unsigned)t);
+    }
+
+    /* A HEADING A STEP TO THE SIDE IS STILL ON THE GLASS. The widest title
+     * a list page carries is twelve letters, at the top of the circle where
+     * the glass is narrowest. Asked of the glass itself and not of the safe
+     * radius: the safe radius is for where things REST, and the heading
+     * rests where it always did. For a quarter of a second it may stand in
+     * the margin; it may not be cut off by the edge. */
+    {
+        const int16_t w = ps_text_w(PS_TYPE_TITLE, 12);
+        const int16_t h = PS_TYPE_PX[PS_TYPE_TITLE];
+        CHECK(pr_text_fits(w, h, PH_STORY_TITLE_Y, PR_SAFE_R), "the title does not fit at rest");
+        CHECK(pr_text_fits((int16_t)(w + 2 * PH_GLIDE_PX), h, PH_STORY_TITLE_Y, PR_R),
+              "a 12-letter title %d px to the side is cut off by the glass", PH_GLIDE_PX);
+        CHECK(!pr_text_fits((int16_t)(w + 2 * 40), h, PH_STORY_TITLE_Y, PR_R),
+              "a 40 px step passed: the check has no teeth");
+    }
+    /* The wait in the dark is shorter than the glide is long: there is
+     * movement left to see when the light is back. */
+    CHECK(PH_GLIDE_DARK_MS < PH_GLIDE_MS, "the glide is over before the light");
+}
+
 void test_halo(void)
 {
+    test_halo_four_questions_cover_every_check();
+    test_halo_a_page_says_which_way_it_came();
+    test_halo_the_four_names_are_clear_of_everything();
+    test_halo_an_alert_is_not_closed_by_a_stray_press();
+    test_halo_every_check_is_an_attack_or_not();
+    test_halo_a_chime_follows_the_threat_not_the_number();
+    test_audio_the_louder_alert_wins();
     test_halo_who_may_interrupt();
     test_the_list_cards_follow_the_glass();
     test_a_busy_lens_does_not_empty_its_page();

@@ -805,14 +805,18 @@ static void test_a_full_book_keeps_what_is_certain(void)
     }
     CHECK(b.full, "refusing is still reported");
 
-    /* A tracker does not displace a camera, however sure: rank comes first,
-     * as it did. */
+    /* A tag that is merely nearby does not displace a camera: rank comes
+     * first, as it did. One that is FOLLOWING does - it ranks above a camera
+     * now (test_a_following_tracker_outranks_a_camera), where it used to be
+     * refused by a book of guesses at cameras. */
     psg_reset(&b, 0);
     for (unsigned i = 0; i < PSG_MAX; i++) {
         const uint8_t a[6] = { 0x00, 0x11, 0x22, 0x33, 0x44, (uint8_t)i };
         psg_note(&b, PCAT_CAMERA, PH_CONF_LOW, "a camera, perhaps", a, (i + 1u) * SEC);
     }
-    CHECK(!file_tag(&b, 200, true, 100u * SEC), "a tracker displaced a camera");
+    CHECK(!file_tag(&b, 201, false, 99u * SEC), "a tag merely nearby displaced a camera");
+    CHECK(file_tag(&b, 200, true, 100u * SEC),
+          "a tag that is following was refused for a book of guesses at cameras");
     /* A camera the registry confirms does displace a guess at one. */
     {
         const uint8_t a[6] = { 0x00, 0x11, 0x22, 0x33, 0x55, 0x01 };

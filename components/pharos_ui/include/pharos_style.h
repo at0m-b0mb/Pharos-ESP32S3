@@ -155,6 +155,9 @@ unsigned ps_capacity(ps_type_t t, int16_t dy, int16_t r);
 #define PS_WARN  0xFFC34Au /* worth knowing               */
 #define PS_HIGH  0xEF9239u /* one real finding            */
 #define PS_BAD   0xE75142u /* act on this                 */
+/* A rehearsal. Not on the verdict scale: a drill's card says the real words -
+ * that is what is being tested - and must not also wear the real colour. */
+#define PS_DRILL 0x7CC4FFu
 
 /* The ground. AMOLED: an unlit pixel costs no power AND is a true black, so
  * the field is 0x000000 rather than a dark grey. Cards lift off it instead of

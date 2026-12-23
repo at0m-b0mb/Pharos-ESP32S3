@@ -62,6 +62,12 @@ void app_main(void)
         nvs_flash_erase();
         nvs_flash_init();
     }
+    {
+        /* A restart nobody asked for is written down before anything else
+         * can go wrong: see pharos_crash_note_boot(). */
+        extern void pharos_crash_note_boot(void);
+        pharos_crash_note_boot();
+    }
 
     /* The default event loop MUST exist before esp_wifi_init(), even for a
      * receive-only, NULL-mode driver: the Wi-Fi stack posts internal events
@@ -81,8 +87,14 @@ void app_main(void)
 
     pharos_bsp_status_t bsp;
     if (!pharos_bsp_init(&bsp)) {
-        ESP_LOGE(TAG, "board bring-up failed; halting");
-        /* Do not proceed on a half-initialised board. */
+        ESP_LOGE(TAG, "board bring-up failed: the panel did not start");
+        /* Do not proceed on a half-initialised board: no lens, no radio, no
+         * UI. But a black screen with a dead console could not be asked what
+         * was wrong, and `diag` exists to answer exactly that - so the
+         * console still comes up. It refuses nothing; the commands that need
+         * the UI find nothing running and say so or do nothing. */
+        pharos_console_start();
+        ESP_LOGE(TAG, "console only. Type 'diag'.");
         return;
     }
 

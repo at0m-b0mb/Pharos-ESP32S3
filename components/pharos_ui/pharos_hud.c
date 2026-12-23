@@ -95,12 +95,40 @@
 #include "hud/hud_guide.inc"
 #include "hud/hud_splash.inc"
 
+/* The heading of a page: what settles in from the side when the page is
+ * arrived at. One thing the eye takes as one - the title and the line that
+ * belongs to it - and never the body: rows and the keeper are the heavy
+ * things on a page, and a heading that moves over still rows is what reads
+ * as a page arriving. */
+static unsigned page_heading(hud_page_t page, lv_obj_t **o)
+{
+    switch (page) {
+    case PAGE_HOME:   o[0] = s_h_word;                     return 1;
+    case PAGE_BROWSE: o[0] = s_b_name;                     return 1;
+    case PAGE_GUIDE:  o[0] = s_g_title;                    return 1;
+    case PAGE_STORY:  o[0] = s_st_title; o[1] = s_st_sum;  return 2;
+    case PAGE_CARD:   o[0] = s_c_kicker; o[1] = s_c_title; return 2;
+    default:                                               return 0;
+    }
+}
+
 static void page_show(hud_page_t want)
 {
     /* No page but the tiles' own may find the row zones laid out as a
      * square. */
     if (want != PAGE_STORY) story_layout(PHAROS_HUD_ROWS);
-    if (want == s_current) return;
+    /* Which way this change went, if the interface said (pharos_hud_travel).
+     * Used up here whether or not the kind of page changed: one place on
+     * the row to the next is a list after a list, with no dark between. */
+    const int dir = (s_fx_off & PHAROS_HUD_FX_GLIDE) ? 0 : (int)s_travel;
+    s_travel = 0;
+    if (want == s_current) {
+        if (dir) {
+            lv_obj_t *h[2] = { NULL, NULL };
+            glide_in(h, page_heading(want, h), dir, 0u);
+        }
+        return;
+    }
     for (unsigned i = 0; i < PAGE_N; i++) {
         show(s_page[i], i == (unsigned)want);
     }
@@ -112,6 +140,7 @@ static void page_show(hud_page_t want)
     batt_place(want);
     zones_mode(want == PAGE_STORY);
     show(s_zone_start, want == PAGE_BROWSE);
+    show(s_zone_say, want == PAGE_HOME);
     if (want != PAGE_CARD) show(s_zone_act, false);
     /* The splash's wave runs for as long as the splash is up. Left running
      * behind another page it would go on unpacking a picture nobody sees. */
@@ -155,6 +184,11 @@ static void page_show(hud_page_t want)
     }
     default:
         break;
+    }
+    if (dir) {
+        lv_obj_t *h[2] = { NULL, NULL };
+        glide_in(h, page_heading(want, h), dir,
+                 (s_fx_off & PHAROS_HUD_FX_DIP) ? 0u : PH_GLIDE_DARK_MS);
     }
 }
 
@@ -315,6 +349,11 @@ void pharos_hud_fx_off(uint32_t mask)
     s_fx_off = mask;
 }
 
+void pharos_hud_travel(int dir)
+{
+    s_travel = (int8_t)(dir < 0 ? -1 : dir > 0 ? 1 : 0);
+}
+
 void pharos_hud_tick(void)
 {
     toast_tick();
@@ -339,6 +378,7 @@ void pharos_hud_browse(const char *name, const char *summary, const char *team,
     (void)name; (void)summary; (void)team; (void)index; (void)total; (void)rgb;
 }
 void pharos_hud_fx_off(uint32_t mask) { (void)mask; }
+void pharos_hud_travel(int dir) { (void)dir; }
 void pharos_hud_hold_show(int v) { (void)v; }
 void pharos_hud_splash(const char *version, bool fence_clean)
 {

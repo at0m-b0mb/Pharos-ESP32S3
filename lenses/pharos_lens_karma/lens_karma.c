@@ -91,6 +91,12 @@ static bool karma_mount(void)
 static uint8_t s_camp_channel;
 static uint32_t s_camped_ms;
 
+/* A RETUNE THAT FAILED IS SAID, AND TRIED AGAIN. See the same note in
+ * lens_harvest.c: RADIO DOWN on the face, no reading on the ring, and the
+ * sweep tried again every two seconds. */
+static bool s_radio_down;
+static uint32_t s_down_ms;
+
 static bool karma_rx(uint8_t camp)
 {
     pharos_scan_plan_t plan = camp ? pharos_scan_plan_camp(camp)
@@ -107,6 +113,8 @@ static bool karma_rx(uint8_t camp)
 
 static bool karma_start(void)
 {
+    s_radio_down = false;
+    s_down_ms = 0;
     s_camp_channel = pharos_lens_take_channel_hint();
     s_camped_ms = 0;
     if (s_camp_channel) {
@@ -116,7 +124,11 @@ static bool karma_start(void)
     return karma_rx(s_camp_channel);
 }
 
-static void karma_stop(void) { pharos_radio_rx_stop(); }
+static void karma_stop(void)
+{
+    s_radio_down = false;
+    pharos_radio_rx_stop();
+}
 
 /* The shared activity ribbon: one call per event in, one call per repaint
  * out. Before this, every lens but Watch drew an empty timeline. */
@@ -231,6 +243,17 @@ static void karma_judge(uint64_t now_us)
 
 static void karma_tick(uint32_t dt_ms)
 {
+    if (s_radio_down) {
+        s_down_ms += dt_ms;
+        if (s_down_ms >= 2000u) {
+            s_down_ms = 0;
+            if (karma_rx(0)) {
+                s_radio_down = false;
+                ESP_LOGI(TAG, "the receiver is back: sweeping again");
+            }
+        }
+        return;
+    }
     if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
         return;
     }
@@ -254,6 +277,8 @@ static void karma_tick(uint32_t dt_ms)
             s_camped_ms = 0;
             if (!karma_rx(0)) {
                 ESP_LOGE(TAG, "the receiver would not restart its sweep");
+                s_radio_down = true;
+                s_down_ms = 0;
             } else {
                 ESP_LOGI(TAG, "the suspect has gone quiet: back to the sweep");
             }
@@ -267,6 +292,8 @@ static void karma_tick(uint32_t dt_ms)
                      (unsigned)heard);
         } else if (!karma_rx(0)) {
             ESP_LOGE(TAG, "the receiver would not restart");
+            s_radio_down = true;
+            s_down_ms = 0;
         }
     }
 }
@@ -322,6 +349,10 @@ static bool k_karma_stage(uint8_t *stage, uint8_t *score, uint8_t *ceiling)
 
 static bool k_karma_display(struct pharos_lens_display *o)
 {
+    if (s_radio_down) {
+        pharos_lens_radio_down(o);
+        return true;
+    }
     pk_verdict_t v;
     uint8_t heard = 0;
     uint64_t last_answer = 0;
