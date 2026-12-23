@@ -661,6 +661,320 @@ static void test_ward11_combined_attack(void)
 }
 
 /* ======================================================================== */
+/*  Reproduced 2026-12-22: what honest networks do, and what floods do.     */
+/* ======================================================================== */
+
+#define W_PLAIN (PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK)
+#define W_WPA3  (PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_SAE | PHAROS_RSN_F_MFP_CAPABLE | \
+                 PHAROS_RSN_F_MFP_REQUIRED)
+
+static unsigned w_families(const pw11_verdict_t *v)
+{
+    unsigned n = 0;
+    for (unsigned b = 0; b < 8; b++) {
+        if (v->families & (1u << b)) n++;
+    }
+    return n;
+}
+
+/* A CHANNEL SWITCH THE ACCESS POINT REALLY ANNOUNCED.
+ *
+ * Every switch that arrived as an Action frame was "bad" (one line set it
+ * whatever the lines above had found), and so was every switch in the
+ * beacon of a network that requires protected management frames - beacons
+ * are never encrypted, on any network. A router changing channel, which
+ * routers do by themselves, read as an attack on it. */
+static void test_ward11_fix_channel_switch(void)
+{
+    banner("ward11: a channel switch the access point really announced");
+    pw11_engine_t e;
+    pw11_verdict_t v;
+
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_PLAIN, 5, T0);
+    pharos_ev_dot11_t a = mk_csa_action(AP1, 11);
+    pw11_observe(&e, &a, T0 + 600000ull);
+    pw11_evaluate(&e, T0 + 700000ull, 1000, &v);
+    CHECK(v.csa_count == 0 && v.band == PW11_BAND_QUIET,
+          "an Action frame from the access point itself: %u bad, %s %u", v.csa_count,
+          pw11_band_name(v.band), v.score);
+
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_WPA3, 5, T0);
+    for (int i = 0; i < 3; i++) {
+        pharos_ev_dot11_t b = mk_csa_beacon(AP1, 6, 11, W_WPA3, -50);
+        pw11_observe(&e, &b, T0 + 600000ull + (uint64_t)i * 100000ull);
+    }
+    pw11_evaluate(&e, T0 + 900000ull, 1000, &v);
+    CHECK(v.csa_count == 0 && v.band == PW11_BAND_QUIET,
+          "in the beacon of a network that requires protection: %u bad, %s %u", v.csa_count,
+          pw11_band_name(v.band), v.score);
+
+    /* On that network the Action frame IS protected: encrypted to one
+     * client, or carrying the integrity element when sent to everybody. */
+    a = mk_csa_action(AP1, 11);
+    a.flags |= PHAROS_DOT11_F_MFP_SEEN;
+    pw11_observe(&e, &a, T0 + 1000000ull);
+    a = mk_csa_action(AP1, 11);
+    a.flags |= PHAROS_DOT11_F_PROTECTED;
+    pw11_observe(&e, &a, T0 + 1100000ull);
+    pw11_evaluate(&e, T0 + 1200000ull, 1000, &v);
+    CHECK(v.csa_count == 0, "protected Action frames on that network: %u bad", v.csa_count);
+
+    /* THE TWINS. Unprotected, on the network that requires it. */
+    a = mk_csa_action(AP1, 11);
+    pw11_observe(&e, &a, T0 + 1300000ull);
+    pw11_evaluate(&e, T0 + 1400000ull, 1000, &v);
+    CHECK(v.csa_count == 1 && (v.families & PW11_FAM_CSA),
+          "an unprotected one on that network: %u bad", v.csa_count);
+
+    /* And a weaker beacon in the network's name just before it does not
+     * buy the frame an excuse: what the network requires is what it has
+     * required, not what the last beacon said. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_WPA3, 5, T0);
+    pharos_ev_dot11_t weak = mk_beacon(AP1, 6, W_PLAIN, -50);
+    pw11_observe(&e, &weak, T0 + 600000ull);
+    a = mk_csa_action(AP1, 11);
+    pw11_observe(&e, &a, T0 + 650000ull);
+    pw11_evaluate(&e, T0 + 700000ull, 1000, &v);
+    CHECK(v.csa_count == 1, "a weaker beacon first, then the unprotected switch: %u bad",
+          v.csa_count);
+
+    /* From an address that never beaconed. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_PLAIN, 5, T0);
+    a = mk_csa_action(ROGUE, 11);
+    pw11_observe(&e, &a, T0 + 600000ull);
+    pw11_evaluate(&e, T0 + 700000ull, 1000, &v);
+    CHECK(v.csa_count == 1, "from an address that never beaconed: %u bad", v.csa_count);
+
+    /* To a channel that does not exist. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_PLAIN, 5, T0);
+    a = mk_csa_action(AP1, 0);
+    pw11_observe(&e, &a, T0 + 600000ull);
+    pw11_evaluate(&e, T0 + 700000ull, 1000, &v);
+    CHECK(v.csa_count == 1, "to channel 0: %u bad", v.csa_count);
+}
+
+/* IT FORGETS.
+ *
+ * Bad switches, malformed frames and downgrades were counted from the
+ * moment the network was adopted and never came down: one corrupted frame
+ * on Monday was still thirty points on Friday. */
+static void test_ward11_fix_it_forgets(void)
+{
+    banner("ward11: one bad frame is not said for ever");
+    pw11_engine_t e;
+    pw11_verdict_t v;
+
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_PLAIN, 5, T0);
+    pharos_ev_dot11_t m = mk_malformed_beacon(AP1, 6);
+    m.rsn_flags = W_PLAIN; /* broken further on: its security was still read */
+    pw11_observe(&e, &m, T0 + 1000000ull);
+    pharos_ev_dot11_t c = mk_csa_beacon(AP1, 6, 0, W_PLAIN, -50);
+    pw11_observe(&e, &c, T0 + 1100000ull);
+    pw11_evaluate(&e, T0 + 2000000ull, 1000, &v);
+    CHECK(v.malformed_count == 1 && v.csa_count == 1 && w_families(&v) == 2,
+          "the premise: both are said while they are news (%u, %u)", v.malformed_count,
+          v.csa_count);
+    pw11_evaluate(&e, T0 + 200000000ull, 1000, &v);
+    CHECK(v.malformed_count == 0 && v.csa_count == 0 && v.band == PW11_BAND_QUIET,
+          "three minutes later: %u malformed, %u bad switches, %s %u", v.malformed_count,
+          v.csa_count, pw11_band_name(v.band), v.score);
+    /* And the next one is the first of a new count, not the second. */
+    pw11_observe(&e, &m, T0 + 300000000ull);
+    pw11_evaluate(&e, T0 + 300100000ull, 1000, &v);
+    CHECK(v.malformed_count == 1, "one more, five minutes on, is one: %u", v.malformed_count);
+
+    /* A downgrade is a condition, not an event: it is said for as long as
+     * the weaker beacons keep coming, and stops a minute after they do. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_WPA3, 5, T0);
+    for (int i = 0; i < 6; i++) {
+        pharos_ev_dot11_t b = mk_beacon(AP1, 6, W_PLAIN, -50);
+        pw11_observe(&e, &b, T0 + 600000ull + (uint64_t)i * 200000ull);
+        pharos_ev_dot11_t g = mk_beacon(AP1, 6, W_WPA3, -50);
+        pw11_observe(&e, &g, T0 + 700000ull + (uint64_t)i * 200000ull);
+    }
+    pw11_evaluate(&e, T0 + 2000000ull, 1000, &v);
+    CHECK((v.families & PW11_FAM_DOWNGRADE) && v.downgrade_count == 6,
+          "the premise: a weaker copy among the real beacons (%u)", v.downgrade_count);
+    feed_beacons(&e, AP1, 6, W_WPA3, 1800, T0 + 2000000ull);
+    pw11_evaluate(&e, T0 + 182000000ull, 1000, &v);
+    CHECK(v.downgrade_count == 0 && !(v.families & PW11_FAM_DOWNGRADE),
+          "three minutes of the real thing only: %u downgrades", v.downgrade_count);
+    /* THE TWIN: still going on is still said. */
+    for (int i = 0; i < 1800; i++) {
+        pharos_ev_dot11_t b = mk_beacon(AP1, 6, (i % 10) ? W_WPA3 : W_PLAIN, -50);
+        pw11_observe(&e, &b, T0 + 182000000ull + (uint64_t)i * 100000ull);
+    }
+    pw11_evaluate(&e, T0 + 362000000ull, 1000, &v);
+    CHECK(v.families & PW11_FAM_DOWNGRADE, "a weaker copy still on the air is still said");
+}
+
+/* An honest WPA3 join: the client's commit, the access point's, and the
+ * two confirms. Only the commits carry the commit flag. */
+static void w_sae_join(pw11_engine_t *e, const uint8_t sta[6], uint64_t t)
+{
+    pharos_ev_dot11_t f = mk_sae_commit(sta, AP1, -50);
+    pw11_observe(e, &f, t);
+    f = mk_sae_commit(AP1, sta, -45);
+    memcpy(f.a3, AP1, 6);
+    pw11_observe(e, &f, t + 20000ull);
+    f = mk_auth(sta, AP1, -50);
+    pw11_observe(e, &f, t + 40000ull);
+    f = mk_auth(AP1, sta, -45);
+    memcpy(f.a3, AP1, 6);
+    pw11_observe(e, &f, t + 60000ull);
+}
+
+/* JOINS AND FLOODS.
+ *
+ * Three phones joining a WPA3 network lit two families: the access point's
+ * own answers were counted as a fourth "source" and as three more commits,
+ * and the same frames were counted once as authentications and again as
+ * commits. Three addresses sending three hundred a second scored nothing,
+ * because only DIFFERENT addresses were counted - in a byte, so three
+ * hundred different ones read as forty-four. */
+static void test_ward11_fix_joins_and_floods(void)
+{
+    banner("ward11: three joins are not a flood, and a flood is");
+    pw11_engine_t e;
+    pw11_verdict_t v;
+
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_WPA3, 5, T0);
+    for (int i = 0; i < 3; i++) {
+        const uint8_t sta[6] = { 0x02, 0xE0, 0, 0, 0, (uint8_t)i };
+        w_sae_join(&e, sta, T0 + 1000000ull + (uint64_t)i * 700000ull);
+    }
+    pw11_evaluate(&e, T0 + 3500000ull, 1000, &v);
+    CHECK(v.families == 0 && v.score == 0,
+          "three honest WPA3 joins: families 0x%02x, score %u (auth %u, sae %u)", v.families,
+          v.score, v.c_auth, v.c_sae);
+
+    /* Eight of them inside five seconds: a family getting home. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_WPA3, 5, T0);
+    for (int i = 0; i < 8; i++) {
+        const uint8_t sta[6] = { 0x02, 0xE6, 0, 0, 0, (uint8_t)i };
+        w_sae_join(&e, sta, T0 + 1000000ull + (uint64_t)i * 400000ull);
+    }
+    pw11_evaluate(&e, T0 + 4500000ull, 1000, &v);
+    CHECK(v.families == 0 && v.sae_commits == 8,
+          "eight WPA3 joins: families 0x%02x, %u commits counted", v.families, v.sae_commits);
+
+    /* Six phones joining a WPA2 network. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_PLAIN, 5, T0);
+    for (int i = 0; i < 6; i++) {
+        const uint8_t sta[6] = { 0x02, 0xE7, 0, 0, 0, (uint8_t)i };
+        pharos_ev_dot11_t f = mk_auth(sta, AP1, -50);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 500000ull);
+        f = mk_auth(AP1, sta, -45);
+        memcpy(f.a3, AP1, 6);
+        pw11_observe(&e, &f, T0 + 1020000ull + (uint64_t)i * 500000ull);
+    }
+    pw11_evaluate(&e, T0 + 4500000ull, 1000, &v);
+    CHECK(v.families == 0 && v.auth_burst == 6, "six WPA2 joins: families 0x%02x, %u senders",
+          v.families, v.auth_burst);
+
+    /* The access point came back from a restart and twenty clients with it. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_WPA3, 5, T0);
+    for (int i = 0; i < 20; i++) {
+        const uint8_t sta[6] = { 0x02, 0xE1, 0, 0, 0, (uint8_t)i };
+        w_sae_join(&e, sta, T0 + 1000000ull + (uint64_t)i * 200000ull);
+    }
+    pw11_evaluate(&e, T0 + 5000000ull, 1000, &v);
+    CHECK(w_families(&v) <= 1 && v.band <= PW11_BAND_NOTED,
+          "twenty clients back after a restart: families 0x%02x, %s %u", v.families,
+          pw11_band_name(v.band), v.score);
+
+    /* THE FLOODS. Three hundred different addresses in one second. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_PLAIN, 5, T0);
+    for (int i = 0; i < 300; i++) {
+        const uint8_t src[6] = { 0x02, 0xE2, 0, 0, (uint8_t)(i >> 8), (uint8_t)i };
+        pharos_ev_dot11_t f = mk_auth(src, AP1, -40);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 3000ull);
+    }
+    pw11_evaluate(&e, T0 + 2000000ull, 1000, &v);
+    CHECK(v.auth_burst >= 300 && v.c_auth == 55,
+          "300 addresses in a second: %u counted, %u points", v.auth_burst, v.c_auth);
+
+    /* Three addresses, three hundred a second, for three seconds. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_PLAIN, 5, T0);
+    for (int i = 0; i < 900; i++) {
+        const uint8_t src[6] = { 0x02, 0xE3, 0, 0, 0, (uint8_t)(i % 3) };
+        pharos_ev_dot11_t f = mk_auth(src, AP1, -40);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 3333ull);
+    }
+    pw11_evaluate(&e, T0 + 4000000ull, 1000, &v);
+    CHECK((v.families & PW11_FAM_AUTH) && v.c_auth >= 35,
+          "three addresses, 300 a second: %u points (families 0x%02x)", v.c_auth, v.families);
+
+    /* And one commit first does not excuse what follows it. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_WPA3, 5, T0);
+    for (int i = 0; i < 900; i++) {
+        const uint8_t src[6] = { 0x02, 0xE9, 0, 0, 0, (uint8_t)(i % 3) };
+        pharos_ev_dot11_t f = i < 3 ? mk_sae_commit(src, AP1, -40) : mk_auth(src, AP1, -40);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 3333ull);
+    }
+    pw11_evaluate(&e, T0 + 4000000ull, 1000, &v);
+    CHECK((v.families & PW11_FAM_AUTH) && v.c_auth >= 35,
+          "a commit each, then the flood: %u points (families 0x%02x)", v.c_auth, v.families);
+
+    /* The same with WPA3 commits is ONE thing happening, not two. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_WPA3, 5, T0);
+    for (int i = 0; i < 900; i++) {
+        const uint8_t src[6] = { 0x02, 0xE4, 0, 0, 0, (uint8_t)(i % 3) };
+        pharos_ev_dot11_t f = mk_sae_commit(src, AP1, -40);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 3333ull);
+    }
+    pw11_evaluate(&e, T0 + 4000000ull, 1000, &v);
+    CHECK(v.families == PW11_FAM_SAE && v.c_sae == 55,
+          "the same in WPA3 commits: families 0x%02x, %u points", v.families, v.c_sae);
+
+    /* A flood, a quiet minute, and the same twenty addresses again: they
+     * are new to THIS window, and counted in it. And having once joined
+     * with WPA3 does not make an address's later frames part of a join. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_WPA3, 5, T0);
+    for (int round = 0; round < 2; round++) {
+        for (int i = 0; i < 20; i++) {
+            const uint8_t src[6] = { 0x02, 0xE8, 0, 0, 0, (uint8_t)i };
+            pharos_ev_dot11_t f = round == 0 && i < 3 ? mk_sae_commit(src, AP1, -40)
+                                                      : mk_auth(src, AP1, -40);
+            pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)round * 60000000ull +
+                                     (uint64_t)i * 10000ull);
+        }
+    }
+    pw11_evaluate(&e, T0 + 61500000ull, 1000, &v);
+    CHECK(v.auth_burst == 20 && v.c_auth == 35,
+          "the same twenty addresses a minute later: %u counted, %u points", v.auth_burst,
+          v.c_auth);
+
+    /* One address guessing: twelve commits in four seconds. */
+    pw11_reset(&e);
+    feed_beacons(&e, AP1, 6, W_WPA3, 5, T0);
+    for (int i = 0; i < 12; i++) {
+        const uint8_t src[6] = { 0x02, 0xE5, 0, 0, 0, 1 };
+        pharos_ev_dot11_t f = mk_sae_commit(src, AP1, -40);
+        pw11_observe(&e, &f, T0 + 1000000ull + (uint64_t)i * 330000ull);
+    }
+    pw11_evaluate(&e, T0 + 5000000ull, 1000, &v);
+    CHECK((v.families & PW11_FAM_SAE) && v.c_sae >= 20,
+          "one address, twelve guesses: %u points", v.c_sae);
+}
+
+/* ======================================================================== */
 /*  Entry point.                                                            */
 /* ======================================================================== */
 
@@ -690,4 +1004,7 @@ void test_ward11(void)
     test_ward11_ceiling();
     test_ward11_reset();
     test_ward11_combined_attack();
+    test_ward11_fix_channel_switch();
+    test_ward11_fix_it_forgets();
+    test_ward11_fix_joins_and_floods();
 }
