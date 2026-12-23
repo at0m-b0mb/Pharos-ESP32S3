@@ -309,8 +309,278 @@ static void test_squall_a_jam_is_what_will_not_decode(void)
 }
 
 
+/* ==== A FRINGE SITE IS NOT A JAM, reproduced 2026-12-22 ==================
+ *
+ * A jam was "most of what arrives is broken, and almost nothing decodes".
+ * So is a house at the edge of its neighbours' range: the only signals are
+ * faint ones, and faint frames break. That read as a jam at 90, with advice
+ * to walk to it.
+ *
+ * What tells them apart is the strongest thing that DID decode. In a jam
+ * the frames that get through are the nearest transmitter's and they are
+ * strong; at a fringe site nothing strong exists. */
+static void squall_broken(pq_state_table_t *t, uint16_t ms, uint16_t frames, int8_t peak,
+                          uint16_t broken, unsigned visits)
+{
+    pq_reset(t);
+    for (unsigned i = 0; i < visits; i++) {
+        pq_dwell_t d = dw(6, ms, frames, 0, 1);
+        d.peak_rssi = frames ? peak : 0;
+        d.fcs_fail = broken;
+        pq_observe(t, &d);
+    }
+}
+
+static void test_squall_fix_fringe(void)
+{
+    banner("squall: faint signals breaking up are distance, not a jam");
+    const pq_context_t camped = ctx_of(1000, true);
+    pq_state_table_t t;
+    pq_verdict_t v;
+
+    squall_broken(&t, 350, 1, -88, 14, 12);
+    pq_evaluate(&t, &camped, &v);
+    CHECK(v.n_denial == 0 && v.score < 45,
+          "one faint frame and fourteen broken ones a visit: %s %u (denial on %u)",
+          pq_state_name(v.worst), v.score, v.n_denial);
+    CHECK(v.notes & PQ_NOTE_FRINGE, "and it says the signals are faint (notes 0x%02x)",
+          v.notes);
+
+    /* Nothing decodes at all and a few a second break: further out still. */
+    squall_broken(&t, 1000, 0, 0, 6, 12);
+    pq_evaluate(&t, &camped, &v);
+    CHECK(v.n_denial == 0 && v.score < 45 && (v.notes & PQ_NOTE_FRINGE),
+          "nothing decoding, six a second breaking: %s %u", pq_state_name(v.worst), v.score);
+
+    /* THE TWINS. The same breakage with something strong getting through. */
+    squall_broken(&t, 350, 1, -45, 14, 12);
+    pq_evaluate(&t, &camped, &v);
+    CHECK(v.n_denial == 1 && v.score >= 70 && !(v.notes & PQ_NOTE_FRINGE),
+          "a strong frame among the broken ones: %s %u", pq_state_name(v.worst), v.score);
+
+    /* Nothing decoding and a storm of breakage: nobody is that far away. */
+    squall_broken(&t, 350, 0, 0, 60, 12);
+    pq_evaluate(&t, &camped, &v);
+    CHECK(v.n_denial == 1 && v.score >= 70, "nothing decoding, 170 a second breaking: %s %u",
+          pq_state_name(v.worst), v.score);
+
+    /* It is the STRONGEST frame that is asked about: far networks are heard
+     * through a jam as well, and do not make it distance. */
+    pq_reset(&t);
+    for (unsigned i = 0; i < 12; i++) {
+        pq_dwell_t d = dw(6, 350, 1, 0, 1);
+        d.peak_rssi = (i % 2u) ? -45 : -88;
+        d.fcs_fail = 14;
+        pq_observe(&t, &d);
+    }
+    pq_evaluate(&t, &camped, &v);
+    CHECK(v.n_denial == 1 && !(v.notes & PQ_NOTE_FRINGE),
+          "strong and faint frames among the broken ones: %s %u", pq_state_name(v.worst),
+          v.score);
+
+    /* A visit in which nothing decoded has no level, and does not keep the
+     * one that was in its place. */
+    squall_broken(&t, 1000, 1, -45, 14, PQ_HISTORY);
+    for (unsigned i = 0; i < PQ_HISTORY; i++) {
+        pq_dwell_t d = dw(6, 1000, 0, 0, 1);
+        d.peak_rssi = 0;
+        d.fcs_fail = 6;
+        pq_observe(&t, &d);
+    }
+    pq_evaluate(&t, &camped, &v);
+    CHECK(v.n_denial == 0 && (v.notes & PQ_NOTE_FRINGE),
+          "strong visits, then eight with nothing decoding and a little breaking: %s %u",
+          pq_state_name(v.worst), v.score);
+
+    /* One strong frame eight visits ago does not make today's air strong:
+     * it is the visits still remembered that are asked. */
+    squall_broken(&t, 350, 1, -45, 14, 2);
+    for (unsigned i = 0; i < PQ_HISTORY; i++) {
+        pq_dwell_t d = dw(6, 350, 1, 0, 1);
+        d.peak_rssi = -88;
+        d.fcs_fail = 14;
+        pq_observe(&t, &d);
+    }
+    pq_evaluate(&t, &camped, &v);
+    CHECK(v.n_denial == 0 && (v.notes & PQ_NOTE_FRINGE),
+          "a strong frame, then eight faint visits: %s %u", pq_state_name(v.worst), v.score);
+}
+
+/* ==== THE BAND WENT SILENT, reproduced 2026-12-22 =======================
+ *
+ * A jammer that sends plain noise sends nothing a radio can try to decode:
+ * every station hears the channel busy and waits, so no frames arrive and
+ * none arrive broken. To this engine that was an empty channel, QUIET, with
+ * a score of nothing - the most complete denial there is, reported as the
+ * calmest air.
+ *
+ * This radio has no noise meter, so the noise itself cannot be seen. What
+ * can be seen is that channels which were carrying traffic all stopped
+ * together. That is also what a router being switched off looks like where
+ * it is the only one, and the verdict says both. */
+static void squall_usual(pq_state_table_t *t, unsigned visits)
+{
+    static const uint8_t chans[3] = { 1, 6, 11 };
+    for (unsigned i = 0; i < visits; i++) {
+        for (unsigned c = 0; c < 3; c++) {
+            pq_observe(t, &(pq_dwell_t){ .channel = chans[c], .dwell_ms = 350, .frames = 21,
+                                         .retries = 2, .busy_permil = 24,
+                                         .peak_rssi = -50 });
+        }
+    }
+}
+
+static void squall_nothing(pq_state_table_t *t, uint8_t ch, unsigned visits, uint16_t broken)
+{
+    for (unsigned i = 0; i < visits; i++) {
+        pq_observe(t, &(pq_dwell_t){ .channel = ch, .dwell_ms = 350, .fcs_fail = broken });
+    }
+}
+
+static void test_squall_fix_went_silent(void)
+{
+    banner("squall: a band that stops all at once is not calm air");
+    const pq_context_t camped = ctx_of(1000, true);
+    pq_state_table_t t;
+    pq_verdict_t v;
+
+    pq_reset(&t);
+    squall_usual(&t, 24);
+    pq_evaluate(&t, &camped, &v);
+    CHECK(v.score < 20 && !(v.notes & PQ_NOTE_WENT_SILENT), "the premise: ordinary air, %s %u",
+          pq_state_name(v.worst), v.score);
+    squall_nothing(&t, 1, 4, 0);
+    squall_nothing(&t, 6, 4, 0);
+    squall_nothing(&t, 11, 4, 0);
+    pq_evaluate(&t, &camped, &v);
+    CHECK((v.notes & PQ_NOTE_WENT_SILENT) && v.worst == PQ_STATE_DEGRADED,
+          "all three busy channels stop: %s %u (notes 0x%02x)", pq_state_name(v.worst), v.score,
+          v.notes);
+    CHECK(v.score >= 50 && v.score < 70 && v.score <= v.raw_score,
+          "said, and not as proof: %u (raw %u)", v.score, v.raw_score);
+
+    /* Noise sets off the odd false start. A band that now only breaks a
+     * couple of frames a visit has stopped just the same. */
+    pq_reset(&t);
+    squall_usual(&t, 24);
+    squall_nothing(&t, 1, 4, 2);
+    squall_nothing(&t, 6, 4, 2);
+    squall_nothing(&t, 11, 4, 2);
+    pq_evaluate(&t, &camped, &v);
+    CHECK((v.notes & PQ_NOTE_WENT_SILENT) && v.score >= 50,
+          "all three stop decoding, a few frames breaking: %s %u", pq_state_name(v.worst),
+          v.score);
+
+    /* A visit of a few milliseconds that heard nothing has not heard a
+     * silence. */
+    pq_reset(&t);
+    squall_usual(&t, 24);
+    for (unsigned i = 0; i < 6; i++) {
+        static const uint8_t chans[3] = { 1, 6, 11 };
+        for (unsigned c = 0; c < 3; c++) {
+            pq_observe(&t, &(pq_dwell_t){ .channel = chans[c], .dwell_ms = 20 });
+        }
+    }
+    pq_evaluate(&t, &camped, &v);
+    CHECK(!(v.notes & PQ_NOTE_WENT_SILENT), "six visits of twenty milliseconds: %s %u",
+          pq_state_name(v.worst), v.score);
+    /* Nor has one lucky frame in such a visit made the channel a busy one. */
+    pq_reset(&t);
+    for (unsigned i = 0; i < 40; i++) {
+        static const uint8_t chans[3] = { 1, 6, 11 };
+        for (unsigned c = 0; c < 3; c++) {
+            pq_observe(&t, &(pq_dwell_t){ .channel = chans[c], .dwell_ms = 5, .frames = 1,
+                                          .peak_rssi = -60 });
+        }
+    }
+    squall_nothing(&t, 1, 4, 0);
+    squall_nothing(&t, 6, 4, 0);
+    squall_nothing(&t, 11, 4, 0);
+    pq_evaluate(&t, &camped, &v);
+    CHECK(!(v.notes & PQ_NOTE_WENT_SILENT), "a frame per five-millisecond visit, then nothing: %s %u",
+          pq_state_name(v.worst), v.score);
+
+    /* THE TWINS. One of them stops and the others carry on: an access point
+     * was switched off. */
+    pq_reset(&t);
+    squall_usual(&t, 24);
+    squall_nothing(&t, 6, 6, 0);
+    for (unsigned i = 0; i < 6; i++) {
+        pq_observe(&t, &(pq_dwell_t){ .channel = 1, .dwell_ms = 350, .frames = 21,
+                                      .busy_permil = 24, .peak_rssi = -50 });
+        pq_observe(&t, &(pq_dwell_t){ .channel = 11, .dwell_ms = 350, .frames = 21,
+                                      .busy_permil = 24, .peak_rssi = -50 });
+    }
+    pq_evaluate(&t, &camped, &v);
+    CHECK(!(v.notes & PQ_NOTE_WENT_SILENT) && v.score < 45, "one channel stops: %s %u",
+          pq_state_name(v.worst), v.score);
+
+    /* Two of three stop and the third carries on: whatever happened, the
+     * band is not drowned. */
+    pq_reset(&t);
+    squall_usual(&t, 24);
+    squall_nothing(&t, 1, 6, 0);
+    squall_nothing(&t, 6, 6, 0);
+    for (unsigned i = 0; i < 6; i++) {
+        pq_observe(&t, &(pq_dwell_t){ .channel = 11, .dwell_ms = 350, .frames = 21,
+                                      .busy_permil = 24, .peak_rssi = -50 });
+    }
+    pq_evaluate(&t, &camped, &v);
+    CHECK(!(v.notes & PQ_NOTE_WENT_SILENT) && v.score < 45,
+          "two channels stop and a third carries on: %s %u", pq_state_name(v.worst), v.score);
+
+    /* The only busy channel in range stops, and there is nothing else to
+     * compare it with: one router, unplugged. */
+    pq_reset(&t);
+    for (unsigned i = 0; i < 24; i++) {
+        pq_observe(&t, &(pq_dwell_t){ .channel = 6, .dwell_ms = 350, .frames = 21,
+                                      .busy_permil = 24, .peak_rssi = -50 });
+        pq_observe(&t, &(pq_dwell_t){ .channel = 1, .dwell_ms = 350 });
+        pq_observe(&t, &(pq_dwell_t){ .channel = 11, .dwell_ms = 350 });
+    }
+    squall_nothing(&t, 6, 6, 0);
+    squall_nothing(&t, 1, 6, 0);
+    squall_nothing(&t, 11, 6, 0);
+    pq_evaluate(&t, &camped, &v);
+    CHECK(!(v.notes & PQ_NOTE_WENT_SILENT) && v.score < 45,
+          "the one busy channel stops, the rest were always empty: %s %u",
+          pq_state_name(v.worst), v.score);
+
+    /* Channels that were never busy have not gone anywhere. */
+    pq_reset(&t);
+    squall_nothing(&t, 1, 30, 0);
+    squall_nothing(&t, 6, 30, 0);
+    squall_nothing(&t, 11, 30, 0);
+    pq_evaluate(&t, &camped, &v);
+    CHECK(!(v.notes & PQ_NOTE_WENT_SILENT) && v.worst == PQ_STATE_QUIET && v.score == 0,
+          "channels that were always empty: %s %u", pq_state_name(v.worst), v.score);
+
+    /* Two empty visits are a pause. */
+    pq_reset(&t);
+    squall_usual(&t, 24);
+    squall_nothing(&t, 1, 2, 0);
+    squall_nothing(&t, 6, 2, 0);
+    squall_nothing(&t, 11, 2, 0);
+    pq_evaluate(&t, &camped, &v);
+    CHECK(!(v.notes & PQ_NOTE_WENT_SILENT), "two empty visits each: %s %u",
+          pq_state_name(v.worst), v.score);
+
+    /* And it stops being news: a band that has been silent for a long time
+     * is a quiet band. */
+    pq_reset(&t);
+    squall_usual(&t, 24);
+    squall_nothing(&t, 1, 80, 0);
+    squall_nothing(&t, 6, 80, 0);
+    squall_nothing(&t, 11, 80, 0);
+    pq_evaluate(&t, &camped, &v);
+    CHECK(!(v.notes & PQ_NOTE_WENT_SILENT) && v.score == 0, "eighty empty visits later: %s %u",
+          pq_state_name(v.worst), v.score);
+}
+
 void test_squall(void)
 {
+    test_squall_fix_fringe();
+    test_squall_fix_went_silent();
     test_squall_overlap_is_not_a_jam();
     test_squall_a_jam_is_what_will_not_decode();
     test_squall_a_long_camp_is_not_a_jam();

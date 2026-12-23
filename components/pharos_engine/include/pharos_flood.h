@@ -152,6 +152,38 @@ typedef struct {
     bool bare;         /* its newest measured beacon was under PF_IE_POOR */
 } pf_ssid_t;
 
+/* NAMES THE TABLE HAS LET GO.
+ *
+ * The table holds PF_MAX_SSIDS names and gives up the one heard longest
+ * ago. Where there are more names than that in range - a city centre, flats
+ * with a view - a hopping receiver comes back round to a channel and finds
+ * the names it met there pushed out by the other twelve channels'. Every
+ * one of them was then "new" again: counted into the VOLUME rate, started
+ * again at one beacon and so read as a name that came and went. Three
+ * hundred honest networks were three hundred new ones a lap, for ever, and
+ * the verdict sat at SUSPICIOUS for as long as the device stayed in that
+ * street.
+ *
+ * So what the table lets go is remembered a little longer and far more
+ * cheaply: a hash of the name, how many beacons it had, when it was last
+ * heard. A name that comes back within PF_SEEN_US is taken back in with its
+ * count, and is not new. A flood's names were never here before, so they
+ * are found in nothing and counted exactly as they were.
+ *
+ * PF_SEEN is that memory's size, in sets of PF_SEEN_WAYS: a set that is
+ * full gives up its oldest. Past table and memory together - some six
+ * hundred names in range at once - names are new again; so is a name not
+ * heard for ten minutes, which is what new means. */
+#define PF_SEEN       512u
+#define PF_SEEN_WAYS    8u
+#define PF_SEEN_US  600000000ull /* 10 min */
+
+typedef struct {
+    uint32_t hash;     /* of the name; 0 = empty */
+    uint16_t beacons;  /* as the table counted them */
+    uint64_t last_us;
+} pf_seen_t;
+
 typedef struct {
     uint8_t oui[3];
     uint16_t names;   /* distinct SSIDs seen from this prefix */
@@ -164,6 +196,7 @@ typedef struct {
     unsigned n_ssids;
     pf_oui_t ouis[PF_MAX_OUI];
     unsigned n_ouis;
+    pf_seen_t seen[PF_SEEN]; /* see PF_SEEN */
     uint32_t total_beacons;
     uint32_t distinct_created;   /* SSIDs ever admitted, incl. evicted */
     /* ...and how many of those arrived on a locally administered (made-up)

@@ -106,6 +106,33 @@ typedef enum {
  * round - by which point anything real is still there to be found. */
 #define PTW_MAX_HOLD_SLICES 4u
 
+/* A LENS HOLD IS LONGER, AND IT ENDS TOO.
+ *
+ * A watch that counts hostile frames may ask to keep the radio while they
+ * keep coming (struct pharos_lens_display.hold). That hold had no cap, on
+ * the reasoning that it "ends by itself when the frames stop". Whoever is
+ * sending the frames decides when that is: a slow flood on one channel held
+ * the whole device there, deaf to twelve channels and to every other
+ * watch's turn, for as long as the sender liked. Not walking away from an
+ * attack is right. Being nailed to one is how a distraction works.
+ *
+ * So: this many held slices (a minute at the default five-second slice),
+ * and then the ring is OWED some turns - see PTW_HOLD_REST_SLICES. */
+#define PTW_MAX_LENS_HOLD_SLICES 12u
+
+/* WHAT THE RING IS OWED AFTER A HOLD IS CUT.
+ *
+ * A cap alone did nothing. The moment the ring moved on, the same evidence
+ * that earned the hold asked for the radio back out of turn (ptw_grab), got
+ * it, and held for another minute: the others had a quarter of a second in
+ * every sixty. So for this many slices after a hold is cut BY THE CAP, the
+ * watch that was cut cannot take the radio out of turn. Any other watch
+ * still can - a different attack is a different matter, and this is not a
+ * general deafness. A hold that ended because the evidence stopped owes
+ * nothing. Under one unending attack that leaves it about four fifths of
+ * the radio and gives the ring three turns in every cycle. */
+#define PTW_HOLD_REST_SLICES 3u
+
 typedef struct {
     char id[PTW_ID_MAX + 1];     /* lens id, for activation      */
     char name[PTW_NAME_MAX + 1]; /* rim label                    */
@@ -166,6 +193,11 @@ typedef struct {
     uint64_t ep_us;
     uint64_t ep_began_us;
     bool ep_over; /* ended: the next evidence with frames is a new episode */
+
+    /* WHEN ITS READING CAME BACK DOWN. The time of the first reading below
+     * ELEVATED since the last one at or above it; 0 while it is asserting,
+     * and before it ever has. See ptw_standing_over(). */
+    uint64_t calm_us;
 } ptw_watch_t;
 
 typedef struct {
@@ -178,9 +210,20 @@ typedef struct {
     uint32_t held;        /* consecutive slices the turn was held */
     bool advance;         /* the current watch left: move on now  */
     /* The live lens itself asks for the hold (struct pharos_lens_display
-     * .hold): evidence is arriving now. Such a hold is not capped by
-     * PTW_MAX_HOLD_SLICES - it lasts while the lens keeps asking. */
+     * .hold): evidence is arriving now. Such a hold outlives
+     * PTW_MAX_HOLD_SLICES and is capped by PTW_MAX_LENS_HOLD_SLICES. */
     bool lens_hold;
+    /* WHERE THE RING WAS when a watch took the radio out of turn
+     * (ptw_preempt), so that it can go back there. `resume_again` says the
+     * interrupted watch had less than half its slice and is owed the turn;
+     * otherwise the ring takes the one after it. */
+    bool resume_set;
+    bool resume_again;
+    unsigned resume;
+    /* The watch whose hold the cap cut, and until when it may not take the
+     * radio out of turn (PTW_HOLD_REST_SLICES). 0 = nobody is resting. */
+    unsigned rest_who;
+    uint64_t rest_until_us;
     /* The slice (named by when it began) whose watch has already been asked
      * to start - see ptw_start_due. */
     uint64_t asked_us;
@@ -289,8 +332,39 @@ typedef enum {
     PTW_IDLE_BUSY,
     PTW_IDLE_RETURN,
 } ptw_idle_t;
+/* The same, when a watch that overheard something is asking for the radio
+ * (`lead_waiting`): a page nobody has touched for PTW_LEAD_IDLE_US is given
+ * up for it, instead of after the whole `limit_us`. The two things somebody
+ * is doing keep the excuse ptw_left_open gives them. */
+#define PTW_LEAD_IDLE_US 15000000ull
+ptw_idle_t ptw_left_open_lead(bool ring_on, bool paused_by_hand, const char *open_id,
+                              uint64_t idle_us, uint64_t limit_us, bool lead_waiting);
 ptw_idle_t ptw_left_open(bool ring_on, bool paused_by_hand, const char *open_id,
                          uint64_t idle_us, uint64_t limit_us);
+/* How many limits "busy" is good for. The exemption had no end: the caller
+ * forgave another limit each time, so FIND IT left open stopped the ring for
+ * good. `idle_us` is now the true time since a touch, and past this many
+ * limits even a busy page is a page somebody left. */
+#define PTW_BUSY_LIMITS 5u
+
+/* A CHECK WITH NO FRAME CLOCK, SEEN TO HAVE STOPPED.
+ *
+ * Squall, Whisper and Sentinel count no hostile frames, so the front page
+ * had nothing to tell "still happening" from "happened": their finding read
+ * ACT ON THIS until somebody cleared it. ptw_calm_for() is how long the
+ * watch's reading has stayed below ELEVATED since it last was not (0 while
+ * it asserts, before it ever did, and once acknowledged); ptw_standing_over()
+ * is true when that has lasted PTW_STANDING_QUIET_US and the watch has no
+ * frame clock of its own.
+ *
+ * Two minutes, not the fifteen seconds a frame clock gets: these checks
+ * speak only on their turn, so this is "it looked again and found nothing",
+ * and a reading judged from thin evidence that dips for a minute and comes
+ * back has not stopped. It is a thing to SHOW. It does not end the episode:
+ * a standing fact is still announced once, until it is acknowledged. */
+#define PTW_STANDING_QUIET_US 120000000ull
+uint64_t ptw_calm_for(const ptw_state_st *s, unsigned i, uint64_t now_us);
+bool ptw_standing_over(const ptw_state_st *s, unsigned i, uint64_t now_us);
 
 /* CHOOSING WHAT THE RING WATCHES.
  *
@@ -324,6 +398,10 @@ void ptw_summarise(const ptw_state_st *s, uint64_t now_us, ptw_summary_t *out);
  * somebody having looked. The episode in progress is cleared with it, so
  * whatever is heard next is announced as new. */
 void ptw_acknowledge(ptw_state_st *s);
+/* The same, for one watch. A drill clearing up after itself acknowledged
+ * every watch, so a real finding latched on another check during the drill
+ * lost its mark on the ring with the rehearsal's. */
+void ptw_acknowledge_one(ptw_state_st *s, const char *id);
 
 /* A watch heard a hostile frame at `us`; the newest is kept. */
 void ptw_hostile(ptw_state_st *s, const char *id, uint64_t us);
@@ -371,8 +449,20 @@ uint64_t ptw_grab_last(const ptw_grabs_t *g);
 /* HAND THE RADIO TO `id` NOW, out of turn: the radio reported disconnects
  * and the watch that judges them is not listening. A fresh slice starts.
  * Returns true when the watch is armed (whether or not the cursor moved:
- * the caller switches lenses by the LIVE lens, which may differ). */
+ * the caller switches lenses by the LIVE lens, which may differ).
+ *
+ * THIS IS AN INTERRUPTION, NOT A NEW PLACE IN THE ROTA. The ring remembers
+ * whose turn it broke into and ptw_turn goes back there when the slice
+ * (and anything it holds) is over. It used to carry on from the watch that
+ * took the radio, so a trickle of disconnects every fifteen seconds
+ * restarted the ring from the same place every fifteen seconds, and on a
+ * sixteen-watch ring ten watches never ran. A second hand-over during the
+ * first does not move the bookmark. */
 bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us);
+
+/* Is `id` resting after its hold was cut by the cap? While it is, ptw_grab
+ * refuses it and charges nothing. */
+bool ptw_resting(const ptw_state_st *s, const char *id, uint64_t now_us);
 
 /* TAKE THE RADIO OUT OF TURN FOR `id`, WITHIN THE BUDGET. True when the
  * hand-over happened, and only then is it charged: a grab for a watch that

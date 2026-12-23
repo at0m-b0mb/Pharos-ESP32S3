@@ -189,9 +189,32 @@ void ps_compare(const ps_baseline_t *b, const pc_ap_t *aps, unsigned n,
         if (!was && b->truncated) {
             /* Not in a baseline that could not hold everything: it may be
              * new, it may be one of the radios left out. Nothing is claimed
-             * either way, and the verdict says why. */
-            out->notes |= PS_NOTE_BASELINE_CUT;
-            continue;
+             * either way, and the verdict says why.
+             *
+             * WITH ONE EXCEPTION, because passing over every radio made
+             * this lens silent in exactly the places with the most to
+             * watch. A radio that needs no key, wearing a name whose every
+             * remembered radio needed one, is not a sibling that was left
+             * out: siblings of one network ask for the same thing. That is
+             * the shape of an impostor whatever the baseline could hold,
+             * and it goes on to be judged as a newcomer below. */
+            bool keyed = false, unkeyed = false;
+            for (unsigned k = 0; k < b->n && ap->ssid_len; k++) {
+                const ps_record_t *r = &b->aps[k];
+                if (!r->in_use || !r->graded ||
+                    !ssid_eq(r->ssid, r->ssid_len, ap->ssid, ap->ssid_len)) {
+                    continue;
+                }
+                if (r->open) {
+                    unkeyed = true;
+                } else {
+                    keyed = true;
+                }
+            }
+            if (!(keyed && !unkeyed && now_open && v.grade != PC_GRADE_UNGRADED)) {
+                out->notes |= PS_NOTE_BASELINE_CUT;
+                continue;
+            }
         }
         if (!was) {
             /* A radio we have not seen here before. Ordinary on its own -

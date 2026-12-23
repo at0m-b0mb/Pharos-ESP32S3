@@ -208,8 +208,99 @@ void test_probe_link_needs_recency(void)
           r.devices[0].identities);
 }
 
+static int probe_find(const pp_engine_t *e, const uint8_t addr[6])
+{
+    for (unsigned i = 0; i < e->n_devices; i++) {
+        if (e->devices[i].in_use && memcmp(e->devices[i].addr, addr, 6) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* THE TABLE FROZE AT THE FIRST THIRTY-TWO ADDRESSES, reproduced 2026-12-22.
+ * Every phone that asks for nothing by name is a row too, and a street has
+ * more than thirty-two of them: after that pp_observe() answered -1 for
+ * the rest of the session, and the one device naming where its owner works
+ * was never seen at all. */
+static void test_probe_fix_a_full_table_still_listens(void)
+{
+    banner("probe: a full table makes way for the device that names something");
+    const uint64_t S = 1000000ull;
+    const uint8_t L[6] = { 0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0x01 };
+    pp_engine_t e;
+    pp_reset(&e);
+    /* Thirty-two phones asking for nothing by name, each heard once. */
+    for (unsigned i = 0; i < PP_MAX_DEVICES; i++) {
+        const uint8_t a[6] = { 0x02, 0x10, 0x20, 0x30, 0x40, (uint8_t)i };
+        pp_probe_t p = mk_probe(a, NULL, (uint16_t)(100 + i * 50), 0x1000u + i, (1 + i) * S);
+        (void)pp_observe(&e, &p);
+    }
+    int idx = -1;
+    for (unsigned k = 0; k < 5; k++) {
+        pp_probe_t p = mk_probe(L, "Acme Corp Internal", (uint16_t)(900 + k), 0xBEEFu,
+                                (100 + k) * S);
+        idx = pp_observe(&e, &p);
+    }
+    CHECK(idx >= 0 && probe_find(&e, L) == idx,
+          "the thirty-third device, naming a network, was turned away (%d)", idx);
+    if (idx >= 0) {
+        const pp_device_t *d = &e.devices[idx];
+        pp_verdict_t v;
+        pp_grade_device(d, &v);
+        CHECK(d->probes == 5 && d->n_networks == 1 && d->identities == 1 && d->wildcards == 0 &&
+                  v.networks == 1 && v.grade != PP_GRADE_UNGRADED,
+              "and it is held as itself, with nothing left over from the row it took: "
+              "%u probes, %u names, %u identities, %u wildcards",
+              (unsigned)d->probes, (unsigned)d->n_networks, (unsigned)d->identities,
+              (unsigned)d->wildcards);
+    }
+    const uint8_t first[6] = { 0x02, 0x10, 0x20, 0x30, 0x40, 0 };
+    const uint8_t last[6] = { 0x02, 0x10, 0x20, 0x30, 0x40, PP_MAX_DEVICES - 1 };
+    CHECK(e.n_devices == PP_MAX_DEVICES && e.displaced == 1 && probe_find(&e, first) < 0 &&
+              probe_find(&e, last) >= 0,
+          "the one longest unheard made way, and only that one (%u held, %u displaced)",
+          e.n_devices, (unsigned)e.displaced);
+
+    /* THE TWINS. Forty more phones that name nothing take each other's
+     * places and never the place of the one that named something. */
+    for (unsigned i = 0; i < 40; i++) {
+        const uint8_t a[6] = { 0x02, 0x11, 0x21, 0x31, 0x41, (uint8_t)i };
+        pp_probe_t p = mk_probe(a, NULL, (uint16_t)(100 + i * 50), 0x2000u + i, (200 + i) * S);
+        CHECK(pp_observe(&e, &p) >= 0, "a newcomer was refused while silent rows remained");
+    }
+    CHECK(probe_find(&e, L) >= 0 && e.devices[probe_find(&e, L)].n_networks == 1,
+          "forty silent newcomers pushed out the device that named a network");
+    CHECK(e.refused == 0, "and none of them was refused (%u)", (unsigned)e.refused);
+
+    /* A table of thirty-two that have all named something: one that names
+     * nothing does not get a row, and the engine says it turned it away... */
+    pp_reset(&e);
+    for (unsigned i = 0; i < PP_MAX_DEVICES; i++) {
+        const uint8_t a[6] = { 0x02, 0x12, 0x22, 0x32, 0x42, (uint8_t)i };
+        pp_probe_t p = mk_probe(a, "Cafe", (uint16_t)(100 + i * 50), 0x3000u + i, (1 + i) * S);
+        (void)pp_observe(&e, &p);
+    }
+    {
+        const uint8_t q[6] = { 0x02, 0x13, 0x23, 0x33, 0x43, 0x01 };
+        pp_probe_t p = mk_probe(q, NULL, 7, 0x4000u, 100 * S);
+        CHECK(pp_observe(&e, &p) < 0 && e.refused == 1 && e.displaced == 0,
+              "a silent newcomer took a row from one that named something");
+    }
+    /* ...and one that does name something takes the longest unheard. */
+    {
+        const uint8_t a0[6] = { 0x02, 0x12, 0x22, 0x32, 0x42, 0 };
+        const uint8_t a1[6] = { 0x02, 0x12, 0x22, 0x32, 0x42, 1 };
+        pp_probe_t p = mk_probe(L, "Acme Corp Internal", 900, 0xBEEFu, 101 * S);
+        CHECK(pp_observe(&e, &p) >= 0 && probe_find(&e, a0) < 0 && probe_find(&e, a1) >= 0 &&
+                  e.displaced == 1,
+              "a newcomer naming a network did not take the longest unheard row");
+    }
+}
+
 void test_probe_grading(void)
 {
+    test_probe_fix_a_full_table_still_listens();
     banner("probe: grading a device's exposure");
     pp_engine_t e;
     pp_verdict_t v;

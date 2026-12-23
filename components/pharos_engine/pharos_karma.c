@@ -181,6 +181,21 @@ static bool recently_probed(const pk_engine_t *e, const char *ssid, uint8_t len,
     return false;
 }
 
+/* A beacon that does not say its network's name: the name left out, or
+ * sent as that many zero bytes. Both are in use. */
+static bool name_withheld(const char *ssid, uint8_t len)
+{
+    if (!ssid || len == 0) {
+        return true;
+    }
+    for (uint8_t i = 0; i < len; i++) {
+        if (ssid[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void pk_observe_beacon(pk_engine_t *e, const uint8_t bssid[6], const char *ssid,
                        uint8_t len, int8_t rssi, uint8_t channel, uint64_t t_us)
 {
@@ -195,6 +210,13 @@ void pk_observe_beacon(pk_engine_t *e, const uint8_t bssid[6], const char *ssid,
     r->beacons++;
     r->rssi = rssi;
     r->channel = channel;
+    if (name_withheld(ssid, len)) {
+        /* A hidden network: see PK_NOTE_HIDDEN. Zeros are not a name. */
+        if (r->hidden_beacons < 0xFFFFu) {
+            r->hidden_beacons++;
+        }
+        return;
+    }
     pk_ssid_t *s = ssid_slot(r, ssid, len);
     if (s) {
         /* Announced unprompted. This is the thing a KARMA responder cannot
@@ -246,6 +268,70 @@ static bool beaconed_elsewhere(const pk_engine_t *e, const pk_responder_t *self,
         }
     }
     return false;
+}
+
+/* ---- ONE ADDRESS FOR EVERY NAME: see PK_LONE_RADIOS ------------------- */
+
+/* A radio heard answering and never heard announcing anything, named or
+ * not. */
+static bool is_lone(const pk_responder_t *r)
+{
+    return r->in_use && r->beacons == 0u && r->responses > 0u;
+}
+
+/* A name such a radio answered for right after it was asked, that no radio
+ * here announces. */
+static bool lone_name(const pk_engine_t *e, const pk_responder_t *r, const pk_ssid_t *s)
+{
+    return s->answered && s->echoed && !beaconed_elsewhere(e, r, s);
+}
+
+/* Lone radios on one channel, the different names between them, and the
+ * loudest of them. */
+static unsigned lone_on_channel(const pk_engine_t *e, uint8_t channel, unsigned *names,
+                                const pk_responder_t **loudest)
+{
+    unsigned radios = 0;
+    *names = 0;
+    *loudest = NULL;
+    for (unsigned i = 0; i < e->n_responders; i++) {
+        const pk_responder_t *r = &e->responders[i];
+        if (!is_lone(r) || r->channel != channel) {
+            continue;
+        }
+        bool any = false;
+        for (unsigned k = 0; k < r->n_ssids; k++) {
+            const pk_ssid_t *s = &r->ssids[k];
+            if (!lone_name(e, r, s)) {
+                continue;
+            }
+            any = true;
+            bool counted = false;
+            for (unsigned j = 0; j < i && !counted; j++) {
+                const pk_responder_t *o = &e->responders[j];
+                if (!is_lone(o) || o->channel != channel) {
+                    continue;
+                }
+                for (unsigned m = 0; m < o->n_ssids; m++) {
+                    if (name_eq(&o->ssids[m], s->name, s->len) &&
+                        lone_name(e, o, &o->ssids[m])) {
+                        counted = true;
+                        break;
+                    }
+                }
+            }
+            if (!counted) {
+                (*names)++;
+            }
+        }
+        if (any) {
+            radios++;
+            if (!*loudest || r->rssi > (*loudest)->rssi) {
+                *loudest = r;
+            }
+        }
+    }
+    return radios;
 }
 
 uint8_t pk_ceiling(const pk_context_t *ctx)
@@ -380,6 +466,14 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
             continue;
         }
 
+        /* THE HIDDEN HALF OF A NETWORK: see PK_NOTE_HIDDEN. One name from a
+         * radio whose beacons withhold theirs is that network's name, and
+         * neither not announcing it nor answering when asked is evidence. */
+        const bool hidden_net = r->hidden_beacons > 0u && unannounced == 1u && !parade;
+        if (hidden_net) {
+            echoed = 0;
+        }
+
         /* --- BREADTH: how many names does one radio answer for? --------
          * Counted over the *unannounced* ones only. A corporate AP carrying
          * four announced SSIDs scores nothing here, which is the point. */
@@ -402,7 +496,7 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
          * chance of having heard the announcement. Camped, that is a real
          * observation; hopping, it is mostly an admission of not listening. */
         uint32_t absence = 0;
-        if (unannounced > 0) {
+        if (unannounced > 0 && !hidden_net) {
             const uint32_t share = (unannounced * 1000u) / answered;
             absence = (share * 30u) / 1000u;              /* 0..30 by ratio  */
             absence = (absence * dwell) / 1000u;          /* scaled by dwell */
@@ -512,9 +606,12 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
             out->echoed = (uint8_t)echoed;
             /* About THIS suspect, so cleared when another takes its place. */
             out->paraded = parade ? (uint8_t)shown : 0u;
-            out->notes &= (uint8_t)~PK_NOTE_PARADE;
+            out->notes &= (uint8_t)~(PK_NOTE_PARADE | PK_NOTE_HIDDEN);
             if (parade) {
                 out->notes |= PK_NOTE_PARADE;
+            }
+            if (hidden_net) {
+                out->notes |= PK_NOTE_HIDDEN;
             }
             memcpy(out->suspect, r->bssid, 6);
             if (r->overflow) {
@@ -529,7 +626,69 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
         }
     }
 
+    /* --- ONE ADDRESS FOR EVERY NAME: see PK_LONE_RADIOS -----------------
+     *
+     * Judged as the one radio it most likely is: the same three families,
+     * the same caps, the ordinary ceiling. Channel by channel, because one
+     * transmitter is on one channel, and because standing on a channel
+     * earns the claim "never announced" for that channel only. */
+    for (unsigned i = 0; i < e->n_responders; i++) {
+        const pk_responder_t *first = &e->responders[i];
+        if (!is_lone(first)) {
+            continue;
+        }
+        unsigned names = 0;
+        const pk_responder_t *loudest = NULL;
+        const unsigned radios = lone_on_channel(e, first->channel, &names, &loudest);
+        if (radios < PK_LONE_RADIOS || names < PK_LONE_RADIOS || !loudest) {
+            continue;
+        }
+        const uint32_t breadth = clamp_u32(16u + (names - 3u) * 6u, 0, 40);
+        const uint32_t absence = (30u * dwell) / 1000u;
+        const uint32_t echo = clamp_u32(12u + (names - 1u) * 9u, 0, 30);
+        const uint32_t raw = clamp_u32(breadth + absence + echo, 0, 100);
+        uint32_t score = raw;
+        uint8_t families = PK_FAM_BREADTH | PK_FAM_ECHO;
+        if (absence >= 10) {
+            families |= PK_FAM_ABSENCE;
+        } else if (score > 44) {
+            score = 44; /* heard in passing: a reason to stay, not a finding */
+        }
+        const uint8_t ceiling = pk_ceiling(ctx);
+        if (score > ceiling) {
+            score = ceiling;
+        }
+        if (score <= best_score) {
+            continue;
+        }
+        best_score = score;
+        const unsigned shown_names = names > 255u ? 255u : names;
+        out->ceiling = ceiling;
+        out->score = (uint8_t)score;
+        out->raw_score = (uint8_t)raw;
+        out->families = families;
+        out->c_breadth = (uint8_t)breadth;
+        out->c_absence = (uint8_t)absence;
+        out->c_echo = (uint8_t)echo;
+        out->impostor_ssids = 0;
+        out->impostor_name[0] = '\0';
+        out->answered_ssids = (uint8_t)shown_names;
+        out->unannounced = (uint8_t)shown_names;
+        out->echoed = (uint8_t)shown_names;
+        out->paraded = 0;
+        out->lone_radios = (uint8_t)radios;
+        out->notes &= (uint8_t)~(PK_NOTE_PARADE | PK_NOTE_HIDDEN | PK_NOTE_MULTI_SSID);
+        memcpy(out->suspect, loudest->bssid, 6);
+    }
+
     out->band = band_of(out->score);
+
+    if (out->lone_radios) {
+        out->headline = (out->band >= PK_BAND_SUSPICIOUS)
+                            ? "Several radios, each answering to a name nobody announces"
+                            : "Several radios answered for names nobody here announces";
+        return;
+    }
 
     switch (out->band) {
     case PK_BAND_KARMA_LIKELY:
@@ -545,6 +704,8 @@ void pk_evaluate(const pk_engine_t *e, const pk_context_t *ctx, pk_verdict_t *ou
     case PK_BAND_MIXED:
         out->headline = (out->notes & PK_NOTE_MULTI_SSID)
                             ? "Several networks here, all properly announced"
+                        : ((out->notes & PK_NOTE_HIDDEN) && out->impostor_ssids)
+                            ? "A nameless radio answers for a name another one announces"
                             : "Nothing yet that looks like impersonation";
         break;
     case PK_BAND_NORMAL:
@@ -591,6 +752,17 @@ const char *pk_advice(const pk_verdict_t *v)
 {
     if (!v) {
         return "";
+    }
+    if (v->lone_radios) {
+        return "Several addresses each answered for a name that nothing here "
+               "announces, right after it was asked for. A bait radio can use "
+               "a new address for every name. Stay on this channel: real "
+               "access points will be heard announcing themselves.";
+    }
+    if ((v->notes & PK_NOTE_HIDDEN) && v->impostor_ssids) {
+        return "A radio that withholds its name answers for a network another "
+               "radio here announces. That is most often the same network's "
+               "other half with its name switched off.";
     }
     if (v->band == PK_BAND_SUSPICIOUS && (v->notes & PK_NOTE_PARADE)) {
         return "One address announced several different network names and "

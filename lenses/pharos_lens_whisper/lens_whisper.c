@@ -234,6 +234,8 @@ static bool k_whisper_display(struct pharos_lens_display *o)
         snprintf(o->why, sizeof(o->why), "at the edge of mic range");
     } else if (v.notes & PAC_NOTE_LOUD_ROOM) {
         snprintf(o->why, sizeof(o->why), "loud room: harmonics");
+    } else if (v.notes & PAC_NOTE_STEADY) {
+        snprintf(o->why, sizeof(o->why), "steady: often equipment");
     }
     o->families = v.families;
     o->fam_label[0] = "LEVEL";

@@ -101,7 +101,19 @@ extern "C" {
  * It cannot be used to hide a capture cheaply: the repeats are the access
  * point's, and a disconnect between two of them starts the count again -
  * which is what a flood that knocks clients off mid-handshake looks like,
- * and that still counts. */
+ * and that still counts.
+ *
+ * THAT PARAGRAPH WAS WRONG, and is kept to say so. Message 1 is not signed:
+ * anybody can send three in the access point's name, and the radio resending
+ * one unacknowledged frame sends three by itself. So two things were added.
+ * A frame marked as the radio's own resend is not a repeat. And what is
+ * taken back is only what nothing vouches for: cycles of a client seen to
+ * hold the key - message 3 or 4 heard, or protected data from it - stand,
+ * and seeing the key fit ends the failing state at once.
+ *
+ * What is left: a receiver that heard only messages 1 and 2 of each capture
+ * and none of the client's traffic afterwards cannot tell three forged
+ * message 1s from a failing join, and still takes those cycles back. */
 #define PH_M1_RETRY_US 3000000ull /* repeats closer than this are one attempt */
 #define PH_FAILING_RUN 3u
 
@@ -314,12 +326,18 @@ typedef struct {
      * how many of the cycles above merely share such a disconnect with a
      * client that came back before this one. See PH_MAX_NETS. */
     bool armed_by_all;
+    /* ...or was sent in the access point's name to this client, and not by
+     * the client as it left. See arm_from_sibling(). */
+    bool armed_by_ap;
     uint32_t forced_shared;
     uint64_t last_m1_us;
     /* Message 1s in a row with no disconnect and no message 3 between them,
      * and when that last reached PH_FAILING_RUN. See PH_FAILING_RUN. */
     uint8_t m1_run;
     uint64_t failing_us;
+    /* How many of `forced` are of a client since seen to hold the key:
+     * what a run of message 1s may not take back. See key_fits(). */
+    uint32_t proven;
     bool m1_pending_pmkid; /* an unanswered PMKID is outstanding */
 
     /* The approach, and whether anything came of it. See PH_FAM_TOUCH_GO. */
@@ -412,6 +430,14 @@ typedef struct {
     bool all_claimed;
     ph_net_t mfp[PH_MAX_NETS];
     unsigned mfp_n;
+    /* What each network's own beacons say of 802.11w: that it can, that it
+     * requires it, that it does not. See net_protected(). */
+    ph_net_t mfp_can[PH_MAX_NETS];
+    unsigned mfp_can_n;
+    ph_net_t mfp_req[PH_MAX_NETS];
+    unsigned mfp_req_n;
+    ph_net_t mfp_not[PH_MAX_NETS];
+    unsigned mfp_not_n;
 
     /* What the receiver is doing - see ph_hearing(). */
     uint8_t listen_ch;

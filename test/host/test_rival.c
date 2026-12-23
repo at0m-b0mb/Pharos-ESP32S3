@@ -3114,8 +3114,415 @@ static void test_rival_a_gap_in_hearing_is_not_the_end(void)
 #undef SPAM_ONE
 }
 
+/* ==== FOUR WAYS RIVAL WAS BLINDED OR FOOLED, reproduced 2026-12-22 =======
+ *
+ * Each is a room, not a bug report: what was in the air, what the engine
+ * said, and what it should have said. Each has its honest twin - the room
+ * that looks the same and must still be read the old way. */
+
+static unsigned rows_of(const prv_state_t *s, prv_kind_t k)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < s->n; i++) {
+        if (s->dev[i].in_use && s->dev[i].kind == k) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static bool has_addr(const prv_state_t *s, const uint8_t a[6])
+{
+    for (unsigned i = 0; i < s->n; i++) {
+        if (s->dev[i].in_use && memcmp(s->dev[i].addr, a, 6) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Twenty-four encrypted networks from Espressif radios: smart plugs. */
+static void fill_with_plugs(prv_state_t *s, uint64_t t)
+{
+    for (unsigned i = 0; i < PR_MAX_SIGHTINGS; i++) {
+        const uint8_t b[6] = { 0x24, 0x0A, 0xC4, 0x00, 0x00, (uint8_t)i };
+        char ssid[16];
+        snprintf(ssid, sizeof ssid, "plug-%02u", i);
+        for (unsigned k = 0; k < 3u; k++) {
+            prv_observe_beacon_on(s, b, ssid, (uint8_t)strlen(ssid), false, false,
+                                  6, -60, t + (uint64_t)k * 100000ull + i * 1000ull);
+        }
+    }
+}
+
+/* 1. THE LIST OF HARDWARE FILLED UP ONCE AND NEVER LET GO.
+ *
+ * Twenty-four rows, taken first come first served and never freed. A block
+ * of flats with two dozen smart plugs fills it in the first minute, and
+ * after that a Flipper Zero on the table in front of you is not seen at
+ * all: there is no row to put it in. The thing this lens exists to find
+ * was shut out by the things it exists to shrug at. */
+static void test_rival_a_full_list_still_takes_what_matters(void)
+{
+    banner("rival: twenty-four smart plugs do not hide a Flipper");
+    static prv_state_t s;
+    prv_verdict_t v;
+
+    prv_reset(&s);
+    fill_with_plugs(&s, T0);
+    CHECK_EQ(rows_of(&s, PRV_KIND_DEV_BOARD), PR_MAX_SIGHTINGS);
+    prv_observe_ble(&s, A1, "Flipper Zaqp", -50, T0 + 2000000ull);
+    prv_observe_ble(&s, A1, "Flipper Zaqp", -50, T0 + 2200000ull);
+    prv_evaluate(&s, T0 + 2500000ull, &v);
+    CHECK(v.n_flipper == 1, "the Flipper was not seen: the list was full of plugs");
+    CHECK_EQ(v.worst_kind, PRV_KIND_FLIPPER);
+    CHECK(s.full, "and the list says it could not keep everything");
+    CHECK_EQ(rows_of(&s, PRV_KIND_DEV_BOARD), PR_MAX_SIGHTINGS - 1u);
+
+    /* AND IT IS THE LEAST CAPABLE THING THAT MAKES WAY. Twenty-three plugs
+     * and a Pineapple, then the Flipper: a plug goes, and of the plugs the
+     * one heard longest ago. */
+    prv_reset(&s);
+    fill_with_plugs(&s, T0);
+    prv_listen_wifi(&s, (uint16_t)(1u << 6), 120000000ull); /* the first lot go */
+    {
+        const uint8_t pine[6] = { 0x00, 0x1D, 0x7E, 0x00, 0x00, 0x77 };
+        prv_observe_beacon_on(&s, pine, "Pineapple_77", 12, false, true, 6, -60,
+                              T0 + 121000000ull);
+        for (unsigned i = 1; i < PR_MAX_SIGHTINGS; i++) {
+            const uint8_t b[6] = { 0x24, 0x0A, 0xC4, 0x00, 0x01, (uint8_t)i };
+            prv_observe_beacon_on(&s, b, "plug", 4, false, false, 6, -60,
+                                  T0 + 121000000ull + i * 1000ull);
+        }
+        CHECK_EQ(rows_of(&s, PRV_KIND_PINEAPPLE), 1);
+        CHECK_EQ(rows_of(&s, PRV_KIND_DEV_BOARD), PR_MAX_SIGHTINGS - 1u);
+        prv_observe_ble(&s, A1, "Flipper Zaqp", -50, T0 + 122000000ull);
+        CHECK(has_addr(&s, pine), "the Pineapple was pushed out to make room");
+        CHECK(has_addr(&s, A1), "the Flipper is listed");
+        const uint8_t oldest[6] = { 0x24, 0x0A, 0xC4, 0x00, 0x01, 0x01 };
+        const uint8_t newest[6] = { 0x24, 0x0A, 0xC4, 0x00, 0x01,
+                                    (uint8_t)(PR_MAX_SIGHTINGS - 1u) };
+        CHECK(!has_addr(&s, oldest), "the plug heard longest ago is the one that went");
+        CHECK(has_addr(&s, newest), "and the one heard last is still listed");
+    }
+
+    /* THE TWINS. A newcomer that matters LESS than everything in the list
+     * does not push anything out... */
+    prv_reset(&s);
+    for (unsigned i = 0; i < PR_MAX_SIGHTINGS; i++) {
+        const uint8_t b[6] = { 0x00, 0x1D, 0x7E, 0x00, 0x00, (uint8_t)i };
+        char ssid[20];
+        snprintf(ssid, sizeof ssid, "Pineapple_%02u", i);
+        prv_observe_beacon_on(&s, b, ssid, (uint8_t)strlen(ssid), false, true, 6,
+                              -60, T0 + i * 1000ull);
+    }
+    CHECK_EQ(rows_of(&s, PRV_KIND_PINEAPPLE), PR_MAX_SIGHTINGS);
+    {
+        const uint8_t plug[6] = { 0x24, 0x0A, 0xC4, 0x01, 0x02, 0x03 };
+        prv_observe_beacon_on(&s, plug, "plug-99", 7, false, false, 6, -40,
+                              T0 + 1000000ull);
+        CHECK(!has_addr(&s, plug), "a smart plug pushed a Pineapple out of the list");
+        CHECK_EQ(rows_of(&s, PRV_KIND_PINEAPPLE), PR_MAX_SIGHTINGS);
+    }
+    /* ...and neither does one that matters exactly as much: a twenty-fifth
+     * plug does not churn the first twenty-four, or a street of them would
+     * take turns in the list for ever. */
+    prv_reset(&s);
+    fill_with_plugs(&s, T0);
+    {
+        const uint8_t plug[6] = { 0x24, 0x0A, 0xC4, 0x01, 0x02, 0x03 };
+        prv_observe_beacon_on(&s, plug, "plug-99", 7, false, false, 6, -40,
+                              T0 + 1000000ull);
+        CHECK(!has_addr(&s, plug), "a twenty-fifth plug displaced one of its equals");
+        const uint8_t first[6] = { 0x24, 0x0A, 0xC4, 0x00, 0x00, 0x00 };
+        CHECK(has_addr(&s, first), "the first plug is still listed");
+    }
+    /* But a row for something that has GONE is a free row. Two minutes of
+     * listening on their channel with none of them heard: the twenty-fifth
+     * plug is the only one actually here, and it is listed. */
+    prv_reset(&s);
+    fill_with_plugs(&s, T0);
+    prv_listen_wifi(&s, (uint16_t)(1u << 6), 120000000ull);
+    {
+        const uint8_t plug[6] = { 0x24, 0x0A, 0xC4, 0x01, 0x02, 0x03 };
+        prv_observe_beacon_on(&s, plug, "plug-99", 7, false, false, 6, -40,
+                              T0 + 121000000ull);
+        CHECK(has_addr(&s, plug), "a row whose device has gone was not reused");
+    }
+}
+
+/* A room of `n` ordinary devices that keep their addresses, each heard once
+ * a second, for `secs` seconds from `t0`; and optionally a flood on top
+ * from `flood_at`: one advertisement every 25 ms, each from an address
+ * nobody has heard, all at one level, wearing four names in turn. */
+static void room_with_flood(prv_state_t *s, unsigned n, unsigned spread_db,
+                            uint64_t t0, unsigned secs, uint64_t flood_at)
+{
+    unsigned fk = 0;
+    uint64_t f_next = flood_at;
+    for (uint64_t t = t0; t < t0 + (uint64_t)secs * 1000000ull; t += 1000ull) {
+        const unsigned slot = (unsigned)((t - t0) / 1000ull % 1000ull);
+        /* device i speaks at millisecond (i * 1000 / n) of every second */
+        for (unsigned i = 0; i < n; i++) {
+            if (i * 1000u / n == slot) {
+                const uint8_t a[6] = { 0x5C, 0x1B, 0xF4, 0xAA, (uint8_t)(i >> 8),
+                                       (uint8_t)i };
+                prv_observe_ble(s, a, NULL, (int8_t)(-45 - (int)(i % spread_db)), t);
+            }
+        }
+        if (flood_at && t >= f_next) {
+            const uint8_t a[6] = { 0x02, 0xF1, 0x00, 0x00, (uint8_t)(fk >> 8),
+                                   (uint8_t)fk };
+            static const char *names[4] = { "Buds Pro", "Free Gift", "Speaker",
+                                            "Tap Here" };
+            prv_observe_ble(s, a, names[fk % 4u], -50, t);
+            fk++;
+            f_next += 25000ull;
+        }
+    }
+}
+
+/* 2. A CROWD FILLED THE ADDRESS TABLE AND A FLOOD COULD NOT GET IN.
+ *
+ * "One radio wearing many addresses" is counted in a table of 160. It only
+ * emptied by age, and a full room refreshes every slot every second - so
+ * with 160 or more ordinary devices in range the table was permanently
+ * full of them, a flood's new addresses were dropped at the door, and the
+ * one test that sees a rotating-name flood never ran. A conference hall is
+ * exactly where somebody does this. */
+static void test_rival_a_full_room_does_not_shut_a_flood_out(void)
+{
+    banner("rival: two hundred ordinary devices do not keep a flood out of the count");
+    static prv_state_t s;
+    prv_verdict_t v;
+
+    prv_reset(&s);
+    /* Forty seconds of the room alone, so that every device in it is known;
+     * then five seconds of the flood on top. */
+    room_with_flood(&s, 200u, 40u, T0, 40u, 0);
+    prv_evaluate(&s, T0 + 40000000ull, &v);
+    CHECK(!(v.families & PRV_FAM_ONE_RADIO), "the room alone was called a flood");
+    room_with_flood(&s, 200u, 40u, T0 + 40000000ull, 5u, T0 + 40000000ull);
+    prv_evaluate(&s, T0 + 45000000ull, &v);
+    CHECK(v.families & PRV_FAM_ONE_RADIO,
+          "forty new addresses a second at one level, and it was not called "
+          "(%u counted at one level)", (unsigned)v.cohere_addrs);
+
+    /* AND WHEN IT STOPS, IT STOPS. The flood's addresses age out and the
+     * people they pushed out of the table come back into it, all within a
+     * few seconds of each other. In a lecture hall - everybody at about the
+     * same distance - that is two hundred addresses at one level, each
+     * newly in the table: they must come back as the devices they are, or
+     * the end of every flood is followed by a second one that is not there. */
+    for (unsigned tight = 0; tight < 2u; tight++) {
+        const unsigned spread = tight ? 5u : 40u;
+        prv_reset(&s);
+        room_with_flood(&s, 200u, spread, T0, 40u, 0);
+        room_with_flood(&s, 200u, spread, T0 + 40000000ull, 5u, T0 + 40000000ull);
+        prv_evaluate(&s, T0 + 45000000ull, &v);
+        CHECK(v.families & PRV_FAM_ONE_RADIO, "the flood is called (%u dB room)", spread);
+        unsigned after = 0, last = 0;
+        for (unsigned sec = 45u; sec < 90u; sec++) {
+            room_with_flood(&s, 200u, spread, T0 + (uint64_t)sec * 1000000ull, 1u, 0);
+            prv_evaluate(&s, T0 + (uint64_t)(sec + 1u) * 1000000ull, &v);
+            if (v.families & PRV_FAM_ONE_RADIO) {
+                last = sec + 1u - 45u;
+                if (sec >= 61u) {
+                    after++;
+                }
+            }
+        }
+        /* Six seconds for its last address to age out, and up to three
+         * while the people it pushed out come back into the table. */
+        CHECK(after == 0u && last <= 9u,
+              "%u dB room: still counted as one radio %u s after it stopped",
+              spread, last);
+    }
+
+    /* THE TWINS: the same rooms with nobody flooding, for a minute. A full
+     * table now turns over, and a device that comes back into it is NOT a
+     * new arrival: it must not be counted like a flood's address. The
+     * second room is the hard one - everybody at about the same distance,
+     * as in a lecture hall, so the levels cluster by themselves. */
+    static const unsigned spread[2] = { 40u, 5u };
+    for (unsigned r = 0; r < 2u; r++) {
+        prv_reset(&s);
+        unsigned called = 0;
+        for (unsigned sec = 0; sec < 60u; sec++) {
+            room_with_flood(&s, 200u, spread[r], T0 + (uint64_t)sec * 1000000ull, 1u, 0);
+            prv_evaluate(&s, T0 + (uint64_t)(sec + 1u) * 1000000ull, &v);
+            if (sec >= 35u && (v.families & PRV_FAM_ONE_RADIO)) {
+                called++;
+            }
+        }
+        CHECK(called == 0u,
+              "200 devices within %u dB of each other, nobody flooding: called "
+              "a flood on %u of 25 seconds", spread[r], called);
+
+    }
+}
+
+/* 2b. A ROOM HEARD FOR THE FIRST TIME IS NOT ONE RADIO.
+ *
+ * Found while measuring the above, and on nobody's list. At power-on every
+ * device in the room is newly in the table and heard once. Where they are
+ * all at about one distance - a lecture hall, a train carriage - that is
+ * many addresses at one level, and twenty of them were called "one radio
+ * wearing many addresses" at 66 for the first three seconds of every
+ * session. The engine is told the room is new (prv_new_room) and the other
+ * counts wait; this one did not. */
+static void test_rival_a_new_room_is_not_one_radio(void)
+{
+    banner("rival: thirty people at one distance, heard for the first time, are thirty people");
+    static prv_state_t s;
+    prv_verdict_t v;
+    static const uint32_t every_ms[3] = { 1000u, 2000u, 3500u };
+    for (unsigned k = 0; k < 3u; k++) {
+        prv_reset(&s);
+        prv_new_room(&s, T0);
+        unsigned called = 0, top = 0;
+        for (uint64_t t = T0; t < T0 + 40000000ull; t += 1000ull) {
+            const uint32_t ms = (uint32_t)((t - T0) / 1000ull);
+            for (unsigned i = 0; i < 30u; i++) {
+                if (ms % every_ms[k] == i * every_ms[k] / 30u) {
+                    const uint8_t a[6] = { 0x5C, 0x1B, 0xF4, 0xAA, 0x00, (uint8_t)i };
+                    prv_observe_ble(&s, a, NULL, (int8_t)(-45 - (int)(i % 5u)), t);
+                }
+            }
+            if (ms % 250u == 0u) {
+                prv_evaluate(&s, t, &v);
+                if (v.families & PRV_FAM_ONE_RADIO) {
+                    called++;
+                }
+                if (v.score > top) {
+                    top = v.score;
+                }
+            }
+        }
+        CHECK(called == 0u,
+              "30 devices, one advertisement every %u ms: called one radio on "
+              "%u readings, top score %u", (unsigned)every_ms[k], called, top);
+    }
+
+    /* THE TWIN: a flood that is already running when the device is switched
+     * on is still called, as soon as the room has been learned. */
+    prv_reset(&s);
+    prv_new_room(&s, T0);
+    unsigned first_ms = 0;
+    for (uint64_t t = T0; t < T0 + 12000000ull && !first_ms; t += 1000ull) {
+        const uint32_t ms = (uint32_t)((t - T0) / 1000ull);
+        for (unsigned i = 0; i < 30u; i++) {
+            if (ms % 1000u == i * 1000u / 30u) {
+                const uint8_t a[6] = { 0x5C, 0x1B, 0xF4, 0xAA, 0x00, (uint8_t)i };
+                prv_observe_ble(&s, a, NULL, (int8_t)(-45 - (int)(i % 5u)), t);
+            }
+        }
+        if (ms % 25u == 0u) {
+            const unsigned fk = ms / 25u;
+            const uint8_t a[6] = { 0x02, 0xF1, 0x00, 0x00, (uint8_t)(fk >> 8), (uint8_t)fk };
+            prv_observe_ble(&s, a, "Free Gift", -62, t);
+        }
+        if (ms % 250u == 0u) {
+            prv_evaluate(&s, t, &v);
+            if (v.families & PRV_FAM_ONE_RADIO) {
+                first_ms = ms ? ms : 1u;
+            }
+        }
+    }
+    CHECK(first_ms && first_ms <= 6000u,
+          "a flood running at switch-on was called after %u ms", first_ms);
+}
+
+/* 3. THE HEADLINE WORE THE FLOOD'S NAME.
+ *
+ * During a flood the names in the air are the attacker's, so anything the
+ * flood produced is left out of the count of tools. It was NOT left out of
+ * the one lookup that chooses the name and address on the headline: that
+ * asked for "the steadiest name of this kind" with no clock, and with no
+ * clock nothing is suppressed. So a real deauther board on Wi-Fi, correctly
+ * found, was announced under a name the flood had made up, at an address
+ * that did not exist a second later. */
+static void test_rival_the_headline_is_not_the_floods_name(void)
+{
+    banner("rival: a real tool found during a flood keeps its own name");
+    static prv_state_t s;
+    prv_verdict_t v;
+    prv_reset(&s);
+
+    /* The real thing: a deauther board's access point, heard five times. */
+    static const uint8_t REAL[6] = { 0x00, 0x1D, 0x7E, 0x10, 0x20, 0x30 };
+    for (unsigned i = 0; i < 5u; i++) {
+        prv_observe_beacon_on(&s, REAL, "Marauder-AP", 11, false, false, 6, -58,
+                              T0 + i * 100000ull);
+    }
+    /* The flood: forty addresses in two seconds at one level, each wearing
+     * a name that reads as the same kind of tool. */
+    for (unsigned i = 0; i < 40u; i++) {
+        const uint8_t a[6] = { 0x02, 0xEE, 0x00, 0x00, 0x00, (uint8_t)i };
+        char nm[20];
+        snprintf(nm, sizeof nm, "deauth-gift-%02u", i);
+        prv_observe_ble(&s, a, nm, -50, T0 + 1000000ull + i * 50000ull);
+    }
+    prv_evaluate(&s, T0 + 3200000ull, &v);
+    CHECK(v.families & PRV_FAM_ONE_RADIO, "the flood is in view");
+    CHECK_EQ(v.worst_kind, PRV_KIND_DEAUTHER);
+    CHECK(strcmp(v.worst_name, "Marauder-AP") == 0,
+          "the headline names the tool \"%s\"", v.worst_name);
+    CHECK(memcmp(v.worst_addr, REAL, 6) == 0,
+          "and points at %02X:%02X:%02X:..., which is the flood's address",
+          v.worst_addr[0], v.worst_addr[1], v.worst_addr[2]);
+}
+
+/* 4. FIVE REAL DEVICES OF ONE KIND READ AS ONE DEVICE CHANGING ADDRESS.
+ *
+ * Over Bluetooth a kind is one row, and a "rotation" was any address not
+ * among the last four heard. Four units of a kind took turns in that list
+ * and were counted once each. A fifth pushed one out, which came back as
+ * "new" and pushed out another: five fixed addresses, heard in turn,
+ * counted as a new address on every advertisement. Five people with the
+ * same tool on a table read as one tool doing something. */
+static void test_rival_five_of_a_kind_are_not_a_rotation(void)
+{
+    banner("rival: five real devices of one kind are five addresses, not five hundred");
+    static prv_state_t s;
+    prv_verdict_t v;
+    prv_device_t d;
+
+    prv_reset(&s);
+    for (unsigned k = 0; k < 150u; k++) {       /* thirty seconds */
+        for (unsigned u = 0; u < 5u; u++) {
+            const uint8_t a[6] = { 0x0C, 0xFA, 0x22, 0x00, 0x00, (uint8_t)(u + 1u) };
+            char nm[16];
+            snprintf(nm, sizeof nm, "Flipper U%u", u);
+            prv_observe_ble(&s, a, nm, (int8_t)(-50 - (int)u * 3), 
+                            T0 + (uint64_t)k * 200000ull + u * 20000ull);
+        }
+    }
+    prv_evaluate(&s, T0 + 30000000ull, &v);
+    CHECK(prv_device_at(&s, 0, &d), "the kind is listed");
+    CHECK(d.addresses == 5u, "five fixed addresses were counted as %u",
+          (unsigned)d.addresses);
+    CHECK(v.n_addresses == 5u, "and the verdict says %u", (unsigned)v.n_addresses);
+    CHECK(!(v.families & PRV_FAM_ACTIVE), "five people with a tool is not a tool in use");
+
+    /* THE TWIN: a real rotation is still every address of it. */
+    prv_reset(&s);
+    for (unsigned k = 0; k < 60u; k++) {
+        const uint8_t a[6] = { 0x02, 0xAB, 0x00, 0x00, 0x00, (uint8_t)k };
+        prv_observe_ble(&s, a, "Flipper Rot", -50, T0 + (uint64_t)k * 100000ull);
+    }
+    CHECK(prv_device_at(&s, 0, &d), "the kind is listed");
+    CHECK(d.addresses >= 60u, "sixty addresses used once each were counted as %u",
+          (unsigned)d.addresses);
+}
+
 void test_rival(void)
 {
+    test_rival_a_full_list_still_takes_what_matters();
+    test_rival_a_full_room_does_not_shut_a_flood_out();
+    test_rival_a_new_room_is_not_one_radio();
+    test_rival_the_headline_is_not_the_floods_name();
+    test_rival_five_of_a_kind_are_not_a_rotation();
     test_rival_hearing_clock();
     test_rival_a_crowd_is_not_a_flood();
     test_rival_new_addresses_are_what_is_counted();

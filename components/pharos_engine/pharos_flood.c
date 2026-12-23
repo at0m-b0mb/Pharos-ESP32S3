@@ -56,6 +56,53 @@ static pf_ssid_t *ssid_find(pf_engine_t *e, const char *ssid, uint8_t len)
     return NULL;
 }
 
+/* ---- names the table has let go: see PF_SEEN -------------------------- */
+
+static uint32_t name_hash(const char *name, uint8_t len)
+{
+    uint32_t h = 2166136261u; /* FNV-1a */
+    for (uint8_t i = 0; i < len; i++) {
+        h = (h ^ (uint8_t)name[i]) * 16777619u;
+    }
+    return h ? h : 1u;
+}
+
+/* Remember that `h` was heard `beacons` times, last at `t_us`. A full set
+ * of ways gives up the one heard longest ago. */
+static void seen_put(pf_engine_t *e, uint32_t h, uint16_t beacons, uint64_t t_us)
+{
+    pf_seen_t *row = &e->seen[(h % (PF_SEEN / PF_SEEN_WAYS)) * PF_SEEN_WAYS];
+    pf_seen_t *at = &row[0];
+    for (unsigned i = 0; i < PF_SEEN_WAYS; i++) {
+        if (row[i].hash == h) {
+            at = &row[i];
+            break;
+        }
+        if (row[i].last_us < at->last_us) {
+            at = &row[i];
+        }
+    }
+    at->hash = h;
+    at->beacons = beacons;
+    at->last_us = t_us;
+}
+
+/* Was `h` heard here lately? If so it is taken back out (the table is about
+ * to hold it again) and *beacons is how often it had been heard. */
+static bool seen_take(pf_engine_t *e, uint32_t h, uint64_t t_us, uint16_t *beacons)
+{
+    pf_seen_t *row = &e->seen[(h % (PF_SEEN / PF_SEEN_WAYS)) * PF_SEEN_WAYS];
+    for (unsigned i = 0; i < PF_SEEN_WAYS; i++) {
+        if (row[i].hash == h) {
+            const bool fresh = t_us < row[i].last_us || t_us - row[i].last_us <= PF_SEEN_US;
+            *beacons = row[i].beacons;
+            memset(&row[i], 0, sizeof(row[i]));
+            return fresh;
+        }
+    }
+    return false;
+}
+
 void pf_observe(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
                 uint8_t len, uint64_t t_us)
 {
@@ -103,17 +150,24 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
         return;
     }
 
-    /* A new name. Its arrival rate is the whole VOLUME family, so novelty is
-     * counted even when the table is full - we just cannot keep the detail. */
-    e->distinct_created++;
-    e->turn_created++;
-    if (bssid[0] & 0x02u) {
-        e->local_created++;
-    }
+    /* A new name - or one the table had to let go and is hearing again.
+     * See PF_SEEN: that one is not new, and is not counted as if it were. */
+    uint16_t heard_before = 0;
+    const bool back = seen_take(e, name_hash(ssid, len), t_us, &heard_before);
+    if (!back) {
+        /* Its arrival rate is the whole VOLUME family, so novelty is
+         * counted even when the table is full - we just cannot keep the
+         * detail. */
+        e->distinct_created++;
+        e->turn_created++;
+        if (bssid[0] & 0x02u) {
+            e->local_created++;
+        }
 
-    pf_oui_t *o = oui_admit(e, bssid);
-    if (o) {
-        o->names++;
+        pf_oui_t *o = oui_admit(e, bssid);
+        if (o) {
+            o->names++;
+        }
     }
 
     if (e->n_ssids >= PF_MAX_SSIDS) {
@@ -128,6 +182,7 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
         }
         s = oldest;
         e->evictions++;
+        seen_put(e, name_hash(s->name, s->len), s->beacons, s->last_us);
     } else {
         s = &e->ssids[e->n_ssids++];
     }
@@ -136,7 +191,9 @@ void pf_observe_ies(pf_engine_t *e, const uint8_t bssid[6], const char *ssid,
     s->name[len] = '\0';
     s->len = len;
     memcpy(s->bssid, bssid, 6);
-    s->beacons = 1;
+    /* Back again: it has been heard as often as it had been, and once more.
+     * A name that keeps coming back is the opposite of one that vanished. */
+    s->beacons = (back && heard_before < 0xFFFFu) ? (uint16_t)(heard_before + 1u) : 1;
     s->first_us = t_us;
     s->last_us = t_us;
     s->in_use = true;

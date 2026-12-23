@@ -55,6 +55,33 @@ typedef enum {
     PHAROS_ALERT_ACK,      /* a control was accepted; the shortest tick    */
 } pharos_alert_t;
 
+/* HOW LOUD EACH ALERT IS, AND WHICH ONE PLAYS.
+ *
+ * A request that arrived while any sound was playing used to be dropped, so
+ * an ALARM raised during the two notes of a lesser warning was never heard.
+ * A request is now taken when it outranks both what is playing and what is
+ * waiting; the audio task cuts over to it at the next note. An equal or
+ * quieter one is still dropped: a backlog is only a longer alarm. Pure, and
+ * host-tested. */
+static inline uint8_t pharos_audio_rank(pharos_alert_t a)
+{
+    switch (a) {
+    case PHAROS_ALERT_ALARM:   return 5;
+    case PHAROS_ALERT_SUSPECT: return 4;
+    case PHAROS_ALERT_NOTICE:  return 3;
+    case PHAROS_ALERT_CLEAR:   return 2;
+    case PHAROS_ALERT_ACK:     return 1;
+    default:                   return 0;
+    }
+}
+
+static inline bool pharos_audio_takes(pharos_alert_t asked, pharos_alert_t waiting,
+                                      pharos_alert_t playing)
+{
+    const uint8_t r = pharos_audio_rank(asked);
+    return r > pharos_audio_rank(waiting) && r > pharos_audio_rank(playing);
+}
+
 /* Bring the codec up. Safe to call when there is no audio hardware, in which
  * case every call below becomes a no-op and this returns false - the firmware
  * must run headless and mute on a bare module. */

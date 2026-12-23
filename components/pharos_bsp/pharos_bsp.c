@@ -774,6 +774,11 @@ void pharos_bsp_refresh_stats(uint32_t *max_ms, uint32_t *slow, uint32_t *frames
     s_refr_n = 0;
 }
 
+/* Set once the panel and its LVGL adapter exist. Until then - and for ever,
+ * if they never do - pharos_bsp_display_lock() refuses rather than reach
+ * into an adapter that was not made. */
+static bool s_display_up;
+
 bool pharos_bsp_init(pharos_bsp_status_t *out)
 {
     pharos_bsp_status_t st;
@@ -788,6 +793,7 @@ bool pharos_bsp_init(pharos_bsp_status_t *out)
      * which of the two happened. */
     bool touch_ok = false;
     lv_display_t *disp = display_start_dark(&touch_ok);
+    s_display_up = (disp != NULL);
     if (disp != NULL) {
         st.disp_result = touch_ok ? PHAROS_DISP_OK : PHAROS_DISP_REPAIRED;
         st.touch_ok = touch_ok;
@@ -840,6 +846,9 @@ bool pharos_bsp_display_lock(int timeout_ms)
      * 100%, LVGL task running - is simply never drawn to. That is the black
      * screen. Compare against ESP_OK so success is true. A negative timeout is
      * the vendor's "wait forever" sentinel, so it is passed through as-is. */
+    if (!s_display_up) {
+        return false; /* the panel never started: there is no lock to take */
+    }
     return bsp_display_lock((uint32_t)timeout_ms) == ESP_OK;
 }
 

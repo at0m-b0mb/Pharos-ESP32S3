@@ -312,10 +312,10 @@ static int cli_forward(int argc, char **argv)
 static const esp_console_cmd_t k_bench[] = {
     { .command = "diag", .func = &cli_diag,
       .help = "board, display, radio and fence state",
-      .hint = NULL },
+      .hint = "[hang|crashes clear]" },
     { .command = "air", .func = &cli_air,
       .help = "the radio, measured: airtime, losses, switch cost, overhearing",
-      .hint = "[reset]" },
+      .hint = "[reset|stall [hard]|ears off|silent|real]" },
     { .command = "rotate", .func = &cli_rotate,
       .help = "set panel rotation: 0, 90, 180 or 270 (saved)",
       .hint = "<0|90|180|270>" },

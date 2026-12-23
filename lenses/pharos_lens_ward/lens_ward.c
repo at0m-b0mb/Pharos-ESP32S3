@@ -368,14 +368,8 @@ static bool frame_wears_my_name(const pharos_ev_dot11_t *d)
  * out. Before this, every lens but Watch drew an empty timeline. */
 static pharos_pulse_t s_pulse;
 
-static void ward_event(const pharos_event_t *ev)
+static void ward_event_locked(const pharos_event_t *ev)
 {
-    if (!ev || ev->type != PHAROS_EV_DOT11) {
-        return;
-    }
-
-    pharos_pulse_note(&s_pulse, ev->t_us);
-    s_frames_seen++;
     if (!s_have_target) {
         /* No target yet, so nothing to grade - but this is exactly when the
          * operator is about to choose one, and these are the frames that name
@@ -408,17 +402,57 @@ static void ward_event(const pharos_event_t *ev)
     pw11_observe(&s_w11, &ev->u.dot11, ev->t_us);
 }
 
+/* ONE WRITER AT A TIME.
+ *
+ * Frames arrive on the pump's task. The tick that grades them, the tap that
+ * adopts or releases a network, and the console's `guard` run on others -
+ * and every one of them but this used to take s_lock. So the engines, the
+ * group table and the list of networks heard were written here while a
+ * reset was half way through them somewhere else: a release in the middle
+ * of a flood could leave the counters of the network just let go inside
+ * the engine that had just been cleared for the next one.
+ *
+ * One tick is the same patience Census has for the same reason. A frame
+ * that cannot get in within it is dropped rather than queued: the bus
+ * behind this is already the queue, and a pump that waits here is a pump
+ * that is not draining it. */
+static void ward_event(const pharos_event_t *ev)
+{
+    if (!ev || ev->type != PHAROS_EV_DOT11) {
+        return;
+    }
+
+    pharos_pulse_note(&s_pulse, ev->t_us);
+    s_frames_seen++;
+    if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
+        return;
+    }
+    ward_event_locked(ev);
+    xSemaphoreGive(s_lock);
+}
+
 static struct pharos_bus *ward_ingest(void) { return &s_bus; }
 
 /* Adopt a network. Called from the console and from the detail page. */
 void pharos_lens_ward_guard(const uint8_t bssid[6], const char *ssid,
                             uint8_t channel)
 {
+    /* Held across the whole change of target: see ward_event(). Before the
+     * lens is mounted there is no lock and nobody else to race. Never
+     * called with the lock held - it is not recursive. */
+    const bool locked = s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(200)) == pdTRUE;
+    if (s_lock && !locked) {
+        ESP_LOGW(TAG, "guard: the engine was busy for 200 ms; nothing changed");
+        return;
+    }
     s_n_impostors = 0;
     s_impostor_frames = 0;
     s_group_n = 0;
     s_twin_valid = false;
     if (!bssid) {
+        if (locked) {
+            xSemaphoreGive(s_lock);
+        }
         return;
     }
     memcpy(s_target, bssid, 6);
@@ -433,6 +467,9 @@ void pharos_lens_ward_guard(const uint8_t bssid[6], const char *ssid,
     memset(&s_w11_verdict, 0, sizeof(s_w11_verdict));
     s_frames_mine = 0;
     s_last_mine_us = 0;
+    if (locked) {
+        xSemaphoreGive(s_lock);
+    }
 
     ESP_LOGI(TAG, "guarding %02x:%02x:%02x:%02x:%02x:%02x \"%s\" on ch%u",
              bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5],
@@ -471,7 +508,10 @@ static void ward_adopt_strongest(void)
     pc_ap_t chosen;
     bool found = false;
 
-    for (unsigned i = 0; i < s_n_seen; i++) {
+    /* The list is written by ward_event(); read it under the same lock, and
+     * let go before Census is asked and before the adoption takes it again. */
+    const bool locked = s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(50)) == pdTRUE;
+    for (unsigned i = 0; locked && i < s_n_seen; i++) {
         if (!s_seen[i].in_use || s_seen[i].rssi <= best) {
             continue;
         }
@@ -484,6 +524,9 @@ static void ward_adopt_strongest(void)
         chosen.channel = s_seen[i].channel;
         chosen.rssi = s_seen[i].rssi;
         found = true;
+    }
+    if (locked) {
+        xSemaphoreGive(s_lock);
     }
 
     pc_ap_t ap;
@@ -573,9 +616,15 @@ static const char *ward_action(void)
 static void ward_select(void)
 {
     if (s_have_target) {
+        /* See ward_event(): a release is a reset, and resets take the lock. */
+        if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(200)) != pdTRUE) {
+            ESP_LOGW(TAG, "release: the engine was busy for 200 ms; still guarding");
+            return;
+        }
         s_have_target = false;
         pw_reset(&s_engine);
         pw11_reset(&s_w11);
+        xSemaphoreGive(s_lock);
         ESP_LOGI(TAG, "released; nothing under guard");
         (void)ward_retune();
     } else {

@@ -41,18 +41,89 @@ const char *pharos_reset_reason_name(void)
     }
 }
 
+/* RESTARTS NOBODY ASKED FOR, COUNTED WHERE A POWER CYCLE CANNOT LOSE THEM.
+ *
+ * esp_reset_reason() only knows the LAST start. A device that crashed in a
+ * bag and was then switched off and on reads "power on" and the crash is
+ * gone. So a start that follows a crash, a watchdog or a brown-out adds one
+ * to a counter in flash and keeps which it was; `diag` prints both. Nothing
+ * else is stored - no address, no log - and `diag crashes clear` zeroes it. */
+#include "nvs.h"
+
+static uint32_t s_crashes;
+static uint8_t s_crash_last; /* an esp_reset_reason_t, 0 when none */
+
+static const char *reason_name(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_PANIC:    return "PANIC (crash)";
+    case ESP_RST_INT_WDT:  return "INTERRUPT WATCHDOG";
+    case ESP_RST_TASK_WDT: return "TASK WATCHDOG";
+    case ESP_RST_WDT:      return "other watchdog";
+    case ESP_RST_BROWNOUT: return "BROWNOUT (power dipped)";
+    default:               return "none";
+    }
+}
+
+void pharos_crash_note_boot(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("pharos", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    (void)nvs_get_u32(h, "crash_n", &s_crashes);
+    (void)nvs_get_u8(h, "crash_why", &s_crash_last);
+    const esp_reset_reason_t r = esp_reset_reason();
+    if (r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT ||
+        r == ESP_RST_WDT || r == ESP_RST_BROWNOUT) {
+        s_crashes++;
+        s_crash_last = (uint8_t)r;
+        (void)nvs_set_u32(h, "crash_n", s_crashes);
+        (void)nvs_set_u8(h, "crash_why", s_crash_last);
+        (void)nvs_commit(h);
+    }
+    nvs_close(h);
+}
+
+static void crash_clear(void)
+{
+    nvs_handle_t h;
+    s_crashes = 0;
+    s_crash_last = 0;
+    if (nvs_open("pharos", NVS_READWRITE, &h) == ESP_OK) {
+        (void)nvs_erase_key(h, "crash_n");
+        (void)nvs_erase_key(h, "crash_why");
+        (void)nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
 /* `diag` - why is the screen black? The device should be able to answer that
  * itself rather than making somebody read a boot log they may not have kept. */
 int cli_diag(int argc, char **argv)
 {
-    (void)argc; (void)argv;
+    if (argc > 2 && strcmp(argv[1], "crashes") == 0 && strcmp(argv[2], "clear") == 0) {
+        crash_clear();
+        printf("diag: the count of unasked restarts is zero again\n");
+        return 0;
+    }
+    /* The bench's proof that the watchdog bites: stop the UI loop for good.
+     * The device restarts by itself about ten seconds later. */
+    if (argc > 1 && strcmp(argv[1], "hang") == 0) {
+        printf("diag: hanging the UI loop on purpose; the watchdog should "
+               "restart the device in about ten seconds\n");
+        pharos_ui_bench_hang();
+        return 0;
+    }
     pharos_bsp_status_t st;
     memset(&st, 0, sizeof(st));
     pharos_bsp_last_status(&st);
 
     printf("display   : %s\n", pharos_disp_result_name(st.disp_result));
     printf("  size    : %dx%d\n", st.disp_w, st.disp_h);
-    printf("  touch   : %s\n", st.touch_ok ? "up" : "DOWN (screen still works)");
+    printf("  touch   : %s\n", st.touch_ok ? "up"
+           : st.display_ok ? "DOWN (screen still works)"
+                           : "not started (the panel did not start)");
     printf("  lock    : %s\n",
            pharos_bsp_display_lock(50) ? (pharos_bsp_display_unlock(), "acquired")
                                        : "COULD NOT ACQUIRE");
@@ -113,6 +184,13 @@ int cli_diag(int argc, char **argv)
     pharos_radio_fence_status(&f);
     printf("last reset: %s, %llu s ago\n", pharos_reset_reason_name(),
            (unsigned long long)(esp_timer_get_time() / 1000000ull));
+    if (s_crashes) {
+        printf("  unasked : %lu restarts by crash, watchdog or brown-out; the "
+               "last was %s\n", (unsigned long)s_crashes,
+               reason_name((esp_reset_reason_t)s_crash_last));
+    } else {
+        printf("  unasked : no restart by crash, watchdog or brown-out on record\n");
+    }
     printf("fence     : %s (trips=%u)\n",
            (f.wrap_linked && f.ble_observer_only && f.tx_symbols_absent &&
             f.tx_attempts == 0) ? "clean - receive-only" : "BREACH",

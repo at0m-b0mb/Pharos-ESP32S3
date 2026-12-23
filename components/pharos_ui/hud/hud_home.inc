@@ -234,19 +234,7 @@ void pharos_hud_home(const struct pharos_hud_home *h)
     if (n > PHAROS_HUD_HOME_MAX) n = PHAROS_HUD_HOME_MAX;
     s_h_n = n;
 
-    /* THE RING'S OWN GEOMETRY, not a guess.
-     *
-     * pd_ring_layout() is pure maths with host tests asserting that no two
-     * label boxes overlap and none escapes the safe radius, for EVERY count
-     * the ring can carry. Where one radius will not do it staggers adjacent
-     * labels between two, so a pair that is horizontally close is vertically
-     * apart. Using it here is what keeps the names off each other and off the
-     * headline. */
-    pd_ring_t ring;
-    pd_ring_layout(n, h->label_w ? h->label_w : 74,
-                   (int16_t)PS_TYPE_PX[PS_TYPE_LABEL], 12, &ring);
-
-    /* One dot per watch, evenly round the rim. The dot's colour is what it
+    /* One light per question (one dot per watch, before). Its colour is what it
      * last found; its OPACITY is
      * how long ago, because there is one radio and the watches take turns. A
      * ring that drew a forty-second-old reading in the same ink as a live one
@@ -256,7 +244,7 @@ void pharos_hud_home(const struct pharos_hud_home *h)
         /* The layout's own dot radius, not a second copy of it. These were
          * 168 and PS_RING_R - 28 = 178, so every clearance pd_ring_layout()
          * proved was proved about a ring ten pixels from the drawn one. */
-        const pr_point_t pt = pr_polar(ring.r_dot, home_dot_deg(i, n));
+        const pr_point_t pt = pr_polar(PD_RING_DOT_R, home_dot_deg(i, n));
         /* The live watch is BIGGER as well as lit. The beam says which one
          * is listening; the dot should say the same thing on its own, for
          * the glance that lands on the rim rather than the middle. */
@@ -295,56 +283,22 @@ void pharos_hud_home(const struct pharos_hud_home *h)
         }
         show(s_h_dot[i], true);
 
-        /* The name, for the ones the caller chose to name. Placed on the ring
-         * layout's own radius for this index, which is what makes the stagger
-         * work; faded with the dot, because a name drawn at full strength
-         * beside a forty-second-old reading would claim the reading is live. */
-        /* Chosen by the caller AND placeable at this position. See
-         * pd_ring_label_fits(): capacity answers a different question. */
-        /* MEASURED, NOT ASSUMED.
+        /* THE NAME, for the lights the caller named.
          *
-         * This asked whether the WIDEST possible name would fit, for every
-         * name - so "WARD" was refused wherever "SENTINEL" would not go. At
-         * the sides of the ring that is the difference between a name and a
-         * bare dot: a label there needs half its own width in radial
-         * clearance from the dot, and half of forty is a great deal less than
-         * half of seventy-four. The layout still CHOOSES its radii against the
-         * widest, which stays conservative; only the question "does this
-         * particular name fit here" uses this particular name. */
-        unsigned nlen = 0;
-        if (h->label[i]) {
-            while (nlen < PD_RING_NAME_MAX && h->label[i][nlen]) {
-                nlen++;
-            }
-        }
-        const int16_t this_w = ps_text_w(PS_TYPE_LABEL, nlen);
-        const bool named = h->label_on[i] && h->label[i] && h->label[i][0] &&
-                           pd_ring_label_fits(&ring, i, n, this_w,
-                                              (int16_t)PS_TYPE_PX[PS_TYPE_LABEL]);
-        /* THE NAMES COME OFF THE RING, AND THAT IS THE FIX.
-         *
-         * Sixteen watch names do not fit on a 466 px circle - the layout
-         * knows it, which is why there is capacity-aware, worst-first
-         * selection machinery to choose a few. The real answer is that
-         * none of them belong here. Photographed with the tally in place,
-         * ROSTER sat on top of CENSUS and WATCH sat on top of NETWORKS:
-         * two different things competing for the same ring, and the one
-         * that lost was the one somebody actually wanted.
-         *
-         * You answer "is anything wrong" by counting the dots that are not
-         * green. WHICH watch matters only once you have decided to look,
-         * and then it is one name, in the middle, where there is room for
-         * it. The previous design system reached the same conclusion and
-         * the labels crept back.
-         *
-         * The selection machinery above is left intact and unused on
-         * purpose: it is what the TOOLS drawer will need. */
-        const bool draw_name = false;
-        (void)named;
+         * The ring drew one unnamed dot per armed check and its names had
+         * been taken off, rightly: sixteen never fitted. It carries the
+         * four questions now (ui_page_home.inc, home_dots) and four short
+         * names do. Where each goes is ph_light_name_at(), pure and
+         * host-tested against the light, the keeper and the verdict word -
+         * the layout this used to ask (pd_ring_layout) models a ring that
+         * is no longer the one drawn. Faded with its light, because a name
+         * at full strength beside a forty-second-old reading would claim
+         * the reading is live. */
+        const bool draw_name = h->label_on[i] && h->label[i] && h->label[i][0];
         show(s_h_name[i], draw_name);
         if (draw_name) {
-            const int16_t lr = pd_ring_label_r(&ring, i);
-            const pr_point_t lp = pr_polar(lr, home_dot_deg(i, n));
+            int16_t ndx = 0, ndy = 0;
+            ph_light_name_at(i, n, &ndx, &ndy);
             /* Truncated to what the geometry can place; the full name is on
              * the browse card and the live face. See PD_RING_NAME_MAX. */
             char nm[PD_RING_NAME_MAX + 1];
@@ -355,7 +309,7 @@ void pharos_hud_home(const struct pharos_hud_home *h)
             }
             nm[k] = '\0';
             set_text(s_h_name[i], nm);
-            lv_obj_align(s_h_name[i], LV_ALIGN_CENTER, lp.x - PR_CX, lp.y - PR_CY);
+            lv_obj_align(s_h_name[i], LV_ALIGN_CENTER, ndx, ndy);
             set_fg(s_h_name[i], active ? C_ACCENT : C_DIMMER);
             lv_obj_set_style_text_opa(s_h_name[i], opa, 0);
         }
@@ -446,6 +400,14 @@ int pharos_hud_home_hit(int16_t x, int16_t y)
         /* 30 px of slop, not 7: the dot is the TARGET, not the button. A
          * fingertip is ~9 mm and the dots are 14 px apart from nothing. */
         if (dx * dx + dy * dy <= 30 * 30) return (int)i;
+        /* ...and its NAME is the button too: somebody reads "TOOLS" and
+         * presses the word. Same position rule the paint used. */
+        if (s_h_name[i] && !lv_obj_has_flag(s_h_name[i], LV_OBJ_FLAG_HIDDEN)) {
+            int16_t ndx = 0, ndy = 0;
+            ph_light_name_at(i, s_h_n, &ndx, &ndy);
+            const int ax = (int)x - (PR_CX + ndx), ay = (int)y - (PR_CY + ndy);
+            if (ax >= -44 && ax <= 44 && ay >= -22 && ay <= 22) return (int)i;
+        }
     }
     return -1;
 }

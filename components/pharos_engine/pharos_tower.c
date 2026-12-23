@@ -97,6 +97,13 @@ void ptw_report(ptw_state_st *s, const char *id, ptw_state_t state,
     w->score = score;
     w->ceiling = ceiling;
     w->seen_us = now_us;
+    /* When it came back down, for ptw_standing_over(): dated by the first
+     * calm reading after an assertion, and forgotten when it asserts again. */
+    if (state >= PTW_ELEVATED) {
+        w->calm_us = 0;
+    } else if (!w->calm_us && w->ep_state >= PTW_ELEVATED) {
+        w->calm_us = now_us;
+    }
 
     /* The high-water mark. A quiet reading never lowers it: the air going
      * calm again is not evidence that nothing happened, and this is the only
@@ -265,6 +272,18 @@ bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us)
      * on a watch that is not the live lens (the ring was paused and resumed
      * elsewhere), and the caller decides the lens switch by the live lens. */
     const bool moved = (s->cursor != (unsigned)i) || !s->handover_us;
+    /* Remember whose turn this breaks into - once. A ring that has never
+     * turned has no place to go back to, and a hand-over during a
+     * hand-over keeps the first bookmark: the watch that was really
+     * interrupted is the one the rota owes. */
+    if (s->cursor != (unsigned)i && s->handover_us && !s->resume_set) {
+        const uint64_t slice = (uint64_t)s->dwell_ms * 1000ull;
+        const uint64_t had =
+            (now_us >= s->handover_us) ? now_us - s->handover_us : 0;
+        s->resume_set = true;
+        s->resume = s->cursor;
+        s->resume_again = (had * 2ull < slice);
+    }
     s->cursor = (unsigned)i;
     s->handover_us = now_us;
     s->asked_us = now_us; /* the caller starts it: that is this slice's ask */
@@ -276,8 +295,23 @@ bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us)
     return true;
 }
 
+bool ptw_resting(const ptw_state_st *s, const char *id, uint64_t now_us)
+{
+    if (!s || !s->rest_until_us || now_us >= s->rest_until_us) {
+        return false;
+    }
+    const int i = ptw_find(s, id);
+    return i >= 0 && (unsigned)i == s->rest_who;
+}
+
 bool ptw_grab(ptw_state_st *s, ptw_grabs_t *g, const char *id, uint64_t now_us)
 {
+    /* A watch whose hold was just cut owes the ring its turns, and asking
+     * is free: a refusal here is not charged, or the watch that may not
+     * have the radio would spend the budget of the ones that may. */
+    if (ptw_resting(s, id, now_us)) {
+        return false;
+    }
     /* The hand-over first, the charge after: only a hand-over that
      * happened is one. */
     if (!g || !ptw_grab_allowed(g, now_us) || !ptw_preempt(s, id, now_us)) {
@@ -287,20 +321,34 @@ bool ptw_grab(ptw_state_st *s, ptw_grabs_t *g, const char *id, uint64_t now_us)
     return true;
 }
 
+static void acknowledge_at(ptw_watch_t *w)
+{
+    w->peak_state = PTW_UNKNOWN;
+    w->peak_score = 0;
+    w->peak_us = 0;
+    w->ep_state = PTW_UNKNOWN;
+    w->ep_score = 0;
+    w->ep_us = 0;
+    w->ep_began_us = 0;
+    w->ep_over = false;
+    w->calm_us = 0;
+}
+
 void ptw_acknowledge(ptw_state_st *s)
 {
     if (!s) {
         return;
     }
     for (unsigned i = 0; i < s->n; i++) {
-        s->w[i].peak_state = PTW_UNKNOWN;
-        s->w[i].peak_score = 0;
-        s->w[i].peak_us = 0;
-        s->w[i].ep_state = PTW_UNKNOWN;
-        s->w[i].ep_score = 0;
-        s->w[i].ep_us = 0;
-        s->w[i].ep_began_us = 0;
-        s->w[i].ep_over = false;
+        acknowledge_at(&s->w[i]);
+    }
+}
+
+void ptw_acknowledge_one(ptw_state_st *s, const char *id)
+{
+    const int i = (s && id) ? ptw_find(s, id) : -1;
+    if (i >= 0) {
+        acknowledge_at(&s->w[i]);
     }
 }
 
@@ -408,15 +456,49 @@ int ptw_turn(ptw_state_st *s, uint64_t now_us, bool hold, bool *changed)
      * only so many times in a row. An unbounded hold starves the whole ring,
      * and it does so quietest where it matters most: the other watches simply
      * never run, and their dots stay hollow forever. */
-    if (hold && !s->advance && (s->lens_hold || s->held < PTW_MAX_HOLD_SLICES)) {
+    const uint32_t cap =
+        s->lens_hold ? PTW_MAX_LENS_HOLD_SLICES : PTW_MAX_HOLD_SLICES;
+    /* A watch that is resting takes its own turn in the rota like anybody
+     * else, and may not stretch it: its turn can fall straight after the
+     * stay that was cut, and two caps end to end are one stay of twice the
+     * length. */
+    const bool resting = s->rest_until_us && now_us < s->rest_until_us &&
+                         s->rest_who == s->cursor;
+    if (hold && !s->advance && !resting && s->held < cap) {
         s->held++;
         s->handover_us = now_us; /* extend, do not accumulate debt */
         return (int)s->cursor;
+    }
+    /* It asked to hold and the cap said no: the ring is owed its turns, and
+     * this watch may not take the radio straight back out of turn. A hold
+     * that simply stopped being asked for owes nothing. */
+    if (hold && !s->advance && !resting) {
+        s->rest_who = s->cursor;
+        s->rest_until_us = now_us + (uint64_t)PTW_HOLD_REST_SLICES * slice;
     }
     s->held = 0;
     s->advance = false;
 
     const unsigned was = s->cursor;
+
+    /* BACK TO WHERE IT WAS. The slice that just ended was taken out of turn
+     * (ptw_preempt): the rota carries on from the watch it broke into, not
+     * from the one that took the radio. Going back is not a lap. */
+    if (s->resume_set) {
+        s->resume_set = false;
+        s->cursor = s->resume;
+        if (s->resume_again && due_now(s, s->cursor)) {
+            s->handover_us = now_us;
+            s->w[s->cursor].visits++;
+            if (changed) {
+                *changed = (s->cursor != was);
+            }
+            return (int)s->cursor;
+        }
+        /* It had most of its turn, or it has been switched off since: the
+         * ordinary step below takes the next one due after it. */
+    }
+
     /* Two full sweeps at most: one to find the next watch due on this lap, and
      * if the lap has nothing else due, a second after the lap counter turns
      * over. Without the second pass a ring of period-2 watches would stall the
@@ -463,6 +545,8 @@ const char *ptw_start_due(ptw_state_st *s, int who, bool changed,
     return id;
 }
 
+static bool somebody_is_doing_it(const char *open_id);
+
 ptw_idle_t ptw_left_open(bool ring_on, bool paused_by_hand, const char *open_id,
                          uint64_t idle_us, uint64_t limit_us)
 {
@@ -470,10 +554,47 @@ ptw_idle_t ptw_left_open(bool ring_on, bool paused_by_hand, const char *open_id,
         idle_us <= limit_us) {
         return PTW_IDLE_NO;
     }
-    if (strcmp(open_id, "wifi.locate") == 0 || strncmp(open_id, "train.", 6) == 0) {
+    if (somebody_is_doing_it(open_id) &&
+        idle_us <= (uint64_t)PTW_BUSY_LIMITS * limit_us) {
         return PTW_IDLE_BUSY;
     }
     return PTW_IDLE_RETURN;
+}
+
+static bool somebody_is_doing_it(const char *open_id)
+{
+    return open_id && (strcmp(open_id, "wifi.locate") == 0 ||
+                       strncmp(open_id, "train.", 6) == 0);
+}
+
+ptw_idle_t ptw_left_open_lead(bool ring_on, bool paused_by_hand, const char *open_id,
+                              uint64_t idle_us, uint64_t limit_us, bool lead_waiting)
+{
+    if (lead_waiting && limit_us > PTW_LEAD_IDLE_US && !somebody_is_doing_it(open_id)) {
+        limit_us = PTW_LEAD_IDLE_US;
+    }
+    return ptw_left_open(ring_on, paused_by_hand, open_id, idle_us, limit_us);
+}
+
+uint64_t ptw_calm_for(const ptw_state_st *s, unsigned i, uint64_t now_us)
+{
+    if (!s || i >= s->n) {
+        return 0;
+    }
+    const ptw_watch_t *w = &s->w[i];
+    if (!w->calm_us || w->state >= PTW_ELEVATED || w->ep_state < PTW_ELEVATED ||
+        now_us <= w->calm_us) {
+        return 0;
+    }
+    return now_us - w->calm_us;
+}
+
+bool ptw_standing_over(const ptw_state_st *s, unsigned i, uint64_t now_us)
+{
+    if (!s || i >= s->n || s->w[i].hostile_us) {
+        return false;
+    }
+    return ptw_calm_for(s, i, now_us) >= PTW_STANDING_QUIET_US;
 }
 
 bool ptw_set_armed(ptw_state_st *s, unsigned i, bool armed)

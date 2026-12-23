@@ -554,6 +554,21 @@ typedef enum {
  * honest trade: with address randomisation a passive listener CANNOT count
  * them, and reporting "Flipper Zero, 24 addresses" is far less wrong than
  * reporting twenty-four Flippers. */
+/* HOW MANY UNITS OF ONE KIND CAN TAKE TURNS BEFORE IT READS AS ROTATION.
+ *
+ * Over Bluetooth a kind is one row, and `addresses` counts every address
+ * not among the last few heard. The last few were four, kept in a ring
+ * that forgot in the wrong order: five people with the same tool on one
+ * table pushed each other out of it in turn, and five fixed addresses were
+ * counted as a new address on almost every advertisement - 378 in thirty
+ * seconds. Twelve, and the one heard longest ago is the one forgotten, so
+ * a unit that keeps speaking keeps its place.
+ *
+ * Past twelve units of one kind in range at once the count runs high
+ * again. A rotation is not affected either way: an address used once is
+ * counted once whatever the size of this. */
+#define PRV_RECENT 12u
+
 typedef struct {
     uint8_t addr[6];   /* the most-heard address for this kind */
     prv_kind_t kind;
@@ -561,9 +576,10 @@ typedef struct {
     int8_t best_rssi;
     uint32_t sightings;
     uint16_t addresses; /* distinct addresses this kind was heard from */
-    /* The last few addresses, so two fixed-address units of one kind
-     * alternating in the air do not count as a rotation on every frame. */
-    uint8_t recent[4][6];
+    /* The last few addresses (as hashes, most recent first), so several
+     * fixed-address units of one kind taking turns in the air do not count
+     * as a rotation on every frame. See PRV_RECENT. */
+    uint32_t recent_h[PRV_RECENT];
     uint8_t recent_n;
     uint64_t first_us, last_us;
     uint64_t last_listen_us; /* the listen clock when last heard */

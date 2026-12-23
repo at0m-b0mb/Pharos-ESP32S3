@@ -153,6 +153,43 @@ uint32_t pair_span_window_ms(const pair_span_t *s, uint64_t now_us, uint64_t gap
 uint16_t pair_hear_permil(uint32_t heard, uint32_t on_ms, uint16_t beacon_tu);
 uint16_t pair_share_permil(uint32_t part_ms, uint32_t whole_ms);
 
+/* ---- IS THE RECEIVER HEARING AT ALL? -------------------------------------
+ *
+ * Everything above measures how much of the air was listened to. None of it
+ * notices a receiver that is switched on, hopping on schedule, and delivering
+ * nothing - and that is the failure this product can least afford, because
+ * every detector reads it as a quiet room. Three states, from facts the
+ * radio keeps (pharos_radio_health):
+ *
+ *   OFF      the receiver has been off for longer than any lens change takes,
+ *            or two whole sweeps of channel changes were all refused.
+ *   SILENT   it is on and has LISTENED for three quarters of a minute without
+ *            decoding one frame. Either nothing is transmitting here or the
+ *            receiver has stopped; the device cannot tell which and must not
+ *            say "all quiet" as if it could.
+ *   HEARING  anything else.
+ *
+ * Listening time, not wall time: a receiver that was off for a minute has
+ * not been silent for a minute. */
+#define PAIR_EARS_OFF_MS      3000u   /* the slowest lens change is ~60 ms   */
+#define PAIR_EARS_SILENT_MS   45000u  /* about seventeen full sweeps         */
+#define PAIR_EARS_STUCK_HOPS  26u     /* two sweeps of thirteen, all refused */
+typedef enum {
+    PAIR_EARS_HEARING = 0,
+    PAIR_EARS_SILENT,
+    PAIR_EARS_OFF,
+} pair_ears_t;
+pair_ears_t pair_ears(bool on, uint32_t off_ms, uint32_t unheard_ms,
+                      uint32_t refused_run);
+
+/* A silent receiver is restarted before anybody is told: once after twenty
+ * seconds of listening to nothing, then once for every further minute.
+ * `tried_at_ms` is the silence at the last try, 0 when this silence has not
+ * been tried yet. */
+#define PAIR_REVIVE_MS        20000u
+#define PAIR_REVIVE_AGAIN_MS  60000u
+bool pair_revive_due(uint32_t unheard_ms, uint32_t tried_at_ms);
+
 #ifdef __cplusplus
 }
 #endif

@@ -314,7 +314,7 @@ static void test_tower_hostile_and_preempt(void)
         who = ptw_turn(&s, t, true, &changed);
         CHECK_EQ(who, 0);
     }
-    CHECK(!changed, "the lens hold is not capped");
+    CHECK(!changed, "a lens hold outlives the ordinary cap");
     s.lens_hold = false;
     t += 5ull * SEC;
     who = ptw_turn(&s, t, true, &changed);
@@ -452,6 +452,304 @@ static void test_tower_hold_cannot_starve_the_ring(void)
     /* The hold counter resets on handover, so the NEXT watch gets its own full
      * allowance rather than inheriting a spent one. */
     CHECK(s.held <= PTW_MAX_HOLD_SLICES, "the hold counter stays bounded");
+}
+
+/* A sixteen-watch ring, the owner's board: everything armed. */
+static void arm_sixteen(ptw_state_st *s)
+{
+    ptw_reset(s, 5000);
+    for (unsigned i = 0; i < 16u; i++) {
+        char id[8], name[8];
+        id[0] = 'w'; id[1] = (char)('a' + i); id[2] = '\0';
+        name[0] = 'W'; name[1] = (char)('A' + i); name[2] = '\0';
+        ptw_arm(s, id, name);
+    }
+}
+
+/* One quarter-second of the screen task, as tower_rotate() does it: a grab
+ * is tried first when something asks for one, and only otherwise is the
+ * ring turned. Returns who holds the radio. */
+static int tick(ptw_state_st *s, ptw_grabs_t *g, const char *asks, bool hold,
+                uint64_t now)
+{
+    bool changed = false;
+    if (asks && ptw_grab(s, g, asks, now)) {
+        return (int)s->cursor;
+    }
+    return ptw_turn(s, now, hold, &changed);
+}
+
+/* THE BAIT. Reproduced by the reviewers on 2026-12-22.
+ *
+ * Four disconnect frames every fifteen seconds on one channel is a trickle:
+ * no alarm, nothing a person would notice. Each burst handed Watch the
+ * radio out of turn, which is right. But the hand-over MOVED THE CURSOR to
+ * Watch, and the ring carried on from there - so every fifteen seconds it
+ * began again at the first watch, walked two or three places, and was
+ * dragged back. On a sixteen-watch ring the far side was never reached. An
+ * attacker who wants the tracker watch, the bait watch and the twin watch
+ * out of the way needs a cheap radio and a timer.
+ *
+ * A hand-over is an INTERRUPTION. When it is over, the ring goes back to
+ * where it was. */
+static void test_tower_a_trickle_cannot_starve_the_far_side(void)
+{
+    banner("tower: a watch taking the radio out of turn is an interruption, "
+           "and the ring goes back to where it was");
+
+    ptw_state_st s;
+    ptw_grabs_t g;
+    arm_sixteen(&s);
+    memset(&g, 0, sizeof g);
+
+    /* Ten minutes of bait: the first watch asks for the radio on every
+     * tick, and the budget lets it have it as often as the budget allows. */
+    uint64_t t = T0;
+    for (unsigned i = 0; i < 10u * 60u * 4u; i++, t += SEC / 4u) {
+        tick(&s, &g, "wa", false, t);
+    }
+    unsigned starved = 0, least = 1000000u;
+    for (unsigned i = 0; i < 16u; i++) {
+        if (s.w[i].visits == 0u) {
+            starved++;
+        }
+        if (s.w[i].visits < least) {
+            least = s.w[i].visits;
+        }
+    }
+    CHECK(starved == 0u, "%u of 16 watches never held the radio in ten minutes",
+          starved);
+    /* Not merely once. Unbaited, ten minutes is seven laps and a half; the
+     * bait is allowed to cost some of that, not nearly all of it. */
+    CHECK(least >= 3u, "the least-served watch had %u turns in ten minutes", least);
+    CHECK(s.rotations >= 3u, "the ring completed %u laps under the bait",
+          (unsigned)s.rotations);
+    /* And the bait still works as a hand-over: the asked-for watch had far
+     * more of the radio than its place in the rota gives it. */
+    CHECK(s.w[0].visits > least * 2u, "the watch that asked did get the radio");
+
+    /* THE TWIN: with nobody asking, the same ring is exactly the plain
+     * rotation - every watch the same number of turns, give or take the
+     * lap in progress. */
+    ptw_state_st q;
+    ptw_grabs_t qg;
+    arm_sixteen(&q);
+    memset(&qg, 0, sizeof qg);
+    t = T0;
+    for (unsigned i = 0; i < 10u * 60u * 4u; i++, t += SEC / 4u) {
+        tick(&q, &qg, NULL, false, t);
+    }
+    for (unsigned i = 0; i < 16u; i++) {
+        CHECK(q.w[i].visits == q.w[0].visits || q.w[i].visits + 1u == q.w[0].visits,
+              "unbaited, watch %u had %u turns and the first had %u", i,
+              (unsigned)q.w[i].visits, (unsigned)q.w[0].visits);
+    }
+}
+
+/* WHERE EXACTLY IT GOES BACK TO. */
+static void test_tower_goes_back_to_the_interrupted_watch(void)
+{
+    banner("tower: after a hand-over the interrupted watch gets its turn, "
+           "once");
+
+    /* Interrupted EARLY in its slice: it has heard almost nothing, so the
+     * turn it lost is given back. */
+    {
+        ptw_state_st s;
+        arm_six(&s);
+        bool changed = false;
+        uint64_t t = T0;
+        ptw_turn(&s, t, false, &changed);              /* 0 */
+        t += 5ull * SEC; ptw_turn(&s, t, false, &changed); /* 1 */
+        t += 5ull * SEC; ptw_turn(&s, t, false, &changed); /* 2 */
+        t += 5ull * SEC;
+        CHECK_EQ(ptw_turn(&s, t, false, &changed), 3);
+        const uint32_t laps = s.rotations;
+        t += 1ull * SEC; /* one second into watch 3's five */
+        CHECK(ptw_preempt(&s, "wifi.watch", t), "handed to Watch");
+        CHECK_EQ((int)s.cursor, 0);
+        t += 5ull * SEC;
+        CHECK_EQ(ptw_turn(&s, t, false, &changed), 3);
+        CHECK(changed, "and the radio changed hands to get there");
+        CHECK(s.rotations == laps, "going back is not a lap");
+        t += 5ull * SEC;
+        CHECK_EQ(ptw_turn(&s, t, false, &changed), 4);
+    }
+    /* Interrupted LATE: it had most of its turn, so the ring moves on to
+     * the one after it. Running it twice would be the same theft from the
+     * other side. */
+    {
+        ptw_state_st s;
+        arm_six(&s);
+        bool changed = false;
+        uint64_t t = T0;
+        ptw_turn(&s, t, false, &changed);
+        t += 5ull * SEC; ptw_turn(&s, t, false, &changed);
+        t += 5ull * SEC;
+        CHECK_EQ(ptw_turn(&s, t, false, &changed), 2);
+        t += 4ull * SEC; /* four seconds into watch 2's five */
+        CHECK(ptw_preempt(&s, "wifi.watch", t), "handed to Watch");
+        t += 5ull * SEC;
+        CHECK_EQ(ptw_turn(&s, t, false, &changed), 3);
+    }
+    /* A second hand-over during the first does not move the bookmark. */
+    {
+        ptw_state_st s;
+        arm_six(&s);
+        bool changed = false;
+        uint64_t t = T0;
+        ptw_turn(&s, t, false, &changed);
+        t += 5ull * SEC; ptw_turn(&s, t, false, &changed);
+        t += 5ull * SEC; ptw_turn(&s, t, false, &changed);
+        t += 5ull * SEC; ptw_turn(&s, t, false, &changed);
+        t += 5ull * SEC;
+        CHECK_EQ(ptw_turn(&s, t, false, &changed), 4);
+        t += 1ull * SEC;
+        ptw_preempt(&s, "wifi.watch", t);
+        t += 2ull * SEC;
+        ptw_preempt(&s, "wifi.twin", t);
+        CHECK_EQ((int)s.cursor, 2);
+        t += 5ull * SEC;
+        CHECK_EQ(ptw_turn(&s, t, false, &changed), 4);
+    }
+    /* The interrupted watch was switched off meanwhile: the ring takes the
+     * next one that is due, as it would have. */
+    {
+        ptw_state_st s;
+        arm_six(&s);
+        bool changed = false;
+        uint64_t t = T0;
+        ptw_turn(&s, t, false, &changed);
+        t += 5ull * SEC; ptw_turn(&s, t, false, &changed);
+        t += 5ull * SEC;
+        CHECK_EQ(ptw_turn(&s, t, false, &changed), 2);
+        t += 1ull * SEC;
+        ptw_preempt(&s, "wifi.watch", t);
+        ptw_set_armed(&s, 2, false);
+        t += 5ull * SEC;
+        CHECK_EQ(ptw_turn(&s, t, false, &changed), 3);
+    }
+}
+
+/* A LENS HOLD HAD NO CAP AT ALL.
+ *
+ * A watch that counts hostile frames may ask to keep the radio while they
+ * keep coming, and that request was honoured for as long as it was made.
+ * "It ends by itself when the frames stop" - and whoever is sending the
+ * frames decides when that is. A slow flood on one channel held the whole
+ * device there for as long as the attacker liked, deaf to twelve channels
+ * and to every other watch's turn. The reason the hold exists is to not
+ * walk away from an attack; the reason for a cap is that the attack may be
+ * the distraction.
+ *
+ * So a lens hold is long - a minute at the default slice - and then the
+ * ring is owed a few turns that the same watch cannot take back. */
+static void test_tower_a_lens_hold_ends(void)
+{
+    banner("tower: a lens may hold the radio for a minute, not for ever, and "
+           "then the ring is owed its turns");
+
+    ptw_state_st s;
+    ptw_grabs_t g;
+    arm_sixteen(&s);
+    memset(&g, 0, sizeof g);
+
+    /* The first watch has an attack in front of it that never stops: it
+     * asks to hold on every tick, and whenever it loses the radio it asks
+     * for it back. Twenty minutes. */
+    uint64_t t = T0;
+    unsigned ticks_on_first = 0, ticks = 0;
+    unsigned longest = 0, run = 0;
+    for (unsigned i = 0; i < 20u * 60u * 4u; i++, t += SEC / 4u) {
+        const bool on_first = (s.handover_us != 0u && s.cursor == 0u);
+        s.lens_hold = on_first;
+        const int who = tick(&s, &g, on_first ? NULL : "wa", on_first, t);
+        ticks++;
+        if (who == 0) {
+            ticks_on_first++;
+            run++;
+            if (run > longest) {
+                longest = run;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    unsigned starved = 0;
+    for (unsigned i = 1; i < 16u; i++) {
+        if (s.w[i].visits == 0u) {
+            starved++;
+        }
+    }
+    CHECK(starved == 0u,
+          "%u of 15 other watches never ran in twenty minutes of one attack",
+          starved);
+    /* The longest unbroken stay: a slice and the held ones - and, when its
+     * own place in the rota happens to come straight after, that one plain
+     * slice, which it may not stretch. In quarter-seconds. */
+    const unsigned most = (PTW_MAX_LENS_HOLD_SLICES + 2u) * 5u * 4u + 4u;
+    CHECK(longest <= most, "it held the radio for %u s without a break",
+          longest / 4u);
+    /* The attack still gets most of the radio - that is the point of the
+     * hold - and the rest still get a real share. */
+    CHECK(ticks_on_first * 100u / ticks >= 50u,
+          "the attack had only %u%% of the radio", ticks_on_first * 100u / ticks);
+    CHECK(ticks_on_first * 100u / ticks <= 90u,
+          "the attack had %u%% of the radio", ticks_on_first * 100u / ticks);
+
+    /* What the ring is owed: straight after a hold is cut, the watch that
+     * was cut cannot take the radio back out of turn... */
+    {
+        ptw_state_st c;
+        ptw_grabs_t cg;
+        arm_six(&c);
+        memset(&cg, 0, sizeof cg);
+        bool changed = false;
+        uint64_t ct = T0;
+        ptw_turn(&c, ct, true, &changed);
+        c.lens_hold = true;
+        int who = 0;
+        /* Bounded: before the cap existed this loop never ended, which is
+         * the fault, and a test that hangs reports nothing. */
+        for (unsigned i = 0; who == 0 && i < 4u * PTW_MAX_LENS_HOLD_SLICES; i++) {
+            ct += 5ull * SEC;
+            who = ptw_turn(&c, ct, true, &changed);
+        }
+        CHECK_EQ(who, 1);
+        CHECK(!ptw_grab(&c, &cg, "wifi.watch", ct + SEC),
+              "the watch whose hold was cut took the radio straight back");
+        /* ...but ANOTHER watch can: a different attack is a different
+         * matter, and the rest is not a general deafness. */
+        CHECK(ptw_grab(&c, &cg, "wifi.karma", ct + SEC),
+              "a different watch was refused the radio during the rest");
+        /* And once the owed turns have been taken, it may again. */
+        CHECK(ptw_grab(&c, &cg, "wifi.watch",
+                       ct + (uint64_t)(PTW_HOLD_REST_SLICES + 4u) * 5ull * SEC),
+              "after the rest the watch is still refused");
+    }
+
+    /* THE TWIN: an attack that STOPS is not cut short and owes nothing.
+     * Three held slices, then quiet: the watch moves on by itself and may
+     * be handed the radio again at once. */
+    {
+        ptw_state_st c;
+        ptw_grabs_t cg;
+        arm_six(&c);
+        memset(&cg, 0, sizeof cg);
+        bool changed = false;
+        uint64_t ct = T0;
+        ptw_turn(&c, ct, true, &changed);
+        c.lens_hold = true;
+        for (unsigned i = 0; i < 3u; i++) {
+            ct += 5ull * SEC;
+            CHECK_EQ(ptw_turn(&c, ct, true, &changed), 0);
+        }
+        c.lens_hold = false;
+        ct += 5ull * SEC;
+        CHECK_EQ(ptw_turn(&c, ct, false, &changed), 1);
+        CHECK(ptw_grab(&c, &cg, "wifi.watch", ct + SEC),
+              "a hold that ended by itself left the watch owing a rest");
+    }
 }
 
 static void test_tower_empty(void)
@@ -753,8 +1051,91 @@ static void test_tower_peak_only_rises(void)
     CHECK(sum.latched_index == -1, "a merely noted reading does not latch");
 }
 
+/* A CHECK WITH NO FRAME CLOCK CAN STILL BE SEEN TO HAVE STOPPED.
+ *
+ * Squall, Whisper and Sentinel count no hostile frames, so nothing could
+ * ever say their finding was over: the front page read ACT ON THIS about a
+ * jammer that had left an hour ago. The tower now dates the moment such a
+ * check's reading came back down, and how long it has stayed down. That is
+ * a thing to SHOW - it does not end the episode, which for a standing fact
+ * like a copied network still takes an acknowledgement (a reading judged
+ * from thin evidence dips and returns all day, and must not re-announce). */
+static void test_tower_a_clockless_check_can_be_seen_to_stop(void)
+{
+    banner("tower: a check with no frame clock can be seen to have stopped");
+    ptw_state_st s;
+    ptw_reset(&s, 5000);
+    ptw_arm(&s, "wifi.squall", "SQUALL");
+    const uint64_t Q = PTW_STANDING_QUIET_US;
+
+    CHECK_EQ((long)ptw_calm_for(&s, 0, T0), 0);          /* never said anything */
+    ptw_report(&s, "wifi.squall", PTW_QUIET, 0, 60, T0);
+    CHECK_EQ((long)ptw_calm_for(&s, 0, T0 + SEC), 0);    /* quiet, and never was not */
+
+    ptw_report(&s, "wifi.squall", PTW_ALARM, 80, 88, T0 + 10 * SEC);
+    CHECK_EQ((long)ptw_calm_for(&s, 0, T0 + 500 * SEC), 0); /* its last word stands */
+    CHECK(!ptw_standing_over(&s, 0, T0 + 500 * SEC), "still asserting: not over");
+
+    /* It comes back down. Calm is dated from the first reading that said so. */
+    ptw_report(&s, "wifi.squall", PTW_QUIET, 3, 60, T0 + 100 * SEC);
+    ptw_report(&s, "wifi.squall", PTW_NOTED, 21, 60, T0 + 104 * SEC);
+    CHECK_EQ((long)ptw_calm_for(&s, 0, T0 + 130 * SEC), (long)(30 * SEC));
+    CHECK(!ptw_standing_over(&s, 0, T0 + 130 * SEC), "half a minute is a dip");
+    CHECK(!ptw_standing_over(&s, 0, T0 + 100 * SEC + Q - 1), "not quite");
+    CHECK(ptw_standing_over(&s, 0, T0 + 100 * SEC + Q), "calm long enough: it stopped");
+    /* ...and that did not end the episode or lower the latch. */
+    CHECK_EQ(s.w[0].ep_state, PTW_ALARM);
+    CHECK(!s.w[0].ep_over, "showing STOPPED is not a new episode waiting");
+
+    /* THE HONEST TWIN: a reading that dips and returns is not stopped, and
+     * the calm starts again from nothing. */
+    ptw_report(&s, "wifi.squall", PTW_ELEVATED, 50, 88, T0 + 150 * SEC);
+    CHECK_EQ((long)ptw_calm_for(&s, 0, T0 + 1000 * SEC), 0);
+    CHECK(!ptw_standing_over(&s, 0, T0 + 1000 * SEC), "it came back");
+    ptw_report(&s, "wifi.squall", PTW_QUIET, 0, 60, T0 + 160 * SEC);
+    CHECK(!ptw_standing_over(&s, 0, T0 + 160 * SEC + Q - 1), "counted from the new calm");
+    CHECK(ptw_standing_over(&s, 0, T0 + 160 * SEC + Q), "and over again in its turn");
+
+    /* A check that DOES count frames answers by its frames, not by this. */
+    ptw_arm(&s, "wifi.watch", "WATCH");
+    ptw_hostile(&s, "wifi.watch", T0 + 10 * SEC);
+    ptw_report(&s, "wifi.watch", PTW_ALARM, 80, 88, T0 + 10 * SEC);
+    ptw_report(&s, "wifi.watch", PTW_QUIET, 0, 60, T0 + 20 * SEC);
+    CHECK(!ptw_standing_over(&s, 1, T0 + 5000 * SEC), "a frame clock is its own answer");
+
+    /* Seen: nothing left to call stopped. */
+    ptw_acknowledge(&s);
+    CHECK(!ptw_standing_over(&s, 0, T0 + 5000 * SEC), "acknowledged");
+    CHECK(!ptw_standing_over(NULL, 0, T0), "no tower");
+    CHECK(!ptw_standing_over(&s, 99, T0), "no such watch");
+    CHECK_EQ((long)ptw_calm_for(NULL, 0, T0), 0);
+}
+
+static void test_tower_one_watch_can_be_acknowledged(void)
+{
+    banner("tower: clearing one check's finding leaves the others latched");
+    ptw_state_st s;
+    arm_six(&s);
+    ptw_report(&s, "wifi.watch", PTW_ALARM, 88, 88, T0);  /* the drill's */
+    ptw_report(&s, "wifi.karma", PTW_ALARM, 80, 88, T0);  /* the room's  */
+    ptw_acknowledge_one(&s, "wifi.watch");
+    CHECK_EQ(s.w[ptw_find(&s, "wifi.watch")].peak_state, PTW_UNKNOWN);
+    CHECK_EQ(s.w[ptw_find(&s, "wifi.watch")].ep_state, PTW_UNKNOWN);
+    CHECK_EQ(s.w[ptw_find(&s, "wifi.karma")].peak_state, PTW_ALARM);
+    CHECK_EQ(s.w[ptw_find(&s, "wifi.karma")].ep_state, PTW_ALARM);
+    ptw_summary_t sum;
+    ptw_summarise(&s, T0 + SEC, &sum);
+    CHECK(sum.latched_index == ptw_find(&s, "wifi.karma"), "the real one still leads");
+    ptw_acknowledge_one(&s, "no.such");
+    ptw_acknowledge_one(&s, NULL);
+    ptw_acknowledge_one(NULL, "wifi.watch");
+    CHECK_EQ(s.w[ptw_find(&s, "wifi.karma")].peak_state, PTW_ALARM);
+}
+
 void test_tower(void)
 {
+    test_tower_one_watch_can_be_acknowledged();
+    test_tower_a_clockless_check_can_be_seen_to_stop();
     /* The ring's own five words are on the glass too. */
     for (int st = PTW_UNKNOWN; st <= PTW_ALARM; st++) {
         CHECK_BAND_WORD(ptw_state_name((ptw_state_t)st));
@@ -778,6 +1159,9 @@ void test_tower(void)
     test_tower_rotation();
     test_tower_holds_on_evidence();
     test_tower_hold_cannot_starve_the_ring();
+    test_tower_a_trickle_cannot_starve_the_far_side();
+    test_tower_goes_back_to_the_interrupted_watch();
+    test_tower_a_lens_hold_ends();
     test_tower_hostile_and_preempt();
     test_tower_empty();
 }

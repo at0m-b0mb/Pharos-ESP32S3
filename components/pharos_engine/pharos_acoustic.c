@@ -77,7 +77,13 @@ static uint32_t goertzel_q(const int16_t *x, unsigned n, uint32_t hz,
         s1 = s0;
     }
     /* |X|^2 = s1^2 + s2^2 - coeff*s1*s2, scaled down to stay in range. */
-    int64_t mag2 = (s1 * s1) + (s2 * s2) - (((int64_t)coeff * s1 * s2) >> 14);
+    /* THE PRODUCT IS TAKEN IN TWO STEPS. For a tone near full scale on the
+     * probe's own frequency s1 and s2 reach tens of millions, and
+     * coeff * s1 * s2 in one go is past what 64 bits hold: at 21 kHz, and at
+     * 1 kHz, the loudest tone there can be came out as whatever the wrap
+     * left - which could be silence. Scaling down between the two
+     * multiplications keeps every step some thousand times inside range. */
+    int64_t mag2 = (s1 * s1) + (s2 * s2) - ((((int64_t)coeff * s1) >> 14) * s2);
     if (mag2 < 0) {
         mag2 = 0;
     }
@@ -212,6 +218,53 @@ void pac_observe(pac_engine_t *e, const int16_t *samples, unsigned n,
             e->peak[b]--;
         }
     }
+    /* THE FIRST WINDOW IS NOT THE ROOM: see pac_engine_t.floor. Every
+     * ultrasonic band starts from the second loudest of the four. */
+    if (!e->floor_valid) {
+        uint8_t first = 255u, second = 255u;
+        for (unsigned b = PAC_BAND_18K; b < PAC_BAND_COUNT; b++) {
+            const uint8_t l = e->smooth[b];
+            if (l < first) {
+                second = first;
+                first = l;
+            } else if (l < second) {
+                second = l;
+            }
+        }
+        for (unsigned b = PAC_BAND_18K; b < PAC_BAND_COUNT; b++) {
+            e->floor[b] = second;
+        }
+    }
+
+    /* The quarter second this window belongs to: see PAC_EPOCH_MS. */
+    for (unsigned b = PAC_BAND_18K; b < PAC_BAND_COUNT; b++) {
+        if ((e->seen[b] & 1u) && e->epoch_hits[b] < 0xFFFFu) {
+            e->epoch_hits[b]++;
+        }
+    }
+    if (e->epoch_windows < 0xFFFFu) {
+        e->epoch_windows++;
+    }
+    e->epoch_samples += n;
+    if ((uint64_t)e->epoch_samples * 1000ull >= (uint64_t)sample_rate * PAC_EPOCH_MS) {
+        for (unsigned b = PAC_BAND_18K; b < PAC_BAND_COUNT; b++) {
+            /* There for a third of it or more; and for all of it, give or
+             * take a window in ten. */
+            const uint32_t h3 = (uint32_t)e->epoch_hits[b] * 3u;
+            const uint32_t h10 = (uint32_t)e->epoch_hits[b] * 10u;
+            const bool there = h3 >= e->epoch_windows;
+            const bool full = h10 >= (uint32_t)e->epoch_windows * 9u;
+            e->epoch_seen[b] = (e->epoch_seen[b] << 1) | (there ? 1u : 0u);
+            e->epoch_full[b] = (e->epoch_full[b] << 1) | (full ? 1u : 0u);
+            e->epoch_hits[b] = 0;
+        }
+        e->epoch_windows = 0;
+        e->epoch_samples = 0;
+        if (e->epochs < 32u) {
+            e->epochs++;
+        }
+    }
+
     /* Same treatment for the liveness check. */
     if (e->level[PAC_BAND_AUDIBLE] < e->audible_best) {
         e->audible_best = e->level[PAC_BAND_AUDIBLE];
@@ -358,9 +411,43 @@ void pac_evaluate(const pac_engine_t *e, pac_verdict_t *out)
     out->hits = (uint8_t)hits;
     out->duty_pct = hist ? (uint8_t)((hits * 100u) / hist) : 0u;
 
+    /* Asked of the quarter seconds, not of the windows: see PAC_EPOCH_MS.
+     * `hits` and `duty_pct` above stay what they were, a description of the
+     * last third of a second for the glass. */
+    const unsigned en = (e->epochs < 32u) ? e->epochs : 32u;
+    const uint32_t emask = (en >= 32u) ? 0xFFFFFFFFu : ((1u << en) - 1u);
+    const uint32_t eseen = e->epoch_seen[best] & emask;
+    const unsigned ehits = popcount32(eseen);
+    unsigned span = 0;
+    if (eseen) {
+        unsigned lo = 0, hi = 31;
+        while (!(eseen & (1u << lo))) {
+            lo++;
+        }
+        while (!(eseen & (1u << hi))) {
+            hi--;
+        }
+        span = hi - lo + 1u;
+    }
+    out->epochs_hit = (uint8_t)ehits;
+    out->span_epochs = (uint8_t)span;
+
     uint32_t persist = 0;
-    if (hist >= 8u && hits >= 3u) {
-        persist = clamp_u32((uint32_t)out->duty_pct / 3u, 0, 26);
+    if (ehits >= PAC_AGAIN_EPOCHS && span >= PAC_AGAIN_SPAN) {
+        persist = clamp_u32(6u + 4u * ehits, 0, 26);
+        /* A TONE THAT NEVER CHANGES: see PAC_NOTE_STEADY. Quarter seconds
+         * between its first and its last that it did not fill. */
+        unsigned broken = 0;
+        for (unsigned k = 0; k < 32u; k++) {
+            const uint32_t bit = 1u << k;
+            if (bit >= (eseen & (~eseen + 1u)) && bit <= eseen &&
+                !(e->epoch_full[best] & emask & bit)) {
+                broken++;
+            }
+        }
+        if (broken <= PAC_STEADY_SLACK) {
+            out->notes |= PAC_NOTE_STEADY;
+        }
     }
     out->c_persist = (uint8_t)persist;
 
@@ -393,6 +480,10 @@ void pac_evaluate(const pac_engine_t *e, pac_verdict_t *out)
      * persistence specifically - a beacon is a thing that happens again. */
     if (!(out->families & PAC_FAM_PERSISTENT) && score > 66) {
         score = 66;
+    }
+    /* ...and one that is always exactly there is not signalling anything. */
+    if ((out->notes & PAC_NOTE_STEADY) && score > 59) {
+        score = 59;
     }
     if (score > ceiling) {
         score = ceiling;

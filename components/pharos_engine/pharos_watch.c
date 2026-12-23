@@ -101,6 +101,40 @@ static const pw_ap_t *ap_known(const pw_engine_t *e, const uint8_t *bssid)
     return (ap && ap->beacons > 0) ? ap : NULL;
 }
 
+/* ---- networks a disconnect has named lately: see PW_MAX_NAMED --------- */
+
+static bool named_lately(const pw_engine_t *e, const uint8_t *addr, uint64_t t_us)
+{
+    for (unsigned i = 0; i < PW_MAX_NAMED; i++) {
+        const pw_named_t *n = &e->named[i];
+        if (n->last_us && mac_eq(n->addr, addr)) {
+            return t_us < n->last_us ||
+                   (t_us - n->last_us) < (uint64_t)PW_WINDOW_SLOTS * 1000000ull;
+        }
+    }
+    return false;
+}
+
+static void named_note(pw_engine_t *e, const uint8_t *addr, uint64_t t_us)
+{
+    if (mac_is_zero(addr) || mac_is_broadcast(addr)) {
+        return;
+    }
+    pw_named_t *at = &e->named[0];
+    for (unsigned i = 0; i < PW_MAX_NAMED; i++) {
+        pw_named_t *n = &e->named[i];
+        if (n->last_us && mac_eq(n->addr, addr)) {
+            at = n;
+            break;
+        }
+        if (n->last_us < at->last_us) {
+            at = n; /* an empty place, or the one named longest ago */
+        }
+    }
+    memcpy(at->addr, addr, 6);
+    at->last_us = t_us ? t_us : 1u;
+}
+
 static pw_ap_t *ap_admit(pw_engine_t *e, const uint8_t *bssid, uint64_t t_us)
 {
     pw_ap_t *slot = ap_lookup(e, bssid);
@@ -114,16 +148,20 @@ static pw_ap_t *ap_admit(pw_engine_t *e, const uint8_t *bssid, uint64_t t_us)
         }
     }
     if (!slot) {
-        /* Evict the least recently heard. Losing an AP weakens every forgery
-         * test for that BSSID, which is why the count is surfaced rather than
-         * swallowed. */
-        pw_ap_t *oldest = &e->aps[0];
-        for (unsigned i = 1; i < PW_MAX_AP; i++) {
-            if (e->aps[i].last_beacon_us < oldest->last_beacon_us) {
-                oldest = &e->aps[i];
+        /* Evict the least recently heard - of the ones nobody is being
+         * disconnected in the name of. Losing an AP weakens every forgery
+         * test for that BSSID, which is why the count is surfaced rather
+         * than swallowed, and why the rows those tests are being run on
+         * right now are the last to go: see PW_MAX_NAMED. */
+        pw_ap_t *oldest = NULL, *oldest_named = NULL;
+        for (unsigned i = 0; i < PW_MAX_AP; i++) {
+            pw_ap_t *a = &e->aps[i];
+            pw_ap_t **which = named_lately(e, a->bssid, t_us) ? &oldest_named : &oldest;
+            if (!*which || a->last_beacon_us < (*which)->last_beacon_us) {
+                *which = a;
             }
         }
-        slot = oldest;
+        slot = oldest ? oldest : oldest_named;
         e->evicted_aps++;
     }
     memset(slot, 0, sizeof(*slot));
@@ -142,7 +180,6 @@ static pw_slot_t *slot_for(pw_engine_t *e, uint32_t sec)
         s->sec = sec;
         s->disconnects = 0;
         s->rejoins = 0;
-        s->rejoins_since = 0;
     }
     return s;
 }
@@ -272,6 +309,51 @@ static uint32_t ap_retry_slack(const pw_ap_t *ap)
     return ((rate * PW_RETRY_TRAIN_MS) / 1000u) * 4u + 2u;
 }
 
+/* DID THIS CLIENT JUST COME BACK? See pw_back_t.
+ *
+ * Asked as the frame arrives, of the disconnects heard in the three seconds
+ * before it, because that is when the ring still holds them: a flood that
+ * overruns the ring keeps its most recent frames, and those are the ones a
+ * rejoin follows.
+ *
+ * It came back if it was TOLD to go - a disconnect addressed to it, or to
+ * everybody on the network it is now joining - or if a goodbye was sent in
+ * its name to the network it is now joining (the other half of a two-way
+ * flood, and all of a one-way one aimed at the access point). A goodbye
+ * followed by a join somewhere ELSE is a phone roaming, and is not this. */
+static void note_if_back(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
+{
+    /* The access point's answer names the client as its destination. */
+    const uint8_t *sta = mac_eq(f->a2, f->a3) ? f->a1 : f->a2;
+    const uint8_t *net = f->a3;
+    for (unsigned i = 0; i < e->hit_count; i++) {
+        const pw_hit_t *h =
+            &e->hits[(unsigned)((e->hit_head + PW_MAX_HITS - 1 - i) % PW_MAX_HITS)];
+        if (h->t_us > t_us) {
+            continue;
+        }
+        if ((t_us - h->t_us) > PW_BACK_WITHIN_US) {
+            break; /* the ring is time-ordered */
+        }
+        const uint8_t *told_by = NULL;
+        if (mac_eq(h->dst, sta) || (mac_is_broadcast(h->dst) && mac_eq(h->src, net))) {
+            told_by = h->src;
+        } else if (mac_eq(h->src, sta) && mac_eq(h->dst, net)) {
+            told_by = h->dst;
+        }
+        if (told_by) {
+            pw_back_t *b = &e->back[e->back_head];
+            b->t_us = t_us;
+            memcpy(b->told_by, told_by, 6);
+            e->back_head = (uint8_t)((e->back_head + 1u) % PW_MAX_BACK);
+            if (e->back_count < PW_MAX_BACK) {
+                e->back_count++;
+            }
+            return;
+        }
+    }
+}
+
 void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
 {
     if (!e || !f || f->type != PHAROS_FT_MGMT) {
@@ -354,9 +436,8 @@ void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
     /* --- the rejoin stampede: did anybody actually get knocked off? ---- */
     if (f->subtype == PHAROS_ST_AUTH || f->subtype == PHAROS_ST_ASSOC_REQ ||
         f->subtype == PHAROS_ST_REASSOC_REQ) {
-        pw_slot_t *s = slot_for(e, sec);
-        s->rejoins++;
-        s->rejoins_since++;
+        slot_for(e, sec)->rejoins++;
+        note_if_back(e, f, t_us);
         return;
     }
 
@@ -370,16 +451,31 @@ void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
      * flood large enough to overflow the ring still produces a truthful rate.
      * The ring only ever answers "what shape". */
     {
-        pw_slot_t *s = slot_for(e, sec);
-        s->disconnects++;
-        s->rejoins_since = 0; /* whatever rejoined so far came BEFORE this */
+        slot_for(e, sec)->disconnects++;
     }
     e->hit_total++;
+
+    /* Whichever network this names keeps its row while it is being named:
+     * the frame's BSSID, and either end that is a network we know. */
+    named_note(e, f->a3, t_us);
+    if (!mac_eq(f->a2, f->a3) && ap_lookup(e, f->a2)) {
+        named_note(e, f->a2, t_us);
+    }
+    if (!mac_eq(f->a1, f->a3) && ap_lookup(e, f->a1)) {
+        named_note(e, f->a1, t_us);
+    }
 
     /* THE BACKWARD HALF OF THE ORDER TEST. A frame claiming this BSSID whose
      * counter sits behind a beacon we already heard from it did not come from
      * that transmitter. Guarded by ap_seq_bound so a busy AP - whose counter
-     * runs fast on data frames we never see - is never accused. */
+     * runs fast on data frames we never see - is never accused.
+     *
+     * BEHIND, AND ONLY BEHIND. "Not within the bound ahead of the beacon" is
+     * true of a frame far ahead of it too, and that is not a contradiction:
+     * the access point was busier than its beacons let on. Whether a frame
+     * that far ahead was its own is the forward half's question, and the
+     * next beacon answers it - caught up, or behind a frame it supposedly
+     * sent. */
     pw_ap_t *claimed = ap_lookup(e, f->a2);
     if (claimed && claimed->beacons >= 2 && t_us > claimed->last_beacon_us) {
         const uint32_t elapsed_ms =
@@ -389,7 +485,8 @@ void pw_observe(pw_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
             claimed->unjudged_sec = (uint32_t)(t_us / 1000000ull);
         }
         bool out_of_order =
-            !seq_plausible(claimed->last_beacon_seq, f->seq, bound);
+            !seq_plausible(claimed->last_beacon_seq, f->seq, bound) &&
+            seq_ahead(claimed->last_beacon_seq, f->seq) > 2048u;
         if (out_of_order && (f->flags & PHAROS_DOT11_F_RETRY) &&
             (uint32_t)seq_ahead(f->seq, claimed->last_beacon_seq) <=
                 ap_retry_slack(claimed)) {
@@ -1138,41 +1235,28 @@ static void score_forgery(const pw_window_t *w, const pw_suspect_t *s,
 
 /* --- FAMILY 4: aftermath ----------------------------------------------- */
 
-/* EACH REJOIN ONCE, AND THE BURST'S OWN SECOND INCLUDED.
+/* THE CLIENTS THAT CAME BACK, of the ones this network's name was used to
+ * send away. Each frame of a rejoin is counted once, where it was heard, and
+ * only if it followed a disconnect that concerned the client sending it:
+ * see note_if_back().
  *
- * This used to walk the bursts and add up the three seconds after
- * each one. A flood that lasted three seconds therefore counted one
- * client's return three times - more rejoins "after a burst" than
- * there were rejoins - and a client back within the same clock
- * second as the burst was not counted at all, so the same air scored
- * differently depending on where the second happened to tick.
- *
- * Walked from the rejoins instead: a second's rejoins count, once,
- * if a burst lies in the three seconds before it. Failing that, if
- * the burst is in this very second, the ones heard after its last
- * disconnect count - the slot keeps that tally as the frames come
- * in, because the totals alone cannot say which came first. */
-static uint32_t rejoins_after_burst(const pw_window_t *w, uint32_t peak)
+ * This used to be every rejoin on the channel inside three seconds of a
+ * second holding two disconnects or more. So next door's joins were this
+ * network's aftermath; and one forged disconnect a second - all it takes to
+ * keep a camera off its network - had no aftermath at all, because no
+ * second held two. */
+static uint32_t rejoins_after(const pw_window_t *w, const pw_suspect_t *s,
+                              const pw_verdict_t *out)
 {
-    const uint32_t burst_min = (peak / 4u) > 2u ? (peak / 4u) : 2u;
     uint32_t n = 0;
-    for (unsigned i = 0; i < PW_WINDOW_SLOTS; i++) {
-        const pw_slot_t *s = &w->e->slots[i];
-        if (!in_window(w, s) || s->rejoins == 0u) continue;
-        bool follows = false;
-        for (uint32_t d = 1; d <= 3u && d <= s->sec; d++) {
-            const uint32_t sec = s->sec - d;
-            if ((w->now_sec - sec) >= w->win_s) break;
-            const pw_slot_t *pv = &w->e->slots[sec % PW_WINDOW_SLOTS];
-            if (pv->sec == sec && pv->disconnects >= burst_min) {
-                follows = true;
-                break;
-            }
+    for (unsigned i = 0; i < w->e->back_count; i++) {
+        const pw_back_t *b = &w->e->back[i];
+        const uint32_t sec = (uint32_t)(b->t_us / 1000000ull);
+        if (sec > w->now_sec || (w->now_sec - sec) >= w->win_s) {
+            continue; /* the same window the slots are read over */
         }
-        if (follows) {
-            n += s->rejoins;
-        } else if (s->disconnects >= burst_min) {
-            n += s->rejoins_since;
+        if (mac_eq(b->told_by, out->src) || (s->ap && mac_eq(b->told_by, s->ap->bssid))) {
+            n++;
         }
     }
     return n;
@@ -1183,11 +1267,10 @@ static uint32_t rejoins_after_burst(const pw_window_t *w, uint32_t peak)
  * authentication and association requests. Correlating the stampede with
  * the burst that caused it is the one test that still works on the
  * low-volume TARGETED attacks that volume thresholds miss. */
-static void score_aftermath(const pw_window_t *w, pw_verdict_t *out)
+static void score_aftermath(const pw_window_t *w, const pw_suspect_t *s,
+                            pw_verdict_t *out)
 {
-    if (out->peak_second >= 2u && out->rejoins > 0u) {
-        out->rejoins_after = rejoins_after_burst(w, out->peak_second);
-    }
+    out->rejoins_after = clamp_u32(rejoins_after(w, s, out), 0, out->rejoins);
     uint32_t after = 0;
     if (out->rejoins_after >= 3u) {
         /* Both the size of the stampede and how much of ALL the rejoin traffic
@@ -1279,6 +1362,17 @@ static void settle_score(pw_verdict_t *out)
     }
     if (out->notes & PW_NOTE_SHORT_WINDOW) {
         score = at_most(score, PW_CAP_SHORT_WINDOW);
+    } else if ((out->notes & PW_NOTE_HARD) && (out->families & PW_FAM_FORGERY) &&
+               (out->families & PW_FAM_AFTERMATH) && score < PW_FLOOR_PROVEN_WORKING) {
+        /* PROVEN, AND WORKING: see PW_FLOOR_PROVEN_WORKING. The two things
+         * the corollary above asks for, both at once - somebody lied about
+         * who they are, by a contradiction and not an estimate, and the
+         * client they named was knocked off and came back. How MANY frames
+         * it took is the one thing that does not matter. */
+        score = PW_FLOOR_PROVEN_WORKING;
+        if (out->raw_score < score) {
+            out->raw_score = (uint8_t)score; /* never published above raw */
+        }
     }
 
     /* The confidence ceiling. A dwell-independent contradiction - a frame that
@@ -1343,7 +1437,7 @@ void pw_evaluate(const pw_engine_t *e, uint64_t now_us, const pw_context_t *ctx,
     score_rate(out);
     score_shape(out);
     score_forgery(&w, &suspect, out);
-    score_aftermath(&w, out);
+    score_aftermath(&w, &suspect, out);
     score_reason(out);
     settle_score(out);
 

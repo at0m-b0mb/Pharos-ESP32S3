@@ -49,6 +49,7 @@ void pa_observe(pa_state_t *s, pa_stage_t stage, uint8_t score, uint8_t ceiling,
             st->raised = true;
             st->first_us = t_us;
         }
+        st->raised_us = t_us;
         st->hits++;
     }
     /* The high-water mark, and the ceiling that came with it. Keeping the
@@ -86,6 +87,40 @@ static uint32_t stage_weight_permil(pa_stage_t st)
     }
 }
 
+/* The ceiling a stage's peak came with, as a bound that can be applied: an
+ * engine that gave none gave no bound, and nothing here is ever certainty
+ * (see PA_CEILING_MAX). */
+static uint32_t stage_ceiling(const pa_stage_state_t *st)
+{
+    const uint32_t c = st->ceiling ? st->ceiling : 100u;
+    return c > PA_CEILING_MAX ? PA_CEILING_MAX : c;
+}
+
+/* The stretch of time over which a stage was raised. Earliest to latest by
+ * value, not by name: times are handed in by callers and need not arrive
+ * in order. */
+static void raised_span(const pa_stage_state_t *st, uint64_t *lo, uint64_t *hi)
+{
+    const bool fwd = st->first_us <= st->raised_us;
+    *lo = fwd ? st->first_us : st->raised_us;
+    *hi = fwd ? st->raised_us : st->first_us;
+}
+
+/* See PA_TOGETHER_US. */
+static bool raised_together(const pa_stage_state_t *a, const pa_stage_state_t *b)
+{
+    uint64_t alo, ahi, blo, bhi;
+    raised_span(a, &alo, &ahi);
+    raised_span(b, &blo, &bhi);
+    if (alo > bhi) {
+        return (alo - bhi) <= PA_TOGETHER_US;
+    }
+    if (blo > ahi) {
+        return (blo - ahi) <= PA_TOGETHER_US;
+    }
+    return true;
+}
+
 static pa_band_t band_of(uint8_t score)
 {
     if (score >= 70) return PA_BAND_INCIDENT;
@@ -109,15 +144,14 @@ void pa_evaluate(const pa_state_t *s, uint64_t now_us, pa_verdict_t *out)
         now_us = s->now_us;
     }
 
-    /* The ceiling is the MINIMUM across contributing stages: a conclusion is
-     * only as trustworthy as its least trustworthy input. Starts at 100 and is
-     * pulled down by whatever actually contributed. */
-    uint32_t ceiling = 100;
-    uint32_t best_weighted = 0;
-    uint8_t raised_peak = 0;
-    uint64_t prev_first = 0;
-    bool ordered = true;
+    uint32_t best_weighted = 0, best_weighted_ceiling = PA_CEILING_MAX;
     bool any_contrib = false;
+
+    /* The raised stage that would publish the most BY ITSELF: its peak,
+     * under its own ceiling. It is what is reported when nothing belongs
+     * with it, and it is what the others are measured against in time. */
+    int lead = -1;
+    uint32_t lead_own = 0;
 
     for (int i = 0; i < PA_STAGE_COUNT; i++) {
         const pa_stage_state_t *st = &s->stages[i];
@@ -125,9 +159,6 @@ void pa_evaluate(const pa_state_t *s, uint64_t now_us, pa_verdict_t *out)
             continue;
         }
         any_contrib = true;
-        if (st->ceiling && st->ceiling < ceiling) {
-            ceiling = st->ceiling;
-        }
         if (st->peak > out->worst_peak) {
             out->worst_peak = st->peak;
             out->worst = (pa_stage_t)i;
@@ -136,19 +167,18 @@ void pa_evaluate(const pa_state_t *s, uint64_t now_us, pa_verdict_t *out)
         const uint32_t w = (st->peak * stage_weight_permil((pa_stage_t)i)) / 1000u;
         if (w > best_weighted) {
             best_weighted = w;
+            best_weighted_ceiling = stage_ceiling(st);
         }
         if (st->raised) {
             out->n_raised++;
             out->stage_mask |= (uint8_t)(1u << i);
-            if (st->peak > raised_peak) {
-                raised_peak = st->peak;
+            const uint32_t c = stage_ceiling(st);
+            const uint32_t own = st->peak < c ? st->peak : c;
+            if (lead < 0 || own > lead_own ||
+                (own == lead_own && st->peak > s->stages[lead].peak)) {
+                lead = i;
+                lead_own = own;
             }
-            /* Did the stages arrive in the attacker's own order? The loop runs
-             * in stage order, so first-seen times must be non-decreasing. */
-            if (st->first_us < prev_first) {
-                ordered = false;
-            }
-            prev_first = st->first_us;
             if ((now_us - st->last_us) <= PA_FRESH_US && st->current >= PA_STAGE_ALARM) {
                 out->n_live++;
             }
@@ -161,42 +191,84 @@ void pa_evaluate(const pa_state_t *s, uint64_t now_us, pa_verdict_t *out)
         out->headline = "Nothing raised. No lens has reported a finding.";
         return;
     }
-    /* NEVER CERTAINTY. Every engine in this firmware declares a ceiling
-     * below 100 - 60 while hopping, 96 while camped - because radio evidence
-     * cannot support more than that, and the ceiling is drawn on the gauge
-     * as the tick the needle may not pass. A ceiling of 100 draws that tick
-     * at the end of the arc and says certainty is reachable here, which is
-     * the one claim this device is built never to make. The score clamp just
-     * below inherits this, so the published number cannot reach 100 either. */
-    if (ceiling > PA_CEILING_MAX) { ceiling = PA_CEILING_MAX; }
-    out->ceiling = (uint8_t)ceiling;
 
-    uint32_t score;
-    if (out->n_raised == 0) {
-        /* Background only: report the loudest thing, weighted, and nothing
-         * more. Correlation has no business amplifying quiet readings. */
-        score = best_weighted;
-        out->notes |= PA_NOTE_SINGLE;
-    } else if (out->n_raised == 1) {
-        /* THE rule that keeps this honest: with one stage raised there is
-         * nothing to correlate, so Aegis reports that stage's own score
-         * unchanged. Fusion may add confidence only when there is genuinely
-         * more than one independent thing to fuse. */
-        score = raised_peak;
-        out->notes |= PA_NOTE_SINGLE;
-    } else {
-        /* Several independent stages. Start from the worst and add for each
-         * additional one - a lookalike access point AND clients being knocked
-         * onto it is a materially different situation from either alone. */
-        score = raised_peak + clamp_u32((out->n_raised - 1u) * 9u, 0, 27);
-
-        /* And if they arrived in the attacker's own order, that is a sequence
-         * rather than a noisy room. */
-        if (ordered && out->n_raised >= 3) {
-            out->notes |= PA_NOTE_SEQUENCE;
-            score += 8;
+    /* WHAT IS FUSED: the raised stages that belong with the lead in time
+     * (see PA_TOGETHER_US), and nothing else. Their ceilings bound the fused
+     * conclusion - "only as trustworthy as its least trustworthy input" -
+     * and a stage that was never raised, or was raised on another day, is
+     * not an input. */
+    uint32_t together = 0, fused_ceiling = PA_CEILING_MAX;
+    uint8_t fused_peak = 0;
+    uint64_t prev_first = 0;
+    bool ordered = true;
+    if (lead >= 0) {
+        for (int i = 0; i < PA_STAGE_COUNT; i++) {
+            const pa_stage_state_t *st = &s->stages[i];
+            if (!st->raised || !raised_together(&s->stages[lead], st)) {
+                continue;
+            }
+            together++;
+            if (stage_ceiling(st) < fused_ceiling) {
+                fused_ceiling = stage_ceiling(st);
+            }
+            if (st->peak > fused_peak) {
+                fused_peak = st->peak;
+            }
+            /* Did they arrive in the attacker's own order? The loop runs in
+             * stage order, so first-raised times must not go backwards. */
+            if (st->first_us < prev_first) {
+                ordered = false;
+            }
+            prev_first = st->first_us;
         }
     }
+    out->n_together = (uint8_t)together;
+
+    uint32_t score, ceiling;
+    bool fused = false;
+    if (lead < 0) {
+        /* Background only: report the loudest thing, weighted, under the
+         * ceiling it came with. Correlation has no business amplifying
+         * quiet readings. */
+        score = best_weighted;
+        ceiling = best_weighted_ceiling;
+        out->notes |= PA_NOTE_SINGLE;
+    } else {
+        /* THE rule that keeps this honest: with one stage raised there is
+         * nothing to correlate, so Aegis reports that stage's own score
+         * unchanged, under its own ceiling. */
+        score = s->stages[lead].peak;
+        ceiling = stage_ceiling(&s->stages[lead]);
+        if (out->n_raised == 1) {
+            out->notes |= PA_NOTE_SINGLE;
+        } else if (together < 2u) {
+            out->notes |= PA_NOTE_APART;
+        }
+    }
+    if (together >= 2u) {
+        /* Several stages of one stretch of time. Start from the worst and
+         * add for each additional one - a lookalike access point AND
+         * clients being knocked onto it is a materially different
+         * situation from either alone. */
+        uint32_t f = fused_peak + clamp_u32((together - 1u) * 9u, 0, 27);
+        const bool sequence = ordered && together >= 3u;
+        if (sequence) {
+            f += 8;
+        }
+        fused = true;
+        score = clamp_u32(f, 0, 100);
+        if (sequence) {
+            /* In the attacker's own order: a sequence, not a noisy room. */
+            out->notes |= PA_NOTE_SEQUENCE;
+        }
+        /* The conclusion is only as trustworthy as its least trustworthy
+         * input, and says so when that is what held it. */
+        if (fused_ceiling < ceiling) {
+            out->notes |= PA_NOTE_THIN;
+        }
+        ceiling = fused_ceiling;
+    }
+    out->ceiling = (uint8_t)ceiling;
 
     /* Age. A peak from twenty minutes ago is a real fact about the building,
      * but it is not the present tense and the device must not imply it is. */
@@ -232,8 +304,10 @@ void pa_evaluate(const pa_state_t *s, uint64_t now_us, pa_verdict_t *out)
              * incident" in the present tense would send the operator hunting
              * for something that stopped happening ten minutes ago. */
             out->headline = "Something serious happened here while you were not watching";
-        } else {
+        } else if (fused) {
             out->headline = "Several findings at once: this is an incident";
+        } else {
+            out->headline = "One serious finding is live right now";
         }
         break;
     case PA_BAND_ELEVATED:

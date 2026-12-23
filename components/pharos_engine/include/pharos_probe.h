@@ -137,6 +137,21 @@ typedef struct {
      * statement from finding nothing, and this is what lets the lens say
      * which one happened. */
     uint32_t ambiguous_links;
+    /* A FULL TABLE STILL LISTENS. It used to answer -1 for every address
+     * after the first thirty-two, for the rest of the session. A phone
+     * that asks for nothing by name is a row too, and a street has more
+     * than thirty-two of those: the one device naming where its owner
+     * works was never seen at all.
+     *
+     * Now the newcomer takes a row: the longest unheard of those that have
+     * named nothing, and - only if the newcomer itself arrives naming a
+     * network - the longest unheard of all when every row has named
+     * something. A newcomer naming nothing is never given the row of one
+     * that named something, because the names are the finding this lens
+     * exists for. `displaced` counts rows given up; `refused` counts
+     * newcomers turned away, which is now a statement ("thirty-two devices
+     * here have all named networks") and not a table that stopped. */
+    uint32_t displaced, refused;
 } pp_engine_t;
 
 typedef struct {
@@ -152,7 +167,7 @@ typedef struct {
 void pp_reset(pp_engine_t *e);
 
 /* Feed one probe request. Returns the device index it was attributed to, or
- * -1 if the table is full. */
+ * -1 if it was turned away (see pp_engine_t.refused). */
 int pp_observe(pp_engine_t *e, const pp_probe_t *p);
 
 void pp_grade_device(const pp_device_t *d, pp_verdict_t *out);

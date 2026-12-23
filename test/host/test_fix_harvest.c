@@ -30,6 +30,27 @@ static void fh_deauth(ph_state_t *s, const uint8_t *dst, const uint8_t *bssid, u
                       bool mmie)
 {
     pharos_ev_dot11_t f;
+    if (mmie) {
+        /* A network that protects its management frames says so in its
+         * beacons, and the engine no longer takes the element's word alone
+         * (see net_protected() in pharos_harvest.c). So `mmie` here means
+         * what it always meant in these tests - "this network protects
+         * them" - told the way a real one tells it: a beacon first. Where
+         * the disconnect is to one client the element is not what protects
+         * it, so the beacon is of a network that requires protection. */
+        const bool to_all = memcmp(dst, FH_ALL, 6) == 0;
+        memset(&f, 0, sizeof(f));
+        f.type = PHAROS_FT_MGMT;
+        f.subtype = PHAROS_ST_BEACON;
+        f.channel = 6;
+        memcpy(f.a1, FH_ALL, 6);
+        memcpy(f.a2, bssid, 6);
+        memcpy(f.a3, bssid, 6);
+        f.rsn_flags = (uint8_t)(PHAROS_RSN_F_PRESENT | PHAROS_RSN_F_PSK |
+                                PHAROS_RSN_F_MFP_CAPABLE |
+                                (to_all ? 0u : PHAROS_RSN_F_MFP_REQUIRED));
+        ph_observe(s, &f, t ? t - 1u : 0u);
+    }
     memset(&f, 0, sizeof(f));
     f.type = PHAROS_FT_MGMT;
     f.subtype = PHAROS_ST_DEAUTH;

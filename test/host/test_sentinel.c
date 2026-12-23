@@ -125,8 +125,79 @@ static void test_sentinel_unknown_is_not_a_change(void)
     CHECK(base.aps[0].graded, "and graded once it can be");
 }
 
+/* SILENT IN A DENSE PLACE, reproduced 2026-12-22. Once the baseline had
+ * met more radios than it holds, every radio not in it was passed over -
+ * "it may be one of those left out" - including the one thing this lens
+ * exists to catch: a radio needing no key, wearing the name of a network
+ * that was remembered as protected. That one is not a left-out sibling. */
+static void test_sentinel_fix_a_cut_baseline_still_sees_an_impostor(void)
+{
+    banner("sentinel: a baseline that could not hold everything still sees an impostor");
+    static pc_ap_t aps[PS_MAX_BASELINE + 1];
+    static pc_ap_t now[PS_MAX_BASELINE];
+    char name[16];
+    for (unsigned i = 0; i < PS_MAX_BASELINE + 1u; i++) {
+        snprintf(name, sizeof(name), "Net-%02u", i);
+        aps[i] = ap_make(i < 3 ? "CorpNet" : name, (uint8_t)i, (uint8_t)(1 + i % 11), false,
+                         true, false);
+    }
+    aps[10] = ap_make("Cafe Free", 10, 6, false, false, true); /* open, and remembered so */
+    /* One name remembered both ways: a radio that needs a key and one that
+     * does not. */
+    aps[20] = ap_make("Town Hall", 20, 1, false, true, false);
+    aps[21] = ap_make("Town Hall", 21, 6, false, false, true);
+    ps_baseline_t b;
+    ps_adopt(&b, aps, PS_MAX_BASELINE, 0);
+    (void)ps_learn(&b, aps, PS_MAX_BASELINE + 1u);
+    CHECK(b.truncated && b.n == PS_MAX_BASELINE, "the baseline is cut (%u held)", b.n);
+
+    const ps_context_t ctx = ctx_of(1000);
+    ps_verdict_t v;
+    memcpy(now, aps, sizeof(now));
+    /* In the place of the last one: an open radio calling itself CorpNet. */
+    now[PS_MAX_BASELINE - 1u] = ap_make("CorpNet", 0xE0, 6, false, false, true);
+    ps_compare(&b, now, PS_MAX_BASELINE, &ctx, &v);
+    const ps_finding_t *f = find_change(&v, PS_CHANGE_NEW);
+    CHECK(v.n_new == 1 && f && f->severity >= 70 && (v.notes & PS_NOTE_SSID_REUSE) &&
+              v.band >= PS_BAND_INVESTIGATE,
+          "an open radio wearing a protected network's name: %u new, %s %u (notes 0x%02x)",
+          v.n_new, ps_band_name(v.band), v.score, v.notes);
+    CHECK(f && strcmp(f->ssid, "CorpNet") == 0 && f->bssid[5] == 0xE0, "and it is the one named");
+
+    /* THE TWINS, each in the same cut baseline. The same name with the
+     * same protection may be a sibling that was left out... */
+    now[PS_MAX_BASELINE - 1u] = ap_make("CorpNet", 0xE1, 6, false, true, false);
+    ps_compare(&b, now, PS_MAX_BASELINE, &ctx, &v);
+    CHECK(v.n_new == 0 && (v.notes & PS_NOTE_BASELINE_CUT) && !(v.notes & PS_NOTE_SSID_REUSE),
+          "a protected radio of a remembered name: %u new (notes 0x%02x)", v.n_new, v.notes);
+    /* ...an open radio with a name nobody here had may be a neighbour that
+     * was left out... */
+    now[PS_MAX_BASELINE - 1u] = ap_make("Linksys", 0xE2, 6, false, false, true);
+    ps_compare(&b, now, PS_MAX_BASELINE, &ctx, &v);
+    CHECK(v.n_new == 0 && (v.notes & PS_NOTE_BASELINE_CUT),
+          "an open radio with an unknown name: %u new (notes 0x%02x)", v.n_new, v.notes);
+    /* ...and another open radio of a network remembered as open is how
+     * that network has always looked. */
+    now[PS_MAX_BASELINE - 1u] = ap_make("Cafe Free", 0xE3, 6, false, false, true);
+    ps_compare(&b, now, PS_MAX_BASELINE, &ctx, &v);
+    CHECK(v.n_new == 0 && (v.notes & PS_NOTE_BASELINE_CUT),
+          "another open radio of an open network: %u new (notes 0x%02x)", v.n_new, v.notes);
+    /* So is an open radio of a name remembered BOTH ways: one of its
+     * radios needed a key, and one already did not. */
+    now[PS_MAX_BASELINE - 1u] = ap_make("Town Hall", 0xE5, 6, false, false, true);
+    ps_compare(&b, now, PS_MAX_BASELINE, &ctx, &v);
+    CHECK(v.n_new == 0 && (v.notes & PS_NOTE_BASELINE_CUT),
+          "an open radio of a name that was already open somewhere: %u new", v.n_new);
+    /* Heard too little to be graded, it has not been seen to need no key. */
+    now[PS_MAX_BASELINE - 1u] = ap_make("CorpNet", 0xE4, 6, false, false, true);
+    now[PS_MAX_BASELINE - 1u].beacons = 1;
+    ps_compare(&b, now, PS_MAX_BASELINE, &ctx, &v);
+    CHECK(v.n_new == 0, "an impostor heard once: %u new", v.n_new);
+}
+
 void test_sentinel(void)
 {
+    test_sentinel_fix_a_cut_baseline_still_sees_an_impostor();
     test_sentinel_learns_the_rest_of_the_place();
     test_sentinel_unknown_is_not_a_change();
     banner("sentinel: what changed since the baseline");

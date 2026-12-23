@@ -302,7 +302,14 @@ static void footprint_event(const pharos_event_t *ev)
         return;
     }
     s_frames++;
-    pw_observe(&s_engine, &ev->u.dot11, ev->t_us);
+    /* The tick grades this engine and "back to live" clears it, both under
+     * s_lock and both on another task; this was the one place that wrote it
+     * without. One tick of patience, as in Census; a frame that cannot get
+     * in is dropped, because a pump that waits here is not draining the bus. */
+    if (s_lock && xSemaphoreTake(s_lock, 1) == pdTRUE) {
+        pw_observe(&s_engine, &ev->u.dot11, ev->t_us);
+        xSemaphoreGive(s_lock);
+    }
 }
 
 static struct pharos_bus *footprint_ingest(void) { return &s_bus; }
@@ -316,10 +323,12 @@ static void footprint_tick(uint32_t dt_ms)
     if (acc < 1000) {
         return;
     }
-    acc = 0;
+    /* Frames take this lock too now, a few microseconds at a time: a pass
+     * that meets one tries again on the next pass, not a second later. */
     if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
         return;
     }
+    acc = 0;
     /* Live unless somebody asked for a drill. Never the other way round. */
     if (!s_drill) {
         assess_live();

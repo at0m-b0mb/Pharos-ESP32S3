@@ -124,7 +124,8 @@ static void test_acoustic_a_steady_room_is_not_a_tone(void)
         }
     }
     CHECK(worst <= PAC_BAND_TRACE, "a steady room peaked at %s", pac_band_name(worst));
-    /* ...and a genuine tone over that same room is still a beacon. */
+    /* ...and a genuine tone over that same room is still heard. Unbroken,
+     * it is a tone (see PAC_NOTE_STEADY)... */
     double ph = 0.0;
     for (int i = 0; i < 600; i++) {
         noise(buf, WIN, 300.0, &rng);
@@ -134,8 +135,25 @@ static void test_acoustic_a_steady_room_is_not_a_tone(void)
         pac_observe(&e, buf, WIN, RATE);
     }
     pac_evaluate(&e, &v);
-    CHECK(v.band >= PAC_BAND_PERSISTENT, "a real 19 kHz tone over it reads %s (score %u)",
-          pac_band_name(v.band), v.score);
+    CHECK(v.band == PAC_BAND_PRESENT && (v.notes & PAC_NOTE_STEADY),
+          "an unbroken 19 kHz tone over it reads %s (score %u, notes 0x%02x)",
+          pac_band_name(v.band), v.score, v.notes);
+    /* ...and coming and going, it is a beacon. */
+    for (int i = 0; i < 600; i++) {
+        noise(buf, WIN, 300.0, &rng);
+        if ((i % 100) < 30) {
+            int16_t t[WIN];
+            tone(t, WIN, 19000.0, 2500.0, &ph);
+            for (unsigned k = 0; k < WIN; k++) buf[k] = (int16_t)(buf[k] + t[k]);
+        }
+        pac_observe(&e, buf, WIN, RATE);
+        if ((i % 100) == 29) {
+            pac_evaluate(&e, &v);
+        }
+    }
+    CHECK(v.band >= PAC_BAND_PERSISTENT && !(v.notes & PAC_NOTE_STEADY),
+          "a 19 kHz tone that comes and goes over it reads %s (score %u, notes 0x%02x)",
+          pac_band_name(v.band), v.score, v.notes);
 }
 
 static void test_acoustic_broadband_is_not_a_beacon(void)
@@ -397,8 +415,280 @@ static void test_acoustic_the_bottom_of_the_meter_is_not_a_tone(void)
           pac_band_name(worst));
 }
 
+/* ---- feeding the engine by the window ----------------------------------- */
+
+/* `windows` of room noise, with a tone of `amp` at `hz` on top when amp is
+ * not 0. Returns the highest band any evaluation along the way reached. */
+static pac_verdict_band_t wh_feed(pac_engine_t *e, unsigned windows, double hz, double amp,
+                                  uint32_t *rng, double *ph)
+{
+    pac_verdict_band_t worst = PAC_BAND_QUIET;
+    int16_t buf[WIN];
+    for (unsigned i = 0; i < windows; i++) {
+        noise(buf, WIN, 200.0, rng);
+        if (amp > 0.0) {
+            int16_t t[WIN];
+            tone(t, WIN, hz, amp, ph);
+            for (unsigned k = 0; k < WIN; k++) buf[k] = (int16_t)(buf[k] + t[k]);
+        }
+        pac_observe(e, buf, WIN, RATE);
+        pac_verdict_t v;
+        pac_evaluate(e, &v);
+        if (v.band > worst) worst = v.band;
+    }
+    return worst;
+}
+
+/* A THIRD OF A SECOND IS NOT "KEEPS COMING BACK", reproduced 2026-12-22.
+ *
+ * Persistence was the share of the last 32 windows with the tone in them,
+ * and 32 windows is 320 ms. One chirp that long was a tone present in
+ * every window anybody remembered: 80, BEACON LIKELY. */
+static void test_acoustic_fix_a_burst_is_not_a_beacon(void)
+{
+    banner("acoustic: one short burst is a tone, not a beacon");
+    pac_engine_t e; pac_verdict_t v;
+    uint32_t rng = 11;
+    double ph = 0;
+
+    pac_reset(&e);
+    wh_feed(&e, 100, 0, 0, &rng, &ph);
+    pac_verdict_band_t worst = wh_feed(&e, 30, 19000.0, 6000.0, &rng, &ph);
+    pac_evaluate(&e, &v);
+    CHECK(v.band >= PAC_BAND_PRESENT && v.strongest == PAC_BAND_19K,
+          "the premise: 300 ms of tone is heard (%s %u at %s)", pac_band_name(v.band), v.score,
+          pac_probe_name(v.strongest));
+    CHECK(!(v.families & PAC_FAM_PERSISTENT), "and has not come back: families 0x%02x",
+          v.families);
+    const pac_verdict_band_t after = wh_feed(&e, 100, 0, 0, &rng, &ph);
+    if (after > worst) worst = after;
+    CHECK(worst < PAC_BAND_PERSISTENT, "300 ms of tone peaked at %s", pac_band_name(worst));
+
+    /* A whole second of it is still one event. */
+    pac_reset(&e);
+    wh_feed(&e, 100, 0, 0, &rng, &ph);
+    worst = wh_feed(&e, 100, 19000.0, 6000.0, &rng, &ph);
+    CHECK(worst < PAC_BAND_PERSISTENT, "one second of tone peaked at %s", pac_band_name(worst));
+
+    /* So are four chirps inside a second and three quarters: broken up,
+     * but not yet two seconds of anything. */
+    pac_reset(&e);
+    wh_feed(&e, 100, 0, 0, &rng, &ph);
+    worst = PAC_BAND_QUIET;
+    for (unsigned k = 0; k < 4; k++) {
+        pac_verdict_band_t w = wh_feed(&e, 15, 19000.0, 6000.0, &rng, &ph);
+        if (w > worst) worst = w;
+        w = wh_feed(&e, k < 3 ? 35 : 10, 0, 0, &rng, &ph);
+        if (w > worst) worst = w;
+    }
+    {
+        const pac_verdict_band_t w = wh_feed(&e, 100, 0, 0, &rng, &ph);
+        if (w > worst) worst = w;
+    }
+    CHECK(worst < PAC_BAND_PERSISTENT, "four chirps in under two seconds peaked at %s",
+          pac_band_name(worst));
+
+    /* And two chirps a few seconds apart are two chirps. */
+    pac_reset(&e);
+    wh_feed(&e, 100, 0, 0, &rng, &ph);
+    worst = wh_feed(&e, 20, 19000.0, 6000.0, &rng, &ph);
+    {
+        pac_verdict_band_t w = wh_feed(&e, 230, 0, 0, &rng, &ph);
+        if (w > worst) worst = w;
+        w = wh_feed(&e, 20, 19000.0, 6000.0, &rng, &ph);
+        if (w > worst) worst = w;
+        w = wh_feed(&e, 100, 0, 0, &rng, &ph);
+        if (w > worst) worst = w;
+    }
+    CHECK(worst < PAC_BAND_PERSISTENT, "two chirps two and a half seconds apart peaked at %s",
+          pac_band_name(worst));
+
+    /* THE TWINS. Three seconds of it is not an event, it is a condition -
+     * and one that never changes is equipment more often than a beacon. */
+    pac_reset(&e);
+    wh_feed(&e, 100, 0, 0, &rng, &ph);
+    worst = wh_feed(&e, 300, 19000.0, 6000.0, &rng, &ph);
+    pac_evaluate(&e, &v);
+    CHECK((v.families & PAC_FAM_PERSISTENT) && (v.notes & PAC_NOTE_STEADY) &&
+              v.band == PAC_BAND_PRESENT && worst == PAC_BAND_PRESENT,
+          "three seconds of unbroken tone: %s %u, peaked at %s (families 0x%02x, notes 0x%02x)",
+          pac_band_name(v.band), v.score, pac_band_name(worst), v.families, v.notes);
+    worst = wh_feed(&e, 100, 0, 0, &rng, &ph);
+    CHECK(worst <= PAC_BAND_PRESENT, "and when it stops: peaked at %s", pac_band_name(worst));
+
+    /* The same stutter kept up for three seconds is there in every quarter
+     * second and fills none of them: that is structure, not a hum. */
+    pac_reset(&e);
+    wh_feed(&e, 100, 0, 0, &rng, &ph);
+    for (unsigned k = 0; k < 12; k++) {
+        wh_feed(&e, 5, 19000.0, 6000.0, &rng, &ph);
+        if (k == 11) {
+            pac_evaluate(&e, &v);
+        }
+        wh_feed(&e, 20, 0, 0, &rng, &ph);
+    }
+    CHECK(!(v.notes & PAC_NOTE_STEADY) && (v.families & PAC_FAM_PERSISTENT) &&
+              v.band >= PAC_BAND_PERSISTENT,
+          "chirping four times a second for three seconds: %s %u (notes 0x%02x)",
+          pac_band_name(v.band), v.score, v.notes);
+
+    /* A fifth of a second of it every second is what "keeps coming back"
+     * means, and what something being signalled looks like. */
+    pac_reset(&e);
+    wh_feed(&e, 100, 0, 0, &rng, &ph);
+    worst = wh_feed(&e, 20, 19000.0, 6000.0, &rng, &ph);
+    CHECK(worst < PAC_BAND_PERSISTENT, "the first pulse alone peaked at %s",
+          pac_band_name(worst));
+    for (unsigned pulse = 1; pulse < 5; pulse++) {
+        wh_feed(&e, 80, 0, 0, &rng, &ph);
+        wh_feed(&e, 20, 19000.0, 6000.0, &rng, &ph);
+    }
+    pac_evaluate(&e, &v);
+    CHECK(v.band == PAC_BAND_BEACON && (v.families & PAC_FAM_PERSISTENT) &&
+              !(v.notes & PAC_NOTE_STEADY),
+          "the fifth pulse in five seconds: %s %u (families 0x%02x, notes 0x%02x)",
+          pac_band_name(v.band), v.score, v.families, v.notes);
+
+    /* ...and it stops being so once it has stopped. */
+    wh_feed(&e, 1000, 0, 0, &rng, &ph);
+    pac_evaluate(&e, &v);
+    CHECK(v.band == PAC_BAND_QUIET && !(v.families & PAC_FAM_PERSISTENT),
+          "ten seconds after the last pulse: %s %u", pac_band_name(v.band), v.score);
+}
+
+/* THE TONE THAT WAS ALREADY THERE, reproduced 2026-12-22.
+ *
+ * The engine starts afresh every time it is given the microphone, and took
+ * the first window it heard as the room. A beacon that was already sounding
+ * became the floor it was measured against, and never stood above itself:
+ * 0, QUIET, for as long as it went on. */
+static void test_acoustic_fix_a_tone_already_on(void)
+{
+    banner("acoustic: a tone that was on before listening began");
+    pac_engine_t e; pac_verdict_t v;
+    uint32_t rng = 5;
+    double ph = 0;
+
+    pac_reset(&e);
+    wh_feed(&e, 50, 19000.0, 6000.0, &rng, &ph);
+    pac_evaluate(&e, &v);
+    CHECK(v.band >= PAC_BAND_PRESENT && v.strongest == PAC_BAND_19K,
+          "half a second in: %s %u at %s", pac_band_name(v.band), v.score,
+          pac_probe_name(v.strongest));
+    wh_feed(&e, 250, 19000.0, 6000.0, &rng, &ph);
+    pac_evaluate(&e, &v);
+    CHECK(v.band == PAC_BAND_PRESENT && (v.notes & PAC_NOTE_STEADY) &&
+              (v.families & PAC_FAM_PERSISTENT),
+          "three seconds in, never changing: %s %u (families 0x%02x, notes 0x%02x)",
+          pac_band_name(v.band), v.score, v.families, v.notes);
+
+    /* One that was already pulsing when listening began, caught mid-pulse. */
+    pac_reset(&e);
+    wh_feed(&e, 12, 19000.0, 6000.0, &rng, &ph);
+    for (unsigned pulse = 1; pulse < 5; pulse++) {
+        wh_feed(&e, 80, 0, 0, &rng, &ph);
+        wh_feed(&e, 20, 19000.0, 6000.0, &rng, &ph);
+    }
+    pac_evaluate(&e, &v);
+    CHECK(v.band == PAC_BAND_BEACON && !(v.notes & PAC_NOTE_STEADY),
+          "a pulsing one caught mid-pulse, four pulses later: %s %u (notes 0x%02x)",
+          pac_band_name(v.band), v.score, v.notes);
+
+    /* At the edge of the microphone it is still held to that ceiling. */
+    pac_reset(&e);
+    wh_feed(&e, 300, 21000.0, 6000.0, &rng, &ph);
+    pac_evaluate(&e, &v);
+    CHECK(v.strongest == PAC_BAND_21K && v.score <= 62 && v.score >= 40,
+          "the same at 21 kHz: %s %u", pac_band_name(v.band), v.score);
+
+    /* THE TWIN. Listening that begins in an ordinary room, two hundred
+     * times over, read the way the lens reads it (every 50 ms, and held
+     * until four readings agree): whichever band the first window happened
+     * to favour is not a tone. */
+    unsigned raised = 0, flickers = 0;
+    for (uint32_t seed = 1; seed <= 200; seed++) {
+        uint32_t r = seed * 2654435761u;
+        int16_t buf[WIN];
+        pac_hold_t hold;
+        bool shown = false, raw = false;
+        pac_reset(&e);
+        pac_hold_reset(&hold);
+        for (unsigned i = 0; i < 500; i++) {
+            noise(buf, WIN, 200.0, &r);
+            pac_observe(&e, buf, WIN, RATE);
+            if (i % 5u == 4u) {
+                pac_evaluate(&e, &v);
+                raw = raw || v.band >= PAC_BAND_PRESENT;
+                pac_hold_apply(&hold, &v);
+                shown = shown || v.band >= PAC_BAND_PRESENT;
+            }
+        }
+        raised += shown ? 1u : 0u;
+        flickers += raw ? 1u : 0u;
+    }
+    CHECK(raised == 0, "200 beginnings in a room with no tone: %u showed one (%u flickered)",
+          raised, flickers);
+    CHECK(flickers <= 2, "and hardly any flicker (19 did): %u of 200", flickers);
+
+    /* A faint one that the meter cannot resolve is not adopted either. */
+    pac_reset(&e);
+    pac_verdict_band_t worst = PAC_BAND_QUIET;
+    {
+        int16_t buf[WIN];
+        for (unsigned i = 0; i < 300; i++) {
+            tone(buf, WIN, 18000.0, 10.0, &ph);
+            pac_observe(&e, buf, WIN, RATE);
+            pac_evaluate(&e, &v);
+            if (v.band > worst) worst = v.band;
+        }
+    }
+    CHECK(worst < PAC_BAND_PRESENT, "ten counts of tone from the first window: %s",
+          pac_band_name(worst));
+}
+
+/* THE LOUDEST TONE READ AS THE QUIETEST, reproduced 2026-12-22. One product
+ * in the level arithmetic outgrew 64 bits for a tone near full scale at the
+ * top probe; what came out was whatever the wrap left. */
+static void test_acoustic_fix_full_scale(void)
+{
+    banner("acoustic: a full-scale tone reads as loud");
+    static const double k_at[5] = { 1000.0, 18000.0, 19000.0, 20000.0, 21000.0 };
+    for (unsigned b = 0; b < 5; b++) {
+        /* Every window of a second of it, so every phase the arithmetic
+         * can be caught at; and half the amplitude must read 6 dB down,
+         * which is what a wrapped product cannot keep to. */
+        unsigned lo = 255, hi = 0, half_lo = 255, half_hi = 0;
+        for (unsigned half = 0; half < 2; half++) {
+            pac_engine_t e; pac_verdict_t v;
+            int16_t buf[WIN];
+            double ph = 0.3;
+            pac_reset(&e);
+            for (unsigned i = 0; i < 100; i++) {
+                tone(buf, WIN, k_at[b] + 7.0, half ? 16383.0 : 32767.0, &ph);
+                pac_observe(&e, buf, WIN, RATE);
+                pac_evaluate(&e, &v);
+                const unsigned l = v.level[b];
+                if (half) {
+                    if (l < half_lo) half_lo = l;
+                    if (l > half_hi) half_hi = l;
+                } else {
+                    if (l < lo) lo = l;
+                    if (l > hi) hi = l;
+                }
+            }
+        }
+        CHECK(hi <= 12u && hi - lo <= 3u,
+              "full scale at %.0f Hz reads %u to %u dB below full scale", k_at[b], lo, hi);
+        CHECK(half_lo >= lo + 3u && half_hi <= hi + 9u,
+              "and half of it %u to %u", half_lo, half_hi);
+    }
+}
+
 void test_acoustic(void)
 {
+    test_acoustic_fix_a_burst_is_not_a_beacon();
+    test_acoustic_fix_a_tone_already_on();
+    test_acoustic_fix_full_scale();
     test_acoustic_the_bottom_of_the_meter_is_not_a_tone();
     test_acoustic_a_steady_room_is_not_a_tone();
     test_acoustic_quiet_room();

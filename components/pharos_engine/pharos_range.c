@@ -335,6 +335,8 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
                 mk_mgmt(out, r->t_us, (r->emitted & 1u) ? PHAROS_ST_ASSOC_REQ
                                                         : PHAROS_ST_AUTH,
                         r->ap_bssid, client, jitter(r, -55, 4), 0, 0);
+                /* To an access point, address 3 is the network. */
+                memcpy(out->u.dot11.a3, r->ap_bssid, 6);
             }
         }
         r->emitted++;

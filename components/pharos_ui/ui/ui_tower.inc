@@ -92,6 +92,10 @@ static bool tower_still_hot(uint64_t now)
 
 static unsigned attack_quiet_s(int wi, uint64_t now)
 {
+    if (wi >= 0 && (unsigned)wi < s_tower.n && !s_tower.w[wi].hostile_us) {
+        /* No frame clock: quiet since its reading came back down. */
+        return (unsigned)(ptw_calm_for(&s_tower, (unsigned)wi, now) / 1000000ull);
+    }
     if (wi < 0 || (unsigned)wi >= s_tower.n || !s_tower.w[wi].hostile_us) {
         return 0;
     }
@@ -107,6 +111,11 @@ static ptw_state_t tower_state_of(const struct pharos_lens_display *d)
 {
     if (!d) {
         return PTW_QUIET;
+    }
+    /* A lens that cannot hear has no opinion - not a quiet one, and not a
+     * finding. See pharos_lens_display::deaf. */
+    if (d->deaf) {
+        return PTW_UNKNOWN;
     }
     /* A lens whose score is not a threat scale states its own ring severity;
      * see pharos_lens_display::alert. Only the lenses whose score genuinely
@@ -470,6 +479,27 @@ void pharos_ui_ring_set_running(bool on)
     ESP_LOGI(TAG, "watchtower %s", on ? "running" : "paused");
 }
 
+/* Is a background watch asking for the radio right now, under a ring that
+ * is not turning? Asked four times a second, so a second covers it. */
+static bool lead_waiting(uint64_t now)
+{
+    return s_lead_waiting_us && now >= s_lead_waiting_us &&
+           now - s_lead_waiting_us < 1000000ull;
+}
+
+/* THE RING PAGE'S TOP ROW. It used to call pharos_ui_ring_set_running, and
+ * could not work: the Ring page is a page, opening it by hand had already
+ * stopped the rotation, so the row always read PAUSED - and pressing it
+ * started the rotation, which put the next watch's face on the glass in
+ * place of the page being read. The row now sets the CHOICE and leaves the
+ * ring where an open page holds it; ring_wanted() applies the choice on the
+ * way out. */
+void pharos_ui_ring_choose(bool watch)
+{
+    s_ring_paused_by_hand = !watch;
+    ESP_LOGI(TAG, "watchtower: the owner chose %s", watch ? "to watch" : "to pause");
+}
+
 void pharos_ui_ring_reset(void)
 {
     nvs_handle_t h;
@@ -619,10 +649,10 @@ static void tower_rotate(void)
              * rather than an event in progress - and a standing fact will
              * still be there next lap. An ALARM might not be. A lens that
              * counts hostile frames may ask to keep the radio while they
-             * keep coming (Watch does); that hold is not capped, because
-             * walking away from an attack in progress is the one thing the
-             * ring must never do, and it ends by itself when the frames
-             * stop. */
+             * keep coming (Watch does). That hold is long, because walking
+             * away from an attack in progress is the one thing the ring
+             * must not do - and it is capped, because whoever sends the
+             * frames decides when they stop (PTW_MAX_LENS_HOLD_SLICES). */
             s_tower.lens_hold = d.hold;
             hold = (st >= PTW_ALARM) || d.hold;
         } else {
@@ -676,7 +706,10 @@ static void tower_rotate(void)
                 }
                 /* It wants the radio: evidence is arriving and only time on
                  * the channel can confirm it. */
-                if (d.hold && !wants_radio) {
+                /* ...unless its hold was just cut: then it is resting, the
+                 * ring is owed its turns, and its asking must not shut out
+                 * another watch that is asking too. */
+                if (d.hold && !wants_radio && !ptw_resting(&s_tower, l->id, now)) {
                     wants_radio = l;
                     wants_channel = d.subject_channel;
                 }
@@ -688,6 +721,9 @@ static void tower_rotate(void)
      * operator opened by hand still feeds the latch and the frame clock -
      * but a paused ring is not turned. */
     if (!s_tower_on) {
+        if (wants_radio) {
+            s_lead_waiting_us = now; /* asked, and nobody to answer */
+        }
         return;
     }
 

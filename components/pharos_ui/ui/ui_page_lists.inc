@@ -18,7 +18,7 @@ static void paint_browse(void)
         return;
     }
     s_browse_dirty = false;
-    pharos_hud_create();
+    face_begin();
     pharos_hud_pager(pager_at());
     if (!s_browse_tools) {
         /* The five choices. Drawn through the same card the lens list uses,
@@ -99,7 +99,8 @@ static void member_reading(const pharos_lens_t *l, char *band, unsigned cap,
             snprintf(band, cap, "%s", d.band[0] ? d.band : "listening");
             snprintf(age, agecap, "now");
             const ptw_state_t st = tower_state_of(&d);
-            *level = (st >= PTW_ALARM) ? 3u : (st == PTW_ELEVATED) ? 2u
+            *level = d.deaf ? 2u
+                   : (st >= PTW_ALARM) ? 3u : (st == PTW_ELEVATED) ? 2u
                    : (st == PTW_NOTED) ? 1u : 0u;
             return;
         }
@@ -135,7 +136,7 @@ static void paint_family(void)
     }
     const uint64_t now = (uint64_t)esp_timer_get_time();
     s_fam_paint_us = now;
-    pharos_hud_create();
+    face_begin();
     pharos_hud_pager((int)s_fam);
     const unsigned per = PHAROS_HUD_ROWS;
     const unsigned pages = (n + per - 1u) / per;
@@ -555,7 +556,7 @@ static void paint_story(void)
         return;
     }
     s_paints++;
-    pharos_hud_create();
+    face_begin();
     theme_sync();
     batt_apply();
     const uint64_t now = (uint64_t)esp_timer_get_time();
@@ -651,7 +652,7 @@ static void paint_away(void)
         return;
     }
     s_paints++;
-    pharos_hud_create();
+    face_begin();
     theme_sync();
     batt_apply();
     const uint64_t now = (uint64_t)esp_timer_get_time();
@@ -708,7 +709,7 @@ static void paint_quick(void)
         return;
     }
     s_paints++;
-    pharos_hud_create();
+    face_begin();
     theme_sync();
     batt_apply();
     static char v_bright[8], n_bright[20], n_sound[24], v_keeper[16], sum[40];

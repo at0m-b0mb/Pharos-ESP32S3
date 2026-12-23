@@ -436,7 +436,16 @@ void pharos_hud_splash(const char *version, bool fence_clean);
 #define PHAROS_HUD_FX_GLANCE 0x08u /* the keeper looking where it went    */
 #define PHAROS_HUD_FX_FLOAT  0x10u /* the keeper's slow float             */
 #define PHAROS_HUD_FX_DIP    0x20u /* pages changing in the dark          */
+#define PHAROS_HUD_FX_GLIDE  0x40u /* a page's heading settling in        */
 void pharos_hud_fx_off(uint32_t mask);
+
+/* Which way the page change about to be painted went: below zero is back
+ * (out of a page, or to the place before), above zero is on (into a page,
+ * or to the place after), zero is nowhere. The next page painted lets its
+ * heading settle in from that side (ph_glide_at) and the note is used up.
+ * Touches no widget, so it needs no display lock. An alert that puts itself
+ * in front says nothing here, and cuts in. */
+void pharos_hud_travel(int dir);
 /* The hold ring, to look at: a height (ph_hold_head), or below
  * zero to play it through. The caller holds the display lock. */
 void pharos_hud_hold_show(int v);

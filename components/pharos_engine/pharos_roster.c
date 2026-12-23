@@ -209,23 +209,52 @@ static rd_device_t *find(rd_roster_t *r, const uint8_t mac[6])
     return NULL;
 }
 
+/* WHO MAKES WAY WHEN THE TABLE IS FULL.
+ *
+ * It used to be whoever had been silent longest, whatever it was. In a
+ * crowd that is the wrong answer: a camera that speaks every twenty
+ * seconds, or a router on a channel the receiver has hopped away from, is
+ * "the stalest" for as long as it takes sixty-four phones to walk past -
+ * and it came back as a stranger, first seen "now", with its model string
+ * and everything counted about it gone.
+ *
+ * A private address that has said nothing about itself is the one thing
+ * here that is cheap to lose: it will be a different address in a quarter
+ * of an hour anyway. Those make way first. Anything with a maker's
+ * address, a name, a model, a static address, an access point, or the
+ * shape of a camera is worth keeping, and gives up its row only when
+ * nothing cheaper is left - stalest first, as before. A row whose owner
+ * has gone (RD_STALE_US) is given up before any of them. */
+static unsigned keep_worth(const rd_device_t *d)
+{
+    const bool passing = d->randomised_mac && !d->static_addr && d->name[0] == '\0' &&
+                         d->model[0] == '\0' && d->klass != RD_ACCESS_POINT &&
+                         d->klass != RD_ROUTER && !(d->exposure & RD_EXP_STREAMING);
+    return passing ? 0u : 1u;
+}
+
 static rd_device_t *admit(rd_roster_t *r, const uint8_t mac[6], uint64_t t_us)
 {
     rd_device_t *d = find(r, mac);
     if (d) {
         return d;
     }
-    /* Reuse a free slot, or the stalest occupied one - a full table should
-     * drop what has not been heard in longest, not refuse the newcomer. */
+    /* Reuse a free slot, or make way - a full table should give up what
+     * costs least to lose, not refuse the newcomer. See keep_worth(). */
     unsigned pick = r->n;
     if (r->n < PR_ROSTER_MAX) {
         r->n++;
     } else {
-        uint64_t oldest = t_us;
+        unsigned pick_key = 0;
         pick = 0;
         for (unsigned i = 0; i < PR_ROSTER_MAX; i++) {
-            if (r->dev[i].last_us <= oldest) {
-                oldest = r->dev[i].last_us;
+            const rd_device_t *c = &r->dev[i];
+            const bool gone = !c->in_use ||
+                              (t_us > c->last_us && t_us - c->last_us > RD_STALE_US);
+            const unsigned key = gone ? 0u : 1u + keep_worth(c);
+            if (i == 0 || key < pick_key ||
+                (key == pick_key && c->last_us <= r->dev[pick].last_us)) {
+                pick_key = key;
                 pick = i;
             }
         }

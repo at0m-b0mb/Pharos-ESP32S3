@@ -63,6 +63,98 @@ static void net_note(ph_net_t *tab, unsigned *n, const uint8_t *bssid, uint64_t 
     e->us = t_us;
 }
 
+/* Is anything on the table about this network: a conversation, or a
+ * disconnect it addressed to everybody? */
+static bool net_in_play(const ph_state_t *s, const uint8_t *bssid)
+{
+    for (unsigned i = 0; i < s->n; i++) {
+        if (s->pairs[i].in_use && mac_eq(s->pairs[i].bssid, bssid)) {
+            return true;
+        }
+    }
+    return net_find(s->all_off, s->all_off_n, bssid) != NULL;
+}
+
+/* WHAT A NETWORK SAID ABOUT ITSELF, kept through a crowd.
+ *
+ * These tables hold eight, and every network in range beacons ten times a
+ * second: in a block of flats, or under a flood of made-up networks, a
+ * table that gave up its oldest entry turned over many times between two
+ * beacons of the one network the verdict is about. Then forged beacons in
+ * a victim's name were the only word left about it (the discount, bought),
+ * and a network that really requires protection lost the discount it is
+ * owed.
+ *
+ * So a network there is something on the table about keeps its place, and
+ * the crowd turns over among itself: a full table gives up the oldest entry
+ * of a network nothing is known about, and only a network in play may take
+ * the place of another that is. */
+static void net_note_kept(const ph_state_t *s, ph_net_t *tab, unsigned *n,
+                          const uint8_t *bssid, uint64_t t_us)
+{
+    ph_net_t *idle = NULL, *oldest = NULL;
+    for (unsigned i = 0; i < *n; i++) {
+        if (mac_eq(tab[i].bssid, bssid)) {
+            if (t_us > tab[i].us) {
+                tab[i].us = t_us;
+            }
+            return;
+        }
+        if (!oldest || tab[i].us < oldest->us) {
+            oldest = &tab[i];
+        }
+        if ((!idle || tab[i].us < idle->us) && !net_in_play(s, tab[i].bssid)) {
+            idle = &tab[i];
+        }
+    }
+    ph_net_t *e;
+    if (*n < PH_MAX_NETS) {
+        e = &tab[(*n)++];
+    } else if (idle) {
+        e = idle;
+    } else if (net_in_play(s, bssid)) {
+        e = oldest;
+    } else {
+        return;
+    }
+    memcpy(e->bssid, bssid, 6);
+    e->us = t_us;
+}
+
+/* DOES THIS NETWORK PROTECT ITS MANAGEMENT FRAMES? WHO SAYS SO?
+ *
+ * The discount for a protected network is large: forced evidence on it is
+ * cut by a third and kept under the alarm, because a forged disconnect does
+ * not work there. The engine used to learn it from any disconnect carrying
+ * element 76. It cannot check that element - the check needs the network's
+ * key - so sixteen bytes of anything on an attacker's own forged
+ * disconnects marked the victim's network protected: 64 became 41, "looks
+ * deliberate" became "normal traffic". The frames doing the damage vouched
+ * for themselves.
+ *
+ * So the network has to say it too, in its beacons, which the attacker
+ * does not send. Protected is: beacons that REQUIRE protection (then every
+ * client has it, whatever a disconnect carries); or beacons that say the
+ * network CAN, together with the element heard on a disconnect addressed
+ * to everybody. And never where beacons heard for the same network
+ * disagree - security described both with protection and without is
+ * somebody lying about it, and the discount is not given on trust.
+ *
+ * What is left: an attacker who also forges the network's beacons, in its
+ * name, with protection claimed, AND whose forgeries are the only beacons
+ * heard. The real ones are ten a second. */
+static bool net_protected(const ph_state_t *s, const uint8_t *bssid)
+{
+    if (net_find(s->mfp_not, s->mfp_not_n, bssid)) {
+        return false;
+    }
+    if (net_find(s->mfp_req, s->mfp_req_n, bssid)) {
+        return true;
+    }
+    return net_find(s->mfp_can, s->mfp_can_n, bssid) &&
+           net_find(s->mfp, s->mfp_n, bssid);
+}
+
 /* A row that was not on the table when its network disconnected everybody
  * is armed from that disconnect now - if it was inside the window, and if
  * this row has not already been through it. One disconnect explains one
@@ -244,12 +336,94 @@ void ph_turn_granted(ph_state_t *s, uint64_t now_us)
     s->ask_next_us = now_us + s->ask_backoff_us;
 }
 
+/* BACK ON THE OTHER BOX.
+ *
+ * A disconnect arms one conversation: this client with this access point.
+ * A home with a mesh, or a router and an extender, has two access points on
+ * one network, and a client knocked off one very often comes back on the
+ * other - into a conversation nothing armed. Six kicks in half a minute
+ * against such a home, six handshakes taken, read "normal traffic, nothing
+ * forcing them".
+ *
+ * So the arming follows the CLIENT: a row with no fresh disconnect of its
+ * own takes one from the same client's row with another access point, and
+ * that row gives it up - one disconnect still explains one handshake.
+ *
+ * Only a disconnect sent in the ACCESS POINT'S name. The client's own
+ * goodbye, then a join next door, is a phone walking through the house. And
+ * not one addressed to everybody: a mesh node restarting says that, and its
+ * clients all move to the other node, and nobody did anything to them. An
+ * attacker who disconnects everybody on one box of a two-box home and takes
+ * the handshakes on the other is therefore still missed.
+ *
+ * It does not ask whether the two are one network. Knocked off by name and
+ * shaking hands elsewhere inside three seconds is the same event whichever
+ * it is, and a router that steers a client to its other box does it minutes
+ * apart, which PH_FORCE_BURST_US already tells from this. */
+static void arm_from_sibling(ph_state_t *s, ph_pair_t *p, uint64_t t_us)
+{
+    if (p->deauth_armed && t_us >= p->last_deauth_us &&
+        (t_us - p->last_deauth_us) <= PH_FORCE_WINDOW_US) {
+        return; /* it has its own */
+    }
+    for (unsigned i = 0; i < s->n; i++) {
+        ph_pair_t *q = &s->pairs[i];
+        if (q == p || !q->in_use || !q->deauth_armed || !q->armed_by_ap ||
+            !mac_eq(q->client, p->client)) {
+            continue;
+        }
+        if (t_us >= q->last_deauth_us &&
+            (t_us - q->last_deauth_us) <= PH_FORCE_WINDOW_US) {
+            p->deauth_armed = true;
+            p->armed_by_all = false;
+            p->armed_by_ap = true;
+            p->last_deauth_us = q->last_deauth_us;
+            q->deauth_armed = false;
+            return;
+        }
+    }
+}
+
+/* THE KEY FITS.
+ *
+ * Two things only a client holding the right key does: its handshake goes
+ * as far as message 3, and it sends protected data. A device with an old
+ * password does neither, ever - which is the whole of what makes it a
+ * failing join. So whatever was credited to this client up to now is of a
+ * client that can join: it is `proven`, and three message 1s cannot take
+ * it back. And a client seen holding the key is not, at this moment,
+ * failing to join. See PH_FAILING_RUN. */
+static void key_fits(ph_pair_t *p)
+{
+    p->proven = p->forced;
+    p->failing_us = 0;
+}
+
 void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
 {
     if (!s || !f) {
         return;
     }
-    if (f->flags & PHAROS_DOT11_F_MFP_SEEN) {
+    /* WHAT THE NETWORK SAYS ABOUT ITSELF, in its own beacons: that it can
+     * protect management frames, that it requires it, or - security
+     * described and neither bit set - that it does not. See net_protected(). */
+    if (f->type == PHAROS_FT_MGMT &&
+        (f->subtype == PHAROS_ST_BEACON || f->subtype == PHAROS_ST_PROBE_RESP) &&
+        (f->rsn_flags & PHAROS_RSN_F_PRESENT)) {
+        if (f->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) {
+            net_note_kept(s, s->mfp_req, &s->mfp_req_n, f->a3, t_us);
+        }
+        if (f->rsn_flags & (PHAROS_RSN_F_MFP_CAPABLE | PHAROS_RSN_F_MFP_REQUIRED)) {
+            net_note_kept(s, s->mfp_can, &s->mfp_can_n, f->a3, t_us);
+        } else {
+            net_note_kept(s, s->mfp_not, &s->mfp_not_n, f->a3, t_us);
+        }
+    }
+    /* The element itself, on a disconnect addressed to a GROUP: the only
+     * place the standard puts it. One addressed to a single client is
+     * protected by encryption and carries no such element, so an element
+     * there is somebody's decoration. */
+    if ((f->flags & PHAROS_DOT11_F_MFP_SEEN) && (f->a1[0] & 1u)) {
         /* Of THIS network, and of no other: see PH_MAX_NETS. */
         net_note(s->mfp, &s->mfp_n, f->a3, t_us);
     }
@@ -267,6 +441,7 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
                     s->pairs[i].last_deauth_us = t_us;
                     s->pairs[i].deauth_armed = true;
                     s->pairs[i].armed_by_all = true;
+                    s->pairs[i].armed_by_ap = false; /* see arm_from_sibling() */
                     s->pairs[i].m1_run = 0;
                     s->pairs[i].last_us = t_us;
                 }
@@ -285,6 +460,9 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
             p->last_deauth_us = t_us;
             p->deauth_armed = true;
             p->armed_by_all = false;
+            /* Said in the access point's name, or the client's own
+             * goodbye? See arm_from_sibling(). */
+            p->armed_by_ap = mac_eq(f->a2, f->a3);
             /* A disconnect ends a run of repeated message 1s: the next one
              * is a new attempt, not the access point retrying. */
             p->m1_run = 0;
@@ -316,6 +494,7 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
              * receiver that either stayed to listen or did not. */
             ap->approach = PH_APPROACH_WAITING;
             arm_from_all(s, ap, t_us);
+            arm_from_sibling(s, ap, t_us);
             /* Knocked off and straight back: the half of a forced capture a
              * receiver without data frames can see. Not consumed - the
              * handshake, if it is heard, still claims the disconnect. */
@@ -346,6 +525,13 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
                 q->approach = PH_APPROACH_USED;
                 q->last_us = t_us;
             }
+            /* Protected, so sent with the key. Not asked of a frame that
+             * needs none: a client failing to join chatters too. */
+            if (q->in_use && (f->flags & PHAROS_DOT11_F_PROTECTED) &&
+                mac_eq(q->client, f->a2) &&
+                (mac_eq(q->bssid, f->a1) || mac_eq(q->bssid, f->a3))) {
+                key_fits(q);
+            }
         }
     }
 
@@ -366,11 +552,20 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
 
     if (f->eapol == 1) {
         arm_from_all(s, p, t_us);
+        arm_from_sibling(s, p, t_us);
         /* The access point repeating itself? Counted before this message 1
          * replaces the time of the last. */
         const bool repeat = p->m1 && t_us >= p->last_m1_us &&
                             (t_us - p->last_m1_us) <= PH_M1_RETRY_US;
-        p->m1_run = (uint8_t)(repeat ? (p->m1_run < 255u ? p->m1_run + 1u : 255u) : 1u);
+        /* ...and not the RADIO repeating itself. A frame that was not
+         * acknowledged is sent again within milliseconds, marked as a
+         * resend: that is one message 1 heard twice, and beside somebody
+         * flooding disconnects acknowledgements are exactly what is lost.
+         * The access point's own retry is a new frame and is not marked. */
+        const bool resend = repeat && (f->flags & PHAROS_DOT11_F_RETRY) && p->m1_run;
+        if (!resend) {
+            p->m1_run = (uint8_t)(repeat ? (p->m1_run < 255u ? p->m1_run + 1u : 255u) : 1u);
+        }
         p->m1++;
         s->handshakes++; /* into the current period: ph_settle() rolls them */
         if (t_us > s->last_hs_us) {
@@ -399,6 +594,7 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
                 t_us - p->last_forced_us > PH_FORCE_BURST_US) {
                 p->forced = 0;
                 p->forced_shared = 0;
+                p->proven = 0;
             }
             p->forced++;
             /* Not the first back after a disconnect addressed to everybody:
@@ -420,11 +616,23 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
          * are the access point giving up on a join, not somebody collecting
          * a handshake - and what was credited before the repeats showed it
          * is taken back. */
+        /* BUT NOT WHAT WAS PROVEN. Message 1 carries no proof of who sent
+         * it: anybody can send three in the access point's name, three
+         * seconds apart, and nine captures heard in full became none - 70
+         * to 32 - with the next minute of them free as well. Cycles of a
+         * client since seen to hold the key stand (see key_fits()); the
+         * ones nothing vouches for are what a failing join explains. */
         if (p->m1_run >= PH_FAILING_RUN) {
             p->failing_us = t_us;
-            p->forced = 0;
-            p->forced_shared = 0;
-            p->rejoin = 0;
+            if (p->forced > p->proven) {
+                p->forced = p->proven;
+            }
+            if (p->forced_shared > p->forced) {
+                p->forced_shared = p->forced;
+            }
+            if (!p->proven) {
+                p->rejoin = 0;
+            }
         }
     } else if (f->eapol == 2) {
         p->m2++;
@@ -436,6 +644,7 @@ void ph_observe(ph_state_t *s, const pharos_ev_dot11_t *f, uint64_t t_us)
         /* Message 3 or 4: the handshake is going through, so the message 1
          * before it was not a retry of anything. */
         p->m1_run = 0;
+        key_fits(p);
     }
 }
 
@@ -541,6 +750,7 @@ void ph_settle(ph_state_t *s, uint64_t now_us)
         if (q->forced && older_than(now_us, q->last_forced_us, PH_EVIDENCE_US)) {
             q->forced = 0;
             q->forced_shared = 0;
+            q->proven = 0;
         }
         if (q->pmkid_orphan && older_than(now_us, q->last_orphan_us, PH_EVIDENCE_US)) {
             q->pmkid_orphan = 0;
@@ -605,6 +815,9 @@ void ph_settle(ph_state_t *s, uint64_t now_us)
      * everybody is only ever consulted inside PH_FORCE_WINDOW_US of its
      * own stamp, by the frame that asks.) */
     net_expire(s->mfp, &s->mfp_n, now_us, PH_SAMPLE_US);
+    net_expire(s->mfp_can, &s->mfp_can_n, now_us, PH_SAMPLE_US);
+    net_expire(s->mfp_req, &s->mfp_req_n, now_us, PH_SAMPLE_US);
+    net_expire(s->mfp_not, &s->mfp_not_n, now_us, PH_SAMPLE_US);
 }
 
 uint8_t ph_ceiling(const ph_context_t *ctx)
@@ -776,6 +989,7 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
      * were on a network that has shown no 802.11w. `spread` is the clients
      * a pattern can be read from. See PH_MAX_NETS. */
     uint32_t worst_forced = 0, drops = 0, drops_open = 0, spread = 0;
+    unsigned whole_visits = 0;
     for (unsigned i = 0; i < s->n; i++) {
         const ph_pair_t *p = &s->pairs[i];
         if (!p->in_use) {
@@ -786,6 +1000,14 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
             out->failing_joins++;
         }
         out->pmkid_orphans += p->pmkid_orphan;
+        /* Both halves of the clientless attack in ONE conversation: it
+         * asked to join, the request it drew was never answered, and the
+         * join was never used. See the PMKID family below. */
+        if (p->pmkid_orphan && p->approach == PH_APPROACH_UNUSED &&
+            p->last_orphan_us >= p->assoc_us &&
+            (p->last_orphan_us - p->assoc_us) <= PH_USE_LISTEN_US) {
+            whole_visits++;
+        }
         out->assoc_reqs += p->assoc_req;
         out->rejoins += p->rejoin;
         if (p->approach == PH_APPROACH_UNUSED) {
@@ -807,7 +1029,7 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
             if (own || p->forced >= 2u) {
                 spread++;
             }
-            if (ctx->mfp_required || net_find(s->mfp, s->mfp_n, p->bssid)) {
+            if (ctx->mfp_required || net_protected(s, p->bssid)) {
                 out->notes |= PH_NOTE_MFP;
             } else {
                 drops_open += own;
@@ -872,6 +1094,24 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
         /* 46 clears SUSPECTED at 45 - the weight the single orphan used to
          * carry, now requiring the repetition the header always promised. */
         score += 46 + clamp_u32((out->pmkid_orphans - 2u) * 8u, 0, 20);
+    } else if (whole_visits) {
+        /* ...OR THE WHOLE OF IT, ONCE.
+         *
+         * The attack takes one visit per network: a radio asks to join, is
+         * sent message 1 with the PMKID in it, and has what it came for. An
+         * unused join scored 8 and an unfinished request 10, and the two
+         * halves of the SAME conversation were added like any two Tuesdays:
+         * the complete attack, heard from start to finish by a receiver
+         * standing on its channel, read 22 and "routine when a phone roams".
+         *
+         * It is not two weak things. A lone unfinished request is a roam
+         * whose message 2 this receiver dropped - and then the client
+         * carries on talking. A lone unused join is a wrong password - and
+         * then message 1 was answered. A real client sent message 1 answers
+         * it; this one asked for it and did not. Once is a finding, and one
+         * conversation is one reason: it cannot reach the top band. */
+        out->families |= PH_FAM_PMKID;
+        score += 46;
     } else if (out->pmkid_orphans == 1) {
         /* Worth a couple of points - it is the right SHAPE - but nowhere near
          * a band that says somebody is collecting your handshakes. */
@@ -956,7 +1196,22 @@ void ph_evaluate(const ph_state_t *s, const ph_context_t *ctx, ph_verdict_t *out
      * argument built from an ordering plus a repetition; a single signal is a
      * coincidence waiting to be explained. */
     const unsigned fams = popcount8(out->families);
-    if (fams <= 1 && score > 62) {
+    /* AND ONE COUNT READ THREE WAYS IS ONE REASON.
+     *
+     * Forced, repeat and breadth are all the forced-cycle count: how many
+     * in all, the most on one client, across how many clients. Counted as
+     * three families, one client knocked off and back five times in a
+     * minute lit two of them by itself and read HARVEST LIKELY 72 - "treat
+     * the passphrase as exposed" - which is also one laptop with a bad
+     * driver and an access point that keeps dropping it. They are a second
+     * reason only when more than one client was picked out; otherwise it
+     * takes a reason of another kind beside them. */
+    const uint8_t of_forced = PH_FAM_FORCED | PH_FAM_REPEAT | PH_FAM_BREADTH;
+    unsigned reasons = popcount8((uint8_t)(out->families & (uint8_t)~of_forced));
+    if (out->families & of_forced) {
+        reasons += (spread >= 2u) ? 2u : 1u;
+    }
+    if (reasons <= 1 && score > 62) {
         score = 62;
     }
     if (fams == 0 && score > 44) {
