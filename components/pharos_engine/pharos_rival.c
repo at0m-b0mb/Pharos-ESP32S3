@@ -1529,28 +1529,435 @@ static uint8_t kind_weight(prv_kind_t k)
     }
 }
 
-void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
+/* A flood holds for a while after its last advertisement (PRV_FLOOD_HOLD_US),
+ * on the hearing clock. */
+static bool flood_holding(const prv_state_t *s, uint64_t h_now)
 {
-    /* MEASURED FIRST, BECAUSE IT CHANGES WHAT THE NAMES MEAN.
-     *
-     * The device loop below identifies hardware by announced name, and during
-     * a rotation flood those names belong to the attacker. So whether a flood
-     * is in view has to be known before any identification is trusted, not
-     * after - which is where this test originally sat. */
-    int8_t coh_at = 0;
-    unsigned coh_tight = 0;
-    bool flood_in_view = false;
+    return s->coh_flood_us && h_now >= s->coh_flood_us &&
+           (h_now - s->coh_flood_us) < PRV_FLOOD_HOLD_US;
+}
+
+/* FLOOD DEBRIS IS NOT A DEVICE.
+ *
+ * A rotation flood advertises whatever names its author chose, and one
+ * of the four measured here was "Flipper". Aggregated by name, that
+ * became a confident "Flipper Zero present, 245 addresses" - an
+ * identification manufactured by the attack itself, while the
+ * operator's real Flipper was not advertising at all. A genuine
+ * device does not wear two hundred addresses.
+ *
+ * Asked only while a flood is in view, and by both the count and the list:
+ * one rule, so the two cannot disagree. */
+static bool flood_debris(const prv_device_t *d)
+{
+    return d->addresses >= PRV_COHERE_NAMES &&
+           (uint32_t)d->sightings * PRV_STEADY_DEN <
+               (uint32_t)d->addresses * PRV_STEADY_NUM;
+}
+
+/* MEASURED FIRST, BECAUSE IT CHANGES WHAT THE NAMES MEAN.
+ *
+ * find_tools() identifies hardware by announced name, and during
+ * a rotation flood those names belong to the attacker. So whether a flood
+ * is in view has to be known before any identification is trusted, not
+ * after - which is where this test originally sat. */
+typedef struct {
+    const prv_state_t *s;
+    uint64_t now_us;   /* the wall clock: how long ago it was heard */
+    uint64_t h_now;    /* time HEARD: what the spam windows run on  */
+    bool flood;        /* one radio is wearing many addresses       */
+    unsigned tight;    /* how many, at one signal level             */
+    int8_t tight_rssi; /* and that level                            */
+} prv_look_t;
+
+static prv_look_t look_at(const prv_state_t *s, uint64_t now_us)
+{
+    prv_look_t l = { .s = s, .now_us = now_us };
     /* The spam windows are read on the clock they were written on: time
      * heard, not wall time. See PRV_HEAR_FULL. Device ages below stay on
      * the wall clock - how long ago something was heard is a wall fact. */
-    const uint64_t h_now = s ? prv_heard_at(s, now_us) : now_us;
-    if (s) {
-        coh_tight = cohere_peak(s, h_now, &coh_at);
-        flood_in_view = s->coh_flood_us &&
-                        (h_now >= s->coh_flood_us) &&
-                        (h_now - s->coh_flood_us) < PRV_FLOOD_HOLD_US;
+    l.h_now = prv_heard_at(s, now_us);
+    l.tight = cohere_peak(s, l.h_now, &l.tight_rssi);
+    l.flood = flood_holding(s, l.h_now);
+    return l;
+}
+
+/* Is this moment, on the hearing clock, still inside the spam window? */
+static bool in_spam_window(const prv_look_t *l, uint64_t h_us)
+{
+    return l->h_now >= h_us && l->h_now - h_us <= PRV_SPAM_WINDOW_US;
+}
+
+/* ---- which tools are here ---- */
+
+/* Count KINDS, and separately how many addresses they were heard from.
+ * Reporting the address count as a device count is what put twenty-four
+ * Flippers on the screen. */
+static void count_kind(const prv_device_t *d, prv_verdict_t *out)
+{
+    out->n_devices++;
+    out->n_addresses = (uint16_t)(out->n_addresses + d->addresses);
+    if (d->kind == PRV_KIND_FLIPPER) {
+        out->n_flipper++;
+    }
+    if (d->kind == PRV_KIND_PWNAGOTCHI) {
+        out->n_pwnagotchi++;
+    }
+    if (!d->ble) {
+        out->n_wifi_tools++;
+    }
+}
+
+static void name_worst(const prv_look_t *l, const prv_device_t *d,
+                       prv_verdict_t *out)
+{
+    out->worst_kind = d->kind;
+    memcpy(out->worst_addr, d->addr, 6);
+    snprintf(out->worst_name, sizeof(out->worst_name), "%s", d->name);
+    out->worst_rssi = d->best_rssi;
+    out->worst_addresses = d->addresses;
+    out->worst_age_s = (uint32_t)((l->now_us > d->last_us)
+                                      ? (l->now_us - d->last_us) / 1000000ull
+                                      : 0ull);
+}
+
+/* Every tool still in the room. Returns the weight of the most capable. */
+static uint8_t find_tools(const prv_look_t *l, prv_verdict_t *out)
+{
+    uint8_t best = 0;
+    bool kind_seen[PRV_KIND_COUNT];
+    memset(kind_seen, 0, sizeof(kind_seen));
+    for (unsigned i = 0; i < l->s->n; i++) {
+        const prv_device_t *d = &l->s->dev[i];
+        if (!d->in_use) {
+            continue;
+        }
+        /* AND STILL HERE. The list below this one has always dropped hardware
+         * that stopped transmitting; this loop did not, so switching a Flipper
+         * off left the count saying 1 above a list showing nothing. A screen
+         * that contradicts itself is worse than either half alone - the
+         * operator has to decide which line to believe, and there is no way
+         * for them to tell. One staleness rule, applied in both places. */
+        if (stale_on_listen(d, listen_clock(l->s, d))) {
+            continue;
+        }
+        if (l->flood && flood_debris(d)) {
+            continue;
+        }
+        if (d->kind < PRV_KIND_COUNT && !kind_seen[d->kind]) {
+            kind_seen[d->kind] = true;
+            count_kind(d, out);
+        }
+        const uint8_t w = kind_weight(d->kind);
+        if (w > best) {
+            best = w;
+            name_worst(l, d, out);
+        }
+    }
+    /* Give the headline the steadiest name for that kind rather than whichever
+     * address happened to be loudest - see prv_device_at. */
+    if (out->worst_kind != PRV_KIND_NONE) {
+        prv_device_t top;
+        if (prv_device_at(l->s, 0, &top) && top.kind == out->worst_kind) {
+            snprintf(out->worst_name, sizeof(out->worst_name), "%s", top.name);
+            memcpy(out->worst_addr, top.addr, 6);
+            out->worst_rssi = top.best_rssi;
+        }
+    }
+    return best;
+}
+
+/* ---- what is being sent ---- */
+
+/* The advertisement flood. A Flipper running BLE spam produces a burst of
+ * addresses nobody has heard before, which no room does once it has been
+ * listened to, however full - see PRV_KNOWN_BITS. Taken as the peak
+ * second so a short burst is not averaged away. */
+static void measure_rate(const prv_look_t *l, prv_verdict_t *out)
+{
+    /* ONLY SLOTS STILL INSIDE THE WINDOW. The ring clears the slot it moves
+     * into, and it only moves when an advertisement arrives - so when BLE
+     * goes quiet the rest of the ring keeps whatever filled it. Read
+     * without this check, one burst latched a spam alarm permanently. */
+    const uint32_t now_sec = (uint32_t)(l->h_now / 1000000ull);
+    for (unsigned i = 0; i < 8; i++) {
+        if (l->s->adv_distinct[i] == 0u || l->s->adv_slot_sec[i] > now_sec) {
+            continue; /* never used, or a clock that went backwards */
+        }
+        if (now_sec - l->s->adv_slot_sec[i] >= 8u) {
+            continue; /* older than the ring is wide */
+        }
+        if (l->s->adv_distinct[i] > out->peak_new_per_s) {
+            out->peak_new_per_s = l->s->adv_distinct[i];
+        }
+    }
+}
+
+/* How many different products are being announced. Count only what is still
+ * INSIDE the window: expiring per model rather than clearing the table is
+ * what stops the reading oscillating. */
+static void count_models(const prv_look_t *l, prv_verdict_t *out)
+{
+    for (uint8_t k = 0; k < l->s->pair_n_models; k++) {
+        if (in_spam_window(l, l->s->pair_model_us[k])) {
+            out->pair_models++;
+        }
+    }
+}
+
+/* First heard inside the window, this turn, and DROPPED: quiet for a second.
+ * See PRV_CHURN_QUIET_US. */
+static bool addr_dropped(const prv_look_t *l, uint8_t k)
+{
+    const prv_state_t *s = l->s;
+    return s->pair_addr_h[k] && in_spam_window(l, s->pair_addr_first_us[k]) &&
+           s->pair_addr_first_us[k] >= s->pair_floor_us &&
+           l->h_now >= s->pair_addr_us[k] &&
+           l->h_now - s->pair_addr_us[k] >= PRV_CHURN_QUIET_US;
+}
+
+/* How many different addresses carried those payloads, expiring the same way.
+ * This is the half that sees single-payload spam.
+ *
+ * FRESH addresses only: ones first heard inside the window. Real
+ * accessories keep an address for minutes, so after the first few
+ * seconds a crowded office contributes none; a spammer draws a new
+ * one per advertisement and contributes all of them. Sixteen
+ * phones in an office read as address-churn spam before this.
+ *
+ * ...and heard only a few times since: a churned address is used
+ * once or twice and dropped, a device keeps sending from its own.
+ * (At the engine's start every device in a cafe is first heard at
+ * once; this is what keeps that from reading as churn.) */
+static void count_churn(const prv_look_t *l, prv_verdict_t *out)
+{
+    for (uint8_t k = 0; k < l->s->pair_n_addrs; k++) {
+        if (addr_dropped(l, k) && l->s->pair_addr_cnt[k] <= 3u) {
+            out->pair_addrs++;
+        }
+    }
+}
+
+/* WHICH MODELS CAME FROM A SENDER NO ACCESSORY BEHAVES LIKE - see
+ * PRV_SPAM_MODELS. One bit per code, so a model both switched to
+ * and sent from a thrown-away address is still one model. */
+static void count_fakes(const prv_look_t *l, prv_verdict_t *out)
+{
+    const prv_state_t *s = l->s;
+    uint8_t odd[32];
+    memset(odd, 0, sizeof(odd));
+    for (uint8_t k = 0; k < s->pair_n_models; k++) {
+        if (s->pair_model_odd_us[k] && in_spam_window(l, s->pair_model_odd_us[k])) {
+            odd[s->pair_models[k] >> 3] |= (uint8_t)(1u << (s->pair_models[k] & 7u));
+        }
+    }
+    for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
+        /* For the model it carried, how LONG it was used is the test,
+         * not how often: a tool that holds each address for a third of
+         * a second is heard on it a dozen times. */
+        if (addr_dropped(l, k) && s->pair_addr_us[k] >= s->pair_addr_first_us[k] &&
+            s->pair_addr_us[k] - s->pair_addr_first_us[k] <= PRV_CHURN_QUIET_US) {
+            odd[s->pair_addr_code[k] >> 3] |=
+                (uint8_t)(1u << (s->pair_addr_code[k] & 7u));
+        }
+    }
+    for (unsigned b = 0; b < sizeof(odd) * 8u; b++) {
+        if (odd[b >> 3] & (1u << (b & 7u))) {
+            out->pair_fakes++;
+        }
+    }
+}
+
+/* How many pairing prompts in the window, whoever sent them. */
+static void count_prompts(const prv_look_t *l, prv_verdict_t *out)
+{
+    const uint32_t now_sec = (uint32_t)(l->h_now / 1000000ull);
+    const uint32_t win_s = (uint32_t)(PRV_SPAM_WINDOW_US / 1000000ull);
+    for (uint8_t k = 0; k < 8; k++) {
+        if (l->s->pair_adv_cnt[k] == 0 || l->s->pair_adv_sec[k] > now_sec) {
+            continue;
+        }
+        if (now_sec - l->s->pair_adv_sec[k] < win_s) {
+            out->pair_advs += l->s->pair_adv_cnt[k];
+        }
+    }
+}
+
+/* One address's rate, expressed over the window the threshold names. */
+static uint32_t address_rate(const prv_look_t *l, uint16_t hear_permil, uint8_t k)
+{
+    const prv_state_t *s = l->s;
+    if (hear_permil >= PRV_HEAR_FULL) {
+        return ((uint32_t)s->pair_addr_rate[k] *
+                (uint32_t)(PRV_SPAM_WINDOW_US / 1000000ull)) / 10u;
+    }
+    /* Only overhearing: the count, slid across this window and the one before
+     * it. See pair_addr_prev. */
+    const uint64_t age = (l->h_now >= s->pair_addr_win_us[k])
+                             ? l->h_now - s->pair_addr_win_us[k] : 0ull;
+    if (age < PRV_SPAM_WINDOW_US) {
+        return s->pair_addr_cnt[k] +
+               (uint32_t)(((uint64_t)s->pair_addr_prev[k] *
+                           (PRV_SPAM_WINDOW_US - age)) / PRV_SPAM_WINDOW_US);
+    }
+    if (age < 2ull * PRV_SPAM_WINDOW_US) {
+        return (uint32_t)(((uint64_t)s->pair_addr_cnt[k] *
+                           (2ull * PRV_SPAM_WINDOW_US - age)) / PRV_SPAM_WINDOW_US);
+    }
+    return 0;
+}
+
+/* The busiest single address inside the window. */
+static void find_busiest(const prv_look_t *l, prv_verdict_t *out)
+{
+    for (uint8_t k = 0; k < l->s->pair_n_addrs; k++) {
+        if (!in_spam_window(l, l->s->pair_addr_us[k])) {
+            continue;
+        }
+        const uint32_t per_win = address_rate(l, out->hear_permil, k);
+        if (per_win > out->pair_worst_addr) {
+            out->pair_worst_addr = (uint16_t)(per_win > 0xFFFFu ? 0xFFFFu : per_win);
+        }
+    }
+}
+
+/* THREE SHAPES, AND ANY OF THEM COUNTS. Diversity of payload catches the tools
+ * that cycle payloads. Diversity of address catches the ones that hammer a
+ * single payload, which the first test scores as one model and would otherwise
+ * miss entirely. The third is one address hammering, because an iOS-targeted
+ * flood varies neither of the first two and was scored QUIET while raising
+ * dialogs 22 times a second. */
+static bool is_pair_spam(const prv_verdict_t *out)
+{
+    return out->pair_advs >= PRV_SPAM_ADVS &&
+           (out->pair_fakes >= PRV_SPAM_MODELS ||
+            out->pair_addrs >= PRV_SPAM_ADDRS ||
+            out->pair_worst_addr >= PRV_SPAM_PAIR_RATE);
+}
+
+/* ---- what that is worth ---- */
+
+static uint32_t at_least(uint32_t score, uint32_t low)
+{
+    return score < low ? low : score;
+}
+
+/* The tools themselves: the most capable one, and a little for company. */
+static uint32_t score_presence(uint8_t best, prv_verdict_t *out)
+{
+    uint32_t score = best;
+    if (out->n_devices > 1) {
+        score += 6u * (out->n_devices > 3u ? 3u : (out->n_devices - 1u));
+    }
+    if (best) {
+        out->families |= PRV_FAM_PRESENT;
+    }
+    if (best >= 34u) {
+        out->families |= PRV_FAM_CAPABLE;
+    }
+    out->presence_score = (uint8_t)(score > PRV_CAP_PRESENCE_ONLY
+                                        ? PRV_CAP_PRESENCE_ONLY : score);
+    return score;
+}
+
+/* ACTIVE is the only family that justifies raising a voice, because it is the
+ * only one that is about something being DONE. The three below set it. */
+
+/* The specific one, and the better evidence: a room does not contain
+ * six different models of headphone all announcing themselves twenty
+ * times in four seconds. */
+static uint32_t score_pair_spam(uint32_t score, prv_verdict_t *out)
+{
+    out->notes |= PRV_NOTE_PAIR_SPAM;
+    out->families |= PRV_FAM_ACTIVE;
+    return at_least(score, 70u);
+}
+
+/* AN ADVERTISEMENT FLOOD IS THE BAND, NOT A CONTRIBUTION TO IT.
+ *
+ * The first version simply added points, and that was wrong for the
+ * exact case this family exists to catch: spam advertisers carry junk
+ * names, so nothing is IDENTIFIED, so `best` is zero and a genuine
+ * flood scored 30 - the same as noticing a dev board on a desk.
+ *
+ * ACTIVE means something is being run. That is the finding, whether
+ * or not the source could be named, so it sets the floor of its own
+ * band rather than nudging a total that had nothing else in it. */
+static uint32_t score_flood(uint32_t score, prv_verdict_t *out)
+{
+    out->notes |= PRV_NOTE_SPAM;
+    out->families |= PRV_FAM_ACTIVE;
+    return at_least(score + 30u, 60u);
+}
+
+/* ---- one radio wearing many addresses ----------------------------
+ *
+ * The payload-independent test. It is deliberately evaluated LAST and on
+ * its own terms: it does not need a pairing payload, a known model code,
+ * or a recognisable name, so it is the only one of these that can see a
+ * flood nobody has catalogued yet.
+ *
+ * Measured against a real name-rotation flood the other two scored it
+ * CAPABLE - "a tool is present" - while 244 addresses at one signal level
+ * sat in plain view. */
+static uint32_t score_one_radio(const prv_look_t *l, uint32_t score,
+                                prv_verdict_t *out)
+{
+    out->cohere_addrs = (uint8_t)(l->tight > 255u ? 255u : l->tight);
+    out->cohere_names = (uint8_t)cohere_live_names(l->s, l->h_now);
+    out->cohere_rssi = l->tight_rssi;
+    if (l->tight < PRV_COHERE_ADDRS) {
+        return score;
     }
 
+    /* Large enough AND a large enough share of the room. See
+     * PRV_COHERE_SHARE: the count alone fires on a crowd. */
+    const unsigned tracked = cohere_live(l->s, l->h_now);
+    if (!tracked || l->tight * 100u < tracked * PRV_COHERE_SHARE) {
+        /* Busy enough to look like a flood, too spread out to be one.
+         * Said out loud rather than dropped: refusing to answer is a
+         * different statement from finding nothing. */
+        out->notes |= PRV_NOTE_CROWDED;
+        return score;
+    }
+
+    out->notes |= PRV_NOTE_COHERENT;
+    /* Every name in view is now the attacker's to choose. */
+    out->notes |= PRV_NOTE_NAMES_FORGED;
+    out->families |= PRV_FAM_ONE_RADIO | PRV_FAM_ACTIVE;
+    score = at_least(score, 66u);
+    /* Several names from one radio is the second half of the same
+     * observation, and it is what separates a rotation flood from a
+     * single device that merely re-randomises often.
+     *
+     * THE WINDOWED COUNT, NOT THE RAW TABLE - and this one is
+     * defensive rather than a bug that was reaching anybody.
+     *
+     * The name table is a six-second window compacted only on the
+     * write path, which is what the note at coh_fresh() warns
+     * about. But cohere_expire() runs at the TOP of cohere_note(),
+     * for every advertisement, so the raw count only goes stale when
+     * BLE falls completely silent - and then the enclosing COHERENT
+     * branch does not run either, because its address count is
+     * windowed on read. I could not construct an input where the two
+     * counts differ here.
+     *
+     * It is still worth using the windowed one. out->cohere_names is
+     * cohere_live_names(s, now_us) from a few statements earlier, so
+     * this makes the note and the number printed beside it
+     * structurally incapable of disagreeing, and it removes a trap
+     * for whoever next changes when cohere_note() is called. */
+    if (out->cohere_names >= PRV_COHERE_NAMES) {
+        out->notes |= PRV_NOTE_MANY_NAMES;
+        score = at_least(score, 74u);
+    }
+    return score;
+}
+
+/* THE VERDICT: which tools are here, whether anything is being done with them,
+ * and what the two are worth together. */
+void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
+{
     if (!out) {
         return;
     }
@@ -1568,214 +1975,16 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
     }
     out->hear_permil = hear_rate(s);
 
-    uint8_t best = 0;
-    /* Count KINDS, and separately how many addresses they were heard from.
-     * Reporting the address count as a device count is what put twenty-four
-     * Flippers on the screen. */
-    bool kind_seen[PRV_KIND_COUNT];
-    memset(kind_seen, 0, sizeof(kind_seen));
-    for (unsigned i = 0; i < s->n; i++) {
-        const prv_device_t *d = &s->dev[i];
-        if (!d->in_use) {
-            continue;
-        }
-        /* AND STILL HERE. The list below this one has always dropped hardware
-         * that stopped transmitting; this loop did not, so switching a Flipper
-         * off left the count saying 1 above a list showing nothing. A screen
-         * that contradicts itself is worse than either half alone - the
-         * operator has to decide which line to believe, and there is no way
-         * for them to tell. One staleness rule, applied in both places. */
-        if (stale_on_listen(d, listen_clock(s, d))) {
-            continue;
-        }
-        /* FLOOD DEBRIS IS NOT A DEVICE.
-         *
-         * A rotation flood advertises whatever names its author chose, and one
-         * of the four measured here was "Flipper". Aggregated by name, that
-         * became a confident "Flipper Zero present, 245 addresses" - an
-         * identification manufactured by the attack itself, while the
-         * operator's real Flipper was not advertising at all. A genuine
-         * device does not wear two hundred addresses. */
-        if (flood_in_view && d->addresses >= PRV_COHERE_NAMES &&
-            (uint32_t)d->sightings * PRV_STEADY_DEN <
-                (uint32_t)d->addresses * PRV_STEADY_NUM) {
-            continue;
-        }
-        if (d->kind < PRV_KIND_COUNT && !kind_seen[d->kind]) {
-            kind_seen[d->kind] = true;
-            out->n_devices++;
-            out->n_addresses = (uint16_t)(out->n_addresses + d->addresses);
-            if (d->kind == PRV_KIND_FLIPPER) {
-                out->n_flipper++;
-            }
-            if (d->kind == PRV_KIND_PWNAGOTCHI) {
-                out->n_pwnagotchi++;
-            }
-            if (!d->ble) {
-                out->n_wifi_tools++;
-            }
-        }
-        const uint8_t w = kind_weight(d->kind);
-        if (w > best) {
-            best = w;
-            out->worst_kind = d->kind;
-            memcpy(out->worst_addr, d->addr, 6);
-            snprintf(out->worst_name, sizeof(out->worst_name), "%s", d->name);
-            out->worst_rssi = d->best_rssi;
-            out->worst_addresses = d->addresses;
-            out->worst_age_s = (uint32_t)((now_us > d->last_us)
-                                              ? (now_us - d->last_us) / 1000000ull
-                                              : 0ull);
-        }
-    }
-    /* Give the headline the steadiest name for that kind rather than whichever
-     * address happened to be loudest - see prv_device_at. */
-    if (out->worst_kind != PRV_KIND_NONE) {
-        prv_device_t top;
-        if (prv_device_at(s, 0, &top) && top.kind == out->worst_kind) {
-            snprintf(out->worst_name, sizeof(out->worst_name), "%s", top.name);
-            memcpy(out->worst_addr, top.addr, 6);
-            out->worst_rssi = top.best_rssi;
-        }
-    }
-
-    /* The advertisement flood. A Flipper running BLE spam produces a burst of
-     * addresses nobody has heard before, which no room does once it has been
-     * listened to, however full - see PRV_KNOWN_BITS. Taken as the peak
-     * second so a short burst is not averaged away. */
-    {
-        /* ONLY SLOTS STILL INSIDE THE WINDOW. The ring clears the slot it moves
-         * into, and it only moves when an advertisement arrives - so when BLE
-         * goes quiet the rest of the ring keeps whatever filled it. Read
-         * without this check, one burst latched a spam alarm permanently. */
-        const uint32_t now_sec = (uint32_t)(h_now / 1000000ull);
-        for (unsigned i = 0; i < 8; i++) {
-            if (s->adv_distinct[i] == 0u || s->adv_slot_sec[i] > now_sec) {
-                continue; /* never used, or a clock that went backwards */
-            }
-            if (now_sec - s->adv_slot_sec[i] >= 8u) {
-                continue; /* older than the ring is wide */
-            }
-            if (s->adv_distinct[i] > out->peak_new_per_s) {
-                out->peak_new_per_s = s->adv_distinct[i];
-            }
-        }
-    }
-    /* Count only what is still INSIDE the window. Expiring per model rather
-     * than clearing the table is what stops the reading oscillating. */
-    {
-        const uint32_t now_sec = (uint32_t)(h_now / 1000000ull);
-        for (uint8_t k = 0; k < s->pair_n_models; k++) {
-            if (h_now >= s->pair_model_us[k] &&
-                h_now - s->pair_model_us[k] <= PRV_SPAM_WINDOW_US) {
-                out->pair_models++;
-            }
-        }
-        /* And how many different addresses carried those payloads, expiring
-         * the same way. This is the half that sees single-payload spam. */
-        /* FRESH addresses only: ones first heard inside the window. Real
-         * accessories keep an address for minutes, so after the first few
-         * seconds a crowded office contributes none; a spammer draws a new
-         * one per advertisement and contributes all of them. Sixteen
-         * phones in an office read as address-churn spam before this. */
-        /* ...and heard only a few times since: a churned address is used
-         * once or twice and dropped, a device keeps sending from its own.
-         * (At the engine's start every device in a cafe is first heard at
-         * once; this is what keeps that from reading as churn.) */
-        /* WHICH MODELS CAME FROM A SENDER NO ACCESSORY BEHAVES LIKE - see
-         * PRV_SPAM_MODELS. One bit per code, so a model both switched to
-         * and sent from a thrown-away address is still one model. */
-        uint8_t odd[32];
-        memset(odd, 0, sizeof(odd));
-        for (uint8_t k = 0; k < s->pair_n_models; k++) {
-            if (s->pair_model_odd_us[k] && h_now >= s->pair_model_odd_us[k] &&
-                h_now - s->pair_model_odd_us[k] <= PRV_SPAM_WINDOW_US) {
-                odd[s->pair_models[k] >> 3] |= (uint8_t)(1u << (s->pair_models[k] & 7u));
-            }
-        }
-        for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
-            /* First heard inside the window, this turn, and DROPPED: quiet
-             * for a second. See PRV_CHURN_QUIET_US. */
-            const bool dropped =
-                s->pair_addr_h[k] && h_now >= s->pair_addr_first_us[k] &&
-                h_now - s->pair_addr_first_us[k] <= PRV_SPAM_WINDOW_US &&
-                s->pair_addr_first_us[k] >= s->pair_floor_us &&
-                h_now >= s->pair_addr_us[k] &&
-                h_now - s->pair_addr_us[k] >= PRV_CHURN_QUIET_US;
-            if (dropped && s->pair_addr_cnt[k] <= 3u) {
-                out->pair_addrs++;
-            }
-            /* For the model it carried, how LONG it was used is the test,
-             * not how often: a tool that holds each address for a third of
-             * a second is heard on it a dozen times. */
-            if (dropped && s->pair_addr_us[k] >= s->pair_addr_first_us[k] &&
-                s->pair_addr_us[k] - s->pair_addr_first_us[k] <= PRV_CHURN_QUIET_US) {
-                odd[s->pair_addr_code[k] >> 3] |=
-                    (uint8_t)(1u << (s->pair_addr_code[k] & 7u));
-            }
-        }
-        for (unsigned b = 0; b < sizeof(odd) * 8u; b++) {
-            if (odd[b >> 3] & (1u << (b & 7u))) {
-                out->pair_fakes++;
-            }
-        }
-        const uint32_t win_s =
-            (uint32_t)(PRV_SPAM_WINDOW_US / 1000000ull);
-        for (uint8_t k = 0; k < 8; k++) {
-            if (s->pair_adv_cnt[k] == 0 || s->pair_adv_sec[k] > now_sec) {
-                continue;
-            }
-            if (now_sec - s->pair_adv_sec[k] < win_s) {
-                out->pair_advs += s->pair_adv_cnt[k];
-            }
-        }
-    }
-
-    /* Either shape counts. Diversity catches the tools that cycle payloads;
-     * address churn catches the ones that hammer a single payload, which the
-     * diversity test scores as one model and would otherwise miss entirely. */
-    /* Three shapes now. Diversity of payload, diversity of address, or sheer
-     * rate - because an iOS-targeted flood varies neither of the first two
-     * and was therefore scored QUIET while raising dialogs twenty-two times a
-     * second. */
-    /* The busiest single address inside the window. */
-    for (uint8_t k = 0; k < s->pair_n_addrs; k++) {
-        if (h_now >= s->pair_addr_us[k] &&
-            h_now - s->pair_addr_us[k] <= PRV_SPAM_WINDOW_US) {
-            /* Its rate, expressed over the window the threshold names. */
-            uint32_t per_win = ((uint32_t)s->pair_addr_rate[k] *
-                                (uint32_t)(PRV_SPAM_WINDOW_US / 1000000ull)) / 10u;
-            if (out->hear_permil < PRV_HEAR_FULL) {
-                /* Only overhearing: the count, slid across this window and
-                 * the one before it. See pair_addr_prev. */
-                const uint64_t age = (h_now >= s->pair_addr_win_us[k])
-                                         ? h_now - s->pair_addr_win_us[k] : 0ull;
-                if (age < PRV_SPAM_WINDOW_US) {
-                    per_win = s->pair_addr_cnt[k] +
-                              (uint32_t)(((uint64_t)s->pair_addr_prev[k] *
-                                          (PRV_SPAM_WINDOW_US - age)) /
-                                         PRV_SPAM_WINDOW_US);
-                } else if (age < 2ull * PRV_SPAM_WINDOW_US) {
-                    per_win = (uint32_t)(((uint64_t)s->pair_addr_cnt[k] *
-                                          (2ull * PRV_SPAM_WINDOW_US - age)) /
-                                         PRV_SPAM_WINDOW_US);
-                } else {
-                    per_win = 0;
-                }
-            }
-            if (per_win > out->pair_worst_addr) {
-                out->pair_worst_addr = (uint16_t)(per_win > 0xFFFFu ? 0xFFFFu : per_win);
-            }
-        }
-    }
-
-    /* Three shapes. Diversity of payload, diversity of address, or one
-     * address hammering - because an iOS-targeted flood varies neither of the
-     * first two and was scored QUIET while raising dialogs 22 times a second. */
-    const bool pair_spam = (out->pair_advs >= PRV_SPAM_ADVS) &&
-                           (out->pair_fakes >= PRV_SPAM_MODELS ||
-                            out->pair_addrs >= PRV_SPAM_ADDRS ||
-                            out->pair_worst_addr >= PRV_SPAM_PAIR_RATE);
+    const prv_look_t look = look_at(s, now_us);
+    const uint8_t best = find_tools(&look, out);
+    measure_rate(&look, out);
+    count_models(&look, out);
+    count_churn(&look, out);
+    count_fakes(&look, out);
+    count_prompts(&look, out);
+    find_busiest(&look, out);
+    const bool pair_spam = is_pair_spam(out);
+    const bool rate_flood = out->peak_new_per_s >= 60u;
 
     /* THE EARLY EXIT THAT MADE THE LENS BLIND.
      *
@@ -1788,125 +1997,19 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
      * returned as "nothing announced itself to this receiver" while 244
      * addresses were in view.
      *
-     * The coherence test is a fourth way, and it has to be consulted HERE
-     * rather than fifty lines further down where it used to sit. */
-    if (out->n_devices == 0 && out->peak_new_per_s < 60u && !pair_spam &&
-        !flood_in_view) {
+     * The coherence test is a fourth way, and it has to be consulted HERE. */
+    if (out->n_devices == 0 && !rate_flood && !pair_spam && !look.flood) {
         return;
     }
 
-    uint32_t score = best;
-    if (out->n_devices > 1) {
-        score += 6u * (out->n_devices > 3u ? 3u : (out->n_devices - 1u));
-    }
-    if (best) {
-        out->families |= PRV_FAM_PRESENT;
-    }
-    if (best >= 34u) {
-        out->families |= PRV_FAM_CAPABLE;
-    }
-    out->presence_score = (uint8_t)(score > PRV_CAP_PRESENCE_ONLY
-                                        ? PRV_CAP_PRESENCE_ONLY : score);
-
-    /* ACTIVE is the only family that justifies raising a voice, because it is
-     * the only one that is about something being DONE. */
+    uint32_t score = score_presence(best, out);
     if (pair_spam) {
-        /* The specific one, and the better evidence: a room does not contain
-         * six different models of headphone all announcing themselves twenty
-         * times in four seconds. */
-        out->notes |= PRV_NOTE_PAIR_SPAM;
-        out->families |= PRV_FAM_ACTIVE;
-        if (score < 70u) {
-            score = 70u;
-        }
+        score = score_pair_spam(score, out);
     }
-    if (out->peak_new_per_s >= 60u) {
-        out->notes |= PRV_NOTE_SPAM;
-        out->families |= PRV_FAM_ACTIVE;
-        score += 30u;
-        /* AN ADVERTISEMENT FLOOD IS THE BAND, NOT A CONTRIBUTION TO IT.
-         *
-         * The first version simply added points, and that was wrong for the
-         * exact case this family exists to catch: spam advertisers carry junk
-         * names, so nothing is IDENTIFIED, so `best` is zero and a genuine
-         * flood scored 30 - the same as noticing a dev board on a desk.
-         *
-         * ACTIVE means something is being run. That is the finding, whether
-         * or not the source could be named, so it sets the floor of its own
-         * band rather than nudging a total that had nothing else in it. */
-        if (score < 60u) {
-            score = 60u;
-        }
+    if (rate_flood) {
+        score = score_flood(score, out);
     }
-
-    /* ---- one radio wearing many addresses ----------------------------
-     *
-     * The payload-independent test. It is deliberately evaluated LAST and on
-     * its own terms: it does not need a pairing payload, a known model code,
-     * or a recognisable name, so it is the only one of these that can see a
-     * flood nobody has catalogued yet.
-     *
-     * Measured against a real name-rotation flood the other two scored it
-     * CAPABLE - "a tool is present" - while 244 addresses at one signal level
-     * sat in plain view. */
-    {
-        const unsigned tight = coh_tight;
-        out->cohere_addrs = (uint8_t)(tight > 255u ? 255u : tight);
-        out->cohere_names = (uint8_t)cohere_live_names(s, h_now);
-        out->cohere_rssi = coh_at;
-
-        /* Large enough AND a large enough share of the room. See
-         * PRV_COHERE_SHARE: the count alone fires on a crowd. */
-        const unsigned tracked = s ? cohere_live(s, h_now) : 0u;
-        const bool concentrated =
-            tracked && (tight * 100u >= tracked * PRV_COHERE_SHARE);
-
-        if (tight >= PRV_COHERE_ADDRS && !concentrated) {
-            /* Busy enough to look like a flood, too spread out to be one.
-             * Said out loud rather than dropped: refusing to answer is a
-             * different statement from finding nothing. */
-            out->notes |= PRV_NOTE_CROWDED;
-        }
-
-        if (tight >= PRV_COHERE_ADDRS && concentrated) {
-            out->notes |= PRV_NOTE_COHERENT;
-            /* Every name in view is now the attacker's to choose. */
-            out->notes |= PRV_NOTE_NAMES_FORGED;
-            out->families |= PRV_FAM_ONE_RADIO;
-            out->families |= PRV_FAM_ACTIVE;
-            if (score < 66u) {
-                score = 66u;
-            }
-            /* Several names from one radio is the second half of the same
-             * observation, and it is what separates a rotation flood from a
-             * single device that merely re-randomises often.
-             *
-             * THE WINDOWED COUNT, NOT THE RAW TABLE - and this one is
-             * defensive rather than a bug that was reaching anybody.
-             *
-             * The name table is a six-second window compacted only on the
-             * write path, which is what the note twenty lines above warns
-             * about. But cohere_expire() runs at the TOP of cohere_note(),
-             * for every advertisement, so the raw count only goes stale when
-             * BLE falls completely silent - and then the enclosing COHERENT
-             * branch does not run either, because its address count is
-             * windowed on read. I could not construct an input where the two
-             * counts differ here.
-             *
-             * It is still worth using the windowed one. out->cohere_names is
-             * cohere_live_names(s, now_us) from a few statements earlier, so
-             * this makes the note and the number printed beside it
-             * structurally incapable of disagreeing, and it removes a trap
-             * for whoever next changes when cohere_note() is called. */
-            if (out->cohere_names >= PRV_COHERE_NAMES) {
-                out->notes |= PRV_NOTE_MANY_NAMES;
-                if (score < 74u) {
-                    score = 74u;
-                }
-            }
-        }
-    }
-
+    score = score_one_radio(&look, score, out);
     if (score > 100u) {
         score = 100u;
     }
@@ -1918,12 +2021,7 @@ void prv_evaluate(const prv_state_t *s, uint64_t now_us, prv_verdict_t *out)
         score = PRV_CAP_PRESENCE_ONLY;
     }
     out->score = (uint8_t)score;
-
-    if (out->score >= 60)      out->band = PRV_BAND_ACTIVE;
-    else if (out->score >= 40) out->band = PRV_BAND_CAPABLE;
-    else if (out->score >= 20) out->band = PRV_BAND_NOTED;
-    else                       out->band = PRV_BAND_QUIET;
-
+    out->band = band_of(out->score);
     out->headline = prv_band_advice(out->band);
 }
 
@@ -1979,11 +2077,7 @@ bool prv_device_at_now(const prv_state_t *s, unsigned index, uint64_t now_us,
              * has to decide which line to believe and nothing tells them
              * which. One suppression rule, applied in both places - exactly
              * as the staleness rule above already is. */
-            if (s->coh_flood_us && h_now >= s->coh_flood_us &&
-                (h_now - s->coh_flood_us) < PRV_FLOOD_HOLD_US &&
-                d->addresses >= PRV_COHERE_NAMES &&
-                (uint32_t)d->sightings * PRV_STEADY_DEN <
-                    (uint32_t)d->addresses * PRV_STEADY_NUM) {
+            if (flood_holding(s, h_now) && flood_debris(d)) {
                 continue;
             }
             present = true;
