@@ -206,6 +206,12 @@ void pharos_lens_radio_down(struct pharos_lens_display *o)
              "to go home, then open this again.");
     snprintf(o->why, sizeof(o->why), "not listening");
     o->has_score = false;
+    o->score = 0;
+    o->hostile_us = 0;
+    o->hold = false;
+    o->deaf = true;
+    /* The colour of the face: something to notice. What the ring makes of
+     * it is decided by `deaf`, not by this. */
     o->has_alert = true;
     o->alert = 2;
 }

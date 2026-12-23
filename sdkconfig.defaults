@@ -116,6 +116,13 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 # --- Wi-Fi: receive path only. We never start an AP or transmit. -------
 CONFIG_ESP_WIFI_ENABLED=y
 CONFIG_ESP_WIFI_NVS_ENABLED=y
+# Transmit buffers are made when a frame is sent, and none ever is. The other
+# choice sets aside 16 of them, about 1.6 KB each, in internal RAM at
+# esp_wifi_init: 25 KB of the scarcest memory on the board for a device that
+# cannot transmit. Stated here, and checked in pharos_radio.c, because a
+# sdkconfig kept from an older build keeps the old choice whatever this file
+# says, and the bench then measures a firmware that is not the one released.
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER=y
 
 # --- BLE: observer only (transmit fence, mechanism 3) ------------------
 CONFIG_BT_ENABLED=y
@@ -238,3 +245,13 @@ CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
 # ours and lives in PSRAM, so this costs no internal DMA RAM - which is the
 # scarce thing on this board.
 CONFIG_LV_USE_SNAPSHOT=y
+
+# --- a hang is not left on the glass ------------------------------------
+# The task watchdog used to watch only the idle tasks and only print when it
+# tripped, so a UI loop or an analytics task that stopped left a device that
+# looked alive and heard nothing. The two loops now report to it
+# (pharos_ui.c, ui_lens.inc) and a trip restarts the device; `diag` says the
+# last reset was the watchdog and how many such restarts there have been.
+# Ten seconds: the slowest honest pass of either loop is a fraction of one.
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10

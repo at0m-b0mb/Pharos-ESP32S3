@@ -619,12 +619,58 @@ static void test_left_open_goes_back_on_guard(void)
      * transmitter and running a drill are things somebody is doing. */
     CHECK_EQ(ptw_left_open(false, false, "wifi.locate", lim + 1, lim), PTW_IDLE_BUSY);
     CHECK_EQ(ptw_left_open(false, false, "train.footprint", lim + 1, lim), PTW_IDLE_BUSY);
-    CHECK_EQ(ptw_left_open(false, false, "train.range", 3600 * SEC, lim), PTW_IDLE_BUSY);
+    CHECK_EQ(ptw_left_open(false, false, "wifi.locate", PTW_BUSY_LIMITS * lim, lim), PTW_IDLE_BUSY);
+    /* ...BUT NOT FOR EVER. "Busy" excused them without limit, so FIND IT
+     * left open on a desk stopped the ring until the next boot. Nobody walks
+     * toward a transmitter for ten minutes without touching the glass. */
+    CHECK_EQ(ptw_left_open(false, false, "wifi.locate", PTW_BUSY_LIMITS * lim + 1, lim),
+             PTW_IDLE_RETURN);
+    CHECK_EQ(ptw_left_open(false, false, "train.range", 3600 * SEC, lim), PTW_IDLE_RETURN);
+    CHECK_EQ(ptw_left_open(false, true, "wifi.locate", 3600 * SEC, lim), PTW_IDLE_NO);
     CHECK(ptw_left_open(false, false, "trainspotting", lim + 1, lim) == PTW_IDLE_RETURN,
           "the exemption is the training family, not a name that starts like it");
 
     /* A pause the owner chose from the ring's own row stands. */
     CHECK_EQ(ptw_left_open(false, true, "wifi.census", 3600 * SEC, lim), PTW_IDLE_NO);
+
+    /* A LEAD IS WAITING FOR THE RADIO UNDER A PAGE NOBODY IS TOUCHING.
+     *
+     * A watch that overhears the start of an attack asks the ring for a
+     * turn to judge it, and a paused ring grants none: with the System page
+     * left open, Bluetooth pairing spam was overheard, asked, and was never
+     * judged (bench, 2026-12-22 - the drill's whole length passed without
+     * an alert). Two minutes is the right wait for a page merely left open
+     * and far too long for that. With a lead waiting, the page is given up
+     * after PTW_LEAD_IDLE_US without a touch. */
+    {
+        const uint64_t lead = PTW_LEAD_IDLE_US;
+        CHECK(lead < lim, "the lead's wait is the shorter one");
+        CHECK_EQ(ptw_left_open_lead(false, false, "sys.system", lead, lim, true), PTW_IDLE_NO);
+        CHECK_EQ(ptw_left_open_lead(false, false, "sys.system", lead + 1, lim, true),
+                 PTW_IDLE_RETURN);
+        /* Somebody using the page keeps it: the touch clock is young. */
+        CHECK_EQ(ptw_left_open_lead(false, false, "sys.system", 3 * SEC, lim, true), PTW_IDLE_NO);
+        /* The twin: no lead, and it is the old rule to the microsecond. */
+        CHECK_EQ(ptw_left_open_lead(false, false, "sys.system", lead + 1, lim, false), PTW_IDLE_NO);
+        CHECK_EQ(ptw_left_open_lead(false, false, "sys.system", lim, lim, false), PTW_IDLE_NO);
+        CHECK_EQ(ptw_left_open_lead(false, false, "sys.system", lim + 1, lim, false),
+                 PTW_IDLE_RETURN);
+        /* A pause the owner chose is not ended by a lead, nor a running
+         * ring disturbed, nor an empty glass. */
+        CHECK_EQ(ptw_left_open_lead(false, true, "sys.system", 3600 * SEC, lim, true), PTW_IDLE_NO);
+        CHECK_EQ(ptw_left_open_lead(true, false, "sys.system", 3600 * SEC, lim, true), PTW_IDLE_NO);
+        CHECK_EQ(ptw_left_open_lead(false, false, NULL, 3600 * SEC, lim, true), PTW_IDLE_NO);
+        /* Walking toward a transmitter is not interrupted by a lead: it
+         * keeps the excuse it has, for as long as it has it. */
+        CHECK_EQ(ptw_left_open_lead(false, false, "wifi.locate", lead + 1, lim, true), PTW_IDLE_NO);
+        CHECK_EQ(ptw_left_open_lead(false, false, "wifi.locate", lim + 1, lim, true), PTW_IDLE_BUSY);
+        CHECK_EQ(ptw_left_open_lead(false, false, "train.range", lead + 1, lim, true), PTW_IDLE_NO);
+        CHECK_EQ(ptw_left_open_lead(false, false, "wifi.locate", PTW_BUSY_LIMITS * lim + 1, lim,
+                                    true), PTW_IDLE_RETURN);
+        /* A limit already shorter than the lead's is not lengthened. */
+        CHECK_EQ(ptw_left_open_lead(false, false, "sys.system", 5 * SEC + 1, 5 * SEC, true),
+                 PTW_IDLE_RETURN);
+    }
     CHECK_EQ(ptw_left_open(false, true, NULL, 3600 * SEC, lim), PTW_IDLE_NO);
 
     /* A ring that is running has nothing to return to, and a ring that is

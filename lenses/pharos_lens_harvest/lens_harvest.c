@@ -123,6 +123,17 @@ static volatile uint64_t s_grant_us;
  * channel always has something new on it. */
 #define HARVEST_CAMP_MAX_MS 45000u
 
+/* A RETUNE THAT FAILED IS SAID, AND TRIED AGAIN.
+ *
+ * This lens stops the receiver to camp on a channel and to go back to the
+ * sweep. When the start after the stop failed it logged a line and carried
+ * on "running" with nothing coming in, its last verdict - usually QUIET -
+ * left on the glass. Now the face says RADIO DOWN (pharos_lens_radio_down),
+ * the ring is told this is no reading, and the sweep is tried again every
+ * two seconds until it comes back. */
+static bool s_radio_down;
+static uint32_t s_down_ms;
+
 static bool harvest_rx(uint8_t camp)
 {
     pharos_scan_plan_t plan;
@@ -142,6 +153,8 @@ static bool harvest_rx(uint8_t camp)
 
 static bool harvest_start(void)
 {
+    s_radio_down = false;
+    s_down_ms = 0;
     const uint8_t hint = pharos_lens_take_channel_hint();
     s_own_camp = 0;
     s_quiet_ms = 0;
@@ -179,6 +192,7 @@ void pharos_lens_harvest_survey(void)
 
 static void harvest_stop(void)
 {
+    s_radio_down = false;
     pharos_radio_rx_stop();
     s_own_camp = 0;
     s_holding = false;
@@ -280,6 +294,17 @@ static void harvest_judge(uint64_t now_us)
 
 static void harvest_tick(uint32_t dt_ms)
 {
+    if (s_radio_down) {
+        s_down_ms += dt_ms;
+        if (s_down_ms >= 2000u) {
+            s_down_ms = 0;
+            if (harvest_rx(0)) {
+                s_radio_down = false;
+                ESP_LOGI(TAG, "the receiver is back: sweeping again");
+            }
+        }
+        return;
+    }
     if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
         return;
     }
@@ -322,6 +347,8 @@ static void harvest_tick(uint32_t dt_ms)
             s_holding = false;
             if (!harvest_rx(0)) {
                 ESP_LOGE(TAG, "the receiver would not restart its sweep");
+                s_radio_down = true;
+                s_down_ms = 0;
             }
         }
     } else if (v.ask_turn && v.want_channel) {
@@ -338,6 +365,8 @@ static void harvest_tick(uint32_t dt_ms)
                      (unsigned)s_own_camp);
         } else if (!harvest_rx(0)) {
             ESP_LOGE(TAG, "the receiver would not restart");
+            s_radio_down = true;
+            s_down_ms = 0;
         }
     }
 }
@@ -388,6 +417,10 @@ static struct pharos_bus *harvest_ingest(void) { return &s_bus; }
 
 static bool k_harvest_display(struct pharos_lens_display *o)
 {
+    if (s_radio_down) {
+        pharos_lens_radio_down(o);
+        return true;
+    }
     /* A copy under the lock: the verdict is rewritten on the analytics task
      * four times a second now, whichever lens is on the glass. */
     ph_verdict_t v;

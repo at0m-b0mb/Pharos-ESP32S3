@@ -79,7 +79,7 @@ Bluetooth is heard in the background for 10 ms in every 87 while a Wi-Fi detecto
 
 ## 2. The detectors
 
-Sixteen detectors sit on the ring. Nine are armed on first boot; the choice is yours on the **Ring** page (under **More**) and is remembered.
+Sixteen detectors sit on the ring. Nine are armed on first boot; the choice is yours on the **Ring** page (**More**, **System**, *checks I run*) and is remembered. The home page does not show sixteen of anything: it shows four lights, one per question, each lit by the worst of the armed detectors behind it.
 
 | On the device | Lens | Listens on | Armed at first boot | Warns about | Loudest it gets |
 |---|---|---|---|---|---|
@@ -106,7 +106,7 @@ Pages that are not watches and are never on the ring:
 |---|---|
 | Find a transmitter (Locate) | Walk toward a chosen transmitter: `WARMER`, `COLDER`, `STEADY`, `HERE`, `GONE QUIET`. Reports closeness, never metres; walls and bodies move the signal by 20 dB |
 | Aegis | Latches the peak of each attack stage (recon, impersonate, disrupt, harvest, drift) with its age. Bands `QUIET`, `NOTED`, `ELEVATED`, `INCIDENT`. One stage alone never scores higher here than it did on its own |
-| Survey | Running counts for the session: networks, open ones, ones without 802.11w, devices naming networks, tools seen |
+| Report (Survey) | What this place is like in plain sentences, then running counts for the session: networks, open ones, ones without 802.11w, devices naming networks, tools seen. One row opens Aegis |
 | System | Battery, region, and the transmit fence's own status |
 | Ring | Which detectors are armed, and the lap time that results |
 

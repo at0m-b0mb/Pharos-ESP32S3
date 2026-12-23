@@ -34,6 +34,16 @@
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 
+/* A receive-only device has no use for transmit buffers set aside in advance
+ * (sdkconfig.defaults says why). A sdkconfig left over from an older build
+ * keeps its own answer, so the build refuses one that disagrees. */
+#if !CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER
+#error "stale sdkconfig: Wi-Fi transmit buffers are static. Delete sdkconfig and rebuild from sdkconfig.defaults."
+#endif
+#if !CONFIG_ESP_TASK_WDT_PANIC
+#error "stale sdkconfig: a watchdog trip only prints. Delete sdkconfig and rebuild from sdkconfig.defaults."
+#endif
+
 /* WHICH ACCESS POINTS HAVE ALREADY ANNOUNCED THEIR MODEL, this capture.
  *
  * Reset when the receiver starts, and that is the whole point. It began life
@@ -83,6 +93,28 @@ static uint8_t s_sweep_next;
 static volatile bool s_thin_data;
 EXT_RAM_BSS_ATTR static pair_talk_t s_talk;
 static uint64_t s_stop_stamp_us;     /* when the receiver last went off */
+/* HOW LONG THE RECEIVER HAS LISTENED WITHOUT DECODING ONE FRAME.
+ *
+ * Listening time, not wall time: the hopper adds each visit as it closes and
+ * the receive callback puts it back to zero. A capture that starts well and
+ * then stops delivering looked exactly like a quiet room - the hopper went on
+ * hopping, the ledger went on crediting airtime, and every detector said
+ * QUIET. This is the one number that tells the two apart, and
+ * pharos_radio_health() hands it to whoever draws the front page. Two
+ * writers on one core; a lost update is put right by the next frame. */
+static volatile uint32_t s_unheard_ms;
+static volatile uint32_t s_rx_started_ms;   /* when this capture began */
+static uint32_t s_start_fail;               /* starts that failed since one worked */
+static volatile uint32_t s_refused_run;     /* retunes refused in a row            */
+static uint32_t s_revive_tried_ms;          /* the silence at the last restart     */
+static wifi_promiscuous_filter_t s_filter;  /* this capture's, for a restart       */
+
+/* THE SWEEP NOBODY ASKED FOR BY NAME. See pharos_radio_wifi_background(). */
+#define PHAROS_WIFI_BG_RING 256
+EXT_RAM_BSS_ATTR static pharos_event_t s_wifi_bg_slots[PHAROS_WIFI_BG_RING];
+static pharos_bus_t s_wifi_bg_bus;
+static bool s_wifi_bg_ready;
+static volatile bool s_wifi_bg_on;
 #endif
 
 /* Fence status, filled at init and never mutated afterwards. */
@@ -406,6 +438,15 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 
     if (!pharos_dot11_parse_header(payload, (size_t)len, &ev.u.dot11)) {
         return;
+    }
+    /* Heard: before the thinning below, because a frame nobody wanted still
+     * proves the receiver is delivering. */
+    s_unheard_ms = 0;
+    /* The driver says which channel it was on when this arrived. Counted when
+     * that is not the channel the hopper believes: a few at every hop are
+     * frames already queued, a steady stream is a retune that did not take. */
+    if (pkt->rx_ctrl.channel != s.channel) {
+        s_meter.ch_other++;
     }
     ev.u.dot11.rssi = (int8_t)pkt->rx_ctrl.rssi;
     ev.u.dot11.channel = s.channel;
@@ -845,6 +886,11 @@ static void close_visit(uint64_t now)
             s_meter.pilot_on_ms_ble[s_ble_scanning < 3u ? s_ble_scanning : 0u] += ms;
         }
     }
+    {
+        const uint32_t was = s_unheard_ms;
+        const uint32_t add = visit_us / 1000u;
+        s_unheard_ms = (was > 0xFFFFFFFFu - add) ? 0xFFFFFFFFu : was + add;
+    }
     s.channel_since_us = 0;
 }
 
@@ -853,8 +899,38 @@ static void apply_channel(uint8_t channel)
     const uint64_t now = (uint64_t)esp_timer_get_time();
     close_visit(now);
     const uint8_t was = s.channel;
-    s.channel = pharos_region_clamp_channel(channel);
-    esp_wifi_set_channel(s.channel, WIFI_SECOND_CHAN_NONE);
+    const uint8_t want = pharos_region_clamp_channel(channel);
+    /* THE RETUNE IS CHECKED, AND A REFUSED ONE EARNS NO AIRTIME.
+     *
+     * The result used to be thrown away. A driver that refused - a channel
+     * outside the country it believes it is in, or a driver that had stopped
+     * underneath us - left the receiver where it was while this function
+     * dated a new visit, the ledger credited the channel asked for, and every
+     * ceiling was computed from an even sweep of thirteen channels that was
+     * really one. Now a refusal is counted by channel, the receiver is asked
+     * where it actually is, and the visit is opened THERE; if it cannot say,
+     * no visit is opened at all and nothing is credited. */
+    const esp_err_t err = esp_wifi_set_channel(want, WIFI_SECOND_CHAN_NONE);
+    uint8_t got = want;
+    bool known = true;
+    if (err == ESP_OK) {
+        s_refused_run = 0;
+    } else {
+        s_refused_run++;
+        s_meter.sw_refused++;
+        if (want < 16u) {
+            s_meter.sw_refused_mask |= (uint16_t)(1u << want);
+        }
+        uint8_t primary = 0;
+        wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+        if (esp_wifi_get_channel(&primary, &second) == ESP_OK &&
+            primary >= PHAROS_CHAN_MIN && primary <= PHAROS_CHAN_MAX) {
+            got = primary;
+        } else {
+            known = false;
+        }
+    }
+    s.channel = got;
     {
         /* The visit is dated from when the switch RETURNED: time spent
          * retuning is not time spent listening. */
@@ -865,7 +941,7 @@ static void apply_channel(uint8_t channel)
         if (us > s_meter.sw_us_max) {
             s_meter.sw_us_max = us;
         }
-        s.channel_since_us = done;
+        s.channel_since_us = known ? done : 0u;
         if (s.channel != was || !s.arrived_us) {
             s.arrived_us = done;
         }
@@ -910,6 +986,54 @@ static void ble_background_resume(void);
  * and rx_start wipes the state only after it is clear. */
 static TaskHandle_t s_hop_task;
 
+/* THE RECEIVER HAS LISTENED TO NOTHING FOR TWENTY SECONDS: START IT AGAIN.
+ *
+ * On the hop task, which is the only one that touches the driver while a
+ * capture runs, so nothing retunes underneath this. Stop and start, the
+ * same filter and callback: about as long as a change of lens. If that
+ * cannot be done the capture is over and says so - s.running stays true for
+ * the lens that owns it, but pharos_radio_health() reports the receiver off
+ * from this moment, and the glass says NOT LISTENING. */
+static volatile bool s_rx_broken;
+/* THE BENCH'S FAULT: 1 stops frames being delivered and says nothing (the
+ * watchdog must notice and restart); 2 is a receiver that would not restart.
+ * Taken by the hop task, which is the only task allowed to touch the driver
+ * while a capture runs. Console only (`air stall`). */
+static volatile uint8_t s_bench_stall;
+
+void pharos_radio_bench_stall(bool hard)
+{
+    s_bench_stall = hard ? 2u : 1u;
+}
+
+static void revive(void)
+{
+    s_meter.revives++;
+    ESP_LOGW(TAG, "nothing heard in %u s of listening: restarting the receiver",
+             (unsigned)(s_unheard_ms / 1000u));
+    close_visit((uint64_t)esp_timer_get_time());
+    esp_wifi_set_promiscuous(false);
+    esp_wifi_stop();
+    esp_err_t err = esp_wifi_start();
+    if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
+        err = esp_wifi_set_promiscuous_filter(&s_filter);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_set_promiscuous_rx_cb(&promisc_cb);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_set_promiscuous(true);
+    }
+    if (err != ESP_OK) {
+        s_meter.revive_fail++;
+        s_rx_broken = true;
+        if (!s_stop_stamp_us) {
+            s_stop_stamp_us = (uint64_t)esp_timer_get_time();
+        }
+        ESP_LOGE(TAG, "the receiver would not restart: %s", esp_err_to_name(err));
+    }
+}
+
 static void hop_task(void *arg)
 {
     (void)arg;
@@ -918,6 +1042,35 @@ static void hop_task(void *arg)
             s_hop_alive = false;
             (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
+        }
+        if (s_bench_stall) {
+            const uint8_t how = s_bench_stall;
+            s_bench_stall = 0;
+            esp_wifi_set_promiscuous(false);
+            ESP_LOGW(TAG, "BENCH: receiver stalled on purpose (%s)",
+                     how == 2u ? "will not restart" : "silently");
+            if (how == 2u) {
+                close_visit((uint64_t)esp_timer_get_time());
+                esp_wifi_stop();
+                s_rx_broken = true;
+                s_stop_stamp_us = (uint64_t)esp_timer_get_time();
+            }
+        }
+        if (s_rx_broken) {
+            /* Nothing to retune. Wait to be stopped. */
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
+            continue;
+        }
+        {
+            const uint32_t unheard = s_unheard_ms;
+            if (unheard < s_revive_tried_ms) {
+                s_revive_tried_ms = 0; /* a frame came: a new silence */
+            }
+            if (pair_revive_due(unheard, s_revive_tried_ms)) {
+                s_revive_tried_ms = unheard ? unheard : 1u;
+                revive();
+                continue;
+            }
         }
         const pharos_scan_plan_t *p = &s.plan;
         apply_channel(p->channels[s.plan_idx]);
@@ -930,7 +1083,20 @@ static void hop_task(void *arg)
     }
 }
 
+static bool rx_start_as(const pharos_scan_plan_t *plan, pharos_bus_t *bus,
+                        pharos_caps_t caps);
+
 bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
+{
+    /* Capability gate: no lens may receive without declaring CAP_WIFI_RX,
+     * and no lens may hop without CAP_WIFI_CHAN. There is no TX bit to hold.
+     * The capabilities are the ACTIVE lens's; the one other caller is the
+     * background sweep, which answers for the listeners it runs for. */
+    return rx_start_as(plan, bus, pharos_lens_active_caps());
+}
+
+static bool rx_start_as(const pharos_scan_plan_t *plan, pharos_bus_t *bus,
+                        pharos_caps_t caps)
 {
     /* A new capture, so every access point gets to introduce itself again -
      * see the note on s_wps_seen. */
@@ -940,9 +1106,6 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
      * be delivered to the next one. */
     s_dwell_ready = false;
     (void)pharos_bus_init(&s_dwell_bus, s_dwell_slots, PHAROS_DWELL_SLOTS);
-    /* Capability gate: no lens may receive without declaring CAP_WIFI_RX,
-     * and no lens may hop without CAP_WIFI_CHAN. There is no TX bit to hold. */
-    const pharos_caps_t caps = pharos_lens_active_caps();
     if (!(caps & PHAROS_CAP_WIFI_RX)) {
         ESP_LOGE(TAG, "rx_start refused: active lens has not declared wifi.rx");
         return false;
@@ -1029,6 +1192,12 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
     if (plan->want_ctrl) filter.filter_mask |= WIFI_PROMIS_FILTER_MASK_CTRL;
     if (plan->want_fcsfail) filter.filter_mask |= WIFI_PROMIS_FILTER_MASK_FCSFAIL;
     if (filter.filter_mask == 0) filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
+    s_filter = filter;
+    s_rx_broken = false;
+    s_refused_run = 0;
+    /* The silence clock is NOT put back here: on the ring a capture lasts
+     * five seconds, and a receiver that has delivered nothing for nine of
+     * them in a row has been silent for forty-five seconds, not for five. */
     err = esp_wifi_set_promiscuous_filter(&filter);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "promiscuous filter refused: %s", esp_err_to_name(err));
@@ -1061,6 +1230,8 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
             s_meter.deaf_ms_total += (uint32_t)((up_us - s_stop_stamp_us) / 1000ull);
         }
         s_stop_stamp_us = 0;
+        s_rx_started_ms = (uint32_t)(up_us / 1000ull);
+        s_start_fail = 0;
     }
 
     /* Marked alive HERE, not inside the task: the task may not be scheduled
@@ -1079,6 +1250,11 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
         esp_wifi_stop();
         esp_wifi_deinit();
         s_wifi_up = false;
+        s_start_fail++;
+        s_meter.start_fail++;
+        if (!s_stop_stamp_us) {
+            s_stop_stamp_us = start_us;
+        }
         return false;
     }
     xTaskNotifyGive(s_hop_task);
@@ -1096,6 +1272,13 @@ fail:
     esp_wifi_stop();
     esp_wifi_deinit();
     s_wifi_up = false;
+    /* Counted, and the deaf stretch dated from here if nothing was running
+     * before: a receiver that never came up is off, not "not yet stopped". */
+    s_start_fail++;
+    s_meter.start_fail++;
+    if (!s_stop_stamp_us) {
+        s_stop_stamp_us = start_us;
+    }
     return false;
 }
 
@@ -1135,6 +1318,7 @@ void pharos_radio_rx_stop(void)
     esp_wifi_stop();
     /* Stopped, not deinitialised: see s_wifi_up. */
     s.bus = NULL;
+    s_wifi_bg_on = false;
     {
         const uint64_t done = (uint64_t)esp_timer_get_time();
         const uint32_t ms = (uint32_t)((done - stop_us) / 1000ull);
@@ -1143,7 +1327,10 @@ void pharos_radio_rx_stop(void)
         if (ms > s_meter.stop_ms_max) {
             s_meter.stop_ms_max = ms;
         }
-        s_stop_stamp_us = stop_us;
+        /* A receiver that broke mid-capture has been off since it broke. */
+        if (!(s_rx_broken && s_stop_stamp_us)) {
+            s_stop_stamp_us = stop_us;
+        }
     }
     ESP_LOGI(TAG, "rx stopped");
 }
@@ -1221,7 +1408,137 @@ void pharos_radio_meter(pharos_radio_meter_t *out)
 {
     if (out) {
         *out = s_meter;
+        /* THE GAP STILL OPEN COUNTS. The total used to grow only when the
+         * receiver came back, so with the radio off for a minute `air` read
+         * "deaf: 0 ms" - the one moment the figure mattered. */
+        const uint64_t stamp = s_stop_stamp_us;
+        const uint64_t now = (uint64_t)esp_timer_get_time();
+        if ((!s.running || s_rx_broken) && stamp && now > stamp) {
+            out->deaf_open_ms = (uint32_t)((now - stamp) / 1000ull);
+            out->deaf_ms_total += out->deaf_open_ms;
+        } else if (!s.running && !s_wifi_up) {
+            /* Never started since power-on: deaf for all of it. */
+            out->deaf_open_ms = (uint32_t)(now / 1000ull);
+            out->deaf_ms_total += out->deaf_open_ms;
+        }
     }
+}
+
+bool pharos_radio_rx_running(void)
+{
+    return s.running;
+}
+
+void pharos_radio_health(pharos_radio_health_t *out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    const uint64_t stamp = s_stop_stamp_us;
+    out->on = s.running && !s_rx_broken;
+    out->background = s.running && s_wifi_bg_on;
+    out->refused_run = s_refused_run;
+    out->start_fail = s_start_fail;
+    out->refused = s_meter.sw_refused;
+    out->refused_mask = s_meter.sw_refused_mask;
+    if (out->on) {
+        /* The visit still open is listening time too, bounded like the
+         * ledger's so a stale stamp cannot invent a silence. */
+        uint32_t unheard = s_unheard_ms;
+        const uint64_t open_since = s.channel_since_us;
+        if (unheard && open_since && now > open_since) {
+            uint64_t open_ms = (now - open_since) / 1000ull;
+            const uint64_t cap = (uint64_t)(s.plan.dwell_ms ? s.plan.dwell_ms : 200u) + 50u;
+            unheard += (uint32_t)(open_ms > cap ? cap : open_ms);
+        }
+        out->unheard_ms = unheard;
+        out->on_ms = (uint32_t)(now / 1000ull) - s_rx_started_ms;
+    } else if (stamp && now > stamp) {
+        out->off_ms = (uint32_t)((now - stamp) / 1000ull);
+    } else if (!s_wifi_up) {
+        /* Never started since power-on. */
+        out->off_ms = (uint32_t)(now / 1000ull);
+    }
+}
+
+/* ---- THE BACKGROUND SWEEP ------------------------------------------------
+ *
+ * Wi-Fi was heard only while the lens on the glass had a receiver of its own.
+ * Five of them do not - Whisper (the microphone), System, Aegis, Survey and
+ * Ring - and while one of those was open or had its turn, the Wi-Fi receiver
+ * was simply off: 0 frames in 5 to 8 seconds each, measured 2026-12-22,
+ * against 24 with Watch open. The eight detectors that listen all the time
+ * were listening to nothing.
+ *
+ * This is the same answer Bluetooth already has (see THE BACKGROUND
+ * OBSERVER): an ordinary sweep of every channel into a ring the radio owns,
+ * which the pump drains and hands to every listening detector, with no
+ * "active" lens. It is refused unless a listening lens holds BOTH Wi-Fi
+ * capabilities and asked for something Wi-Fi - the capability gate is the
+ * one a lens's own capture passes, asked of the listeners instead of the
+ * lens on the glass, so this opens no hole for a lens that declared nothing.
+ *
+ * A lens's own capture always wins: its rx_start stops this one first, and
+ * the caller (the UI task, which does every lens switch) starts it again
+ * only when the lens on the glass has left the receiver off. */
+static bool wifi_background_has_audience(void)
+{
+    const pharos_caps_t need = PHAROS_CAP_WIFI_RX | PHAROS_CAP_WIFI_CHAN;
+    const pharos_lens_t *l[PHAROS_LISTEN_MAX];
+    const unsigned n = pharos_lens_listeners(l, PHAROS_LISTEN_MAX);
+    for (unsigned i = 0; i < n; i++) {
+        if ((l[i]->caps & need) == need &&
+            (l[i]->wants & (uint16_t)~PHAROS_WANT_BLE)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool pharos_radio_wifi_background(bool on)
+{
+    if (!on) {
+        if (s_wifi_bg_on) {
+            pharos_radio_rx_stop();
+            ESP_LOGI(TAG, "wifi background sweep stopped");
+        }
+        return true;
+    }
+    if (s.running) {
+        /* Either it is already ours, or a lens is listening for itself. */
+        return s_wifi_bg_on;
+    }
+    if (!wifi_background_has_audience()) {
+        return false;
+    }
+    if (!s_wifi_bg_ready) {
+        /* Made once and never again: the pump may be reading it. */
+        s_wifi_bg_ready = pharos_bus_init(&s_wifi_bg_bus, s_wifi_bg_slots,
+                                          PHAROS_WIFI_BG_RING);
+        if (!s_wifi_bg_ready) {
+            return false;
+        }
+    }
+    const pharos_scan_plan_t plan = pharos_scan_plan_survey();
+    if (!rx_start_as(&plan, &s_wifi_bg_bus,
+                     PHAROS_CAP_WIFI_RX | PHAROS_CAP_WIFI_CHAN)) {
+        return false;
+    }
+    s_wifi_bg_on = true;
+    ESP_LOGI(TAG, "wifi background sweep up: for the listeners, no lens holds it");
+    return true;
+}
+
+bool pharos_radio_wifi_background_on(void)
+{
+    return s_wifi_bg_on;
+}
+
+pharos_bus_t *pharos_radio_wifi_background_bus(void)
+{
+    return s_wifi_bg_ready ? &s_wifi_bg_bus : NULL;
 }
 
 void pharos_radio_meter_reset(void)
@@ -1278,6 +1595,15 @@ uint16_t pharos_radio_air_visited(uint32_t span_ms)
 }
 uint16_t pharos_radio_air_yield_permil(uint32_t span_ms) { (void)span_ms; return 1000; }
 void pharos_radio_meter(pharos_radio_meter_t *out) { if (out) memset(out, 0, sizeof(*out)); }
+bool pharos_radio_rx_running(void) { return s.running; }
+void pharos_radio_health(pharos_radio_health_t *out)
+{
+    if (out) { memset(out, 0, sizeof(*out)); out->on = s.running; }
+}
+bool pharos_radio_wifi_background(bool on) { (void)on; return false; }
+void pharos_radio_bench_stall(bool hard) { (void)hard; }
+bool pharos_radio_wifi_background_on(void) { return false; }
+pharos_bus_t *pharos_radio_wifi_background_bus(void) { return NULL; }
 void pharos_radio_meter_reset(void) {}
 static bool s_overhear_data = true;
 void pharos_radio_overhear_data(bool on) { s_overhear_data = on; }

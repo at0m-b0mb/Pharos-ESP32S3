@@ -112,6 +112,7 @@ static void page_show(hud_page_t want)
     batt_place(want);
     zones_mode(want == PAGE_STORY);
     show(s_zone_start, want == PAGE_BROWSE);
+    show(s_zone_say, want == PAGE_HOME);
     if (want != PAGE_CARD) show(s_zone_act, false);
     /* The splash's wave runs for as long as the splash is up. Left running
      * behind another page it would go on unpacking a picture nobody sees. */

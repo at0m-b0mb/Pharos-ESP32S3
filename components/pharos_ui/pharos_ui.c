@@ -55,7 +55,9 @@
 #include "pharos_survey.h"
 #include "pharos_survey_hook.h"
 #include "pharos_tower.h"
+#include "esp_task_wdt.h"
 #include "pharos_radio.h"
+#include "pharos_air.h"
 #include "pharos_lens.h"
 #include "pharos_fan.h"
 #include "pharos_range.h"
@@ -390,7 +392,15 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
     uint32_t heartbeat = 0;
     uint32_t since_paint = 0;
     s_ui_task = xTaskGetCurrentTaskHandle();
+    /* Watched: this loop switches the lenses and paints the verdict, and a
+     * device whose loop has stopped shows its last page for ever. */
+    (void)esp_task_wdt_add(NULL);
     for (;;) {
+        (void)esp_task_wdt_reset();
+        while (s_bench_hang) {
+            /* `diag hang`: spin without yielding the watchdog its reset. */
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
         /* Set when this pass has a touch to act on: it paints at once. */
         bool touched = false;
         /* A paint that a touch asked for and the display was too busy to
@@ -437,9 +447,10 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
             } else if (!s_last_input_us) {
                 s_last_input_us = now;
             } else if (s_tower.n && s_view != VIEW_GUIDE &&
-                       ptw_left_open(s_tower_on, s_ring_paused_by_hand,
-                                     pharos_lens_active() ? pharos_lens_active()->id : NULL,
-                                     now - s_last_input_us, CHECK_IDLE_US) != PTW_IDLE_NO) {
+                       ptw_left_open_lead(s_tower_on, s_ring_paused_by_hand,
+                                          pharos_lens_active() ? pharos_lens_active()->id : NULL,
+                                          now - s_last_input_us, CHECK_IDLE_US,
+                                          lead_waiting(now)) != PTW_IDLE_NO) {
                 /* BACK ON GUARD BY ITSELF. A check opened by hand stops the
                  * rotation, and nothing ever started it again: left on one
                  * detector's face for the afternoon, the device watched for
@@ -452,11 +463,15 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
                  * used to list three of them, and a check left on its "who
                  * and what" page stayed open, and the ring stopped, until
                  * somebody touched the glass. The rule is ptw_left_open's. */
+                /* A page somebody is busy on (FIND IT, a drill) is excused -
+                 * but the touch clock is no longer put back for it, which
+                 * excused it for ever. The rule sees the true idle time and
+                 * ends the excuse itself. */
                 const pharos_lens_t *open = pharos_lens_active();
                 const bool exempt =
-                    ptw_left_open(s_tower_on, s_ring_paused_by_hand,
-                                  open ? open->id : NULL, now - s_last_input_us,
-                                  CHECK_IDLE_US) == PTW_IDLE_BUSY;
+                    ptw_left_open_lead(s_tower_on, s_ring_paused_by_hand,
+                                       open ? open->id : NULL, now - s_last_input_us,
+                                       CHECK_IDLE_US, lead_waiting(now)) == PTW_IDLE_BUSY;
                 if (!exempt) {
                     s_last_input_us = now;
                     if (s_stop > 0 && (unsigned)s_stop < UI_MODE_N && k_modes[s_stop].members) {
@@ -465,13 +480,18 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
                         go_home();
                     }
                     s_tower_on = true;
-                    ESP_LOGI(TAG, "left open for two minutes: watching everything again");
+                    ESP_LOGI(TAG, "%s: watching everything again",
+                             lead_waiting(now) ? "a watch needs the radio and nobody is "
+                                                 "touching this page"
+                                               : "left open for two minutes");
+                    s_lead_waiting_us = 0;
                     if (pharos_bsp_display_lock(PHAROS_PAINT_LOCK_MS)) {
                         pharos_hud_toast("watching everything again");
                         pharos_bsp_display_unlock();
                     }
-                } else {
-                    s_last_input_us = now;
+                } else if (pharos_theme_saver() && s_screen == 0 &&
+                           now - s_last_input_us > SAVER_DIM_US) {
+                    screen_set(1); /* busy, but nobody is looking: dim */
                 }
             } else if (pharos_theme_saver() && s_view != VIEW_GUIDE) {
                 const uint64_t idle = now - s_last_input_us;
@@ -488,7 +508,30 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
         drill_tick(now);
         drill_pending_clear(now);
         attack_latch_tick();
+        {
+            /* A device unheard for half an hour OF LISTENING leaves the
+             * front page (psg_age). The clock restarts whenever the
+             * receiver stops hearing, so time spent deaf ages nothing. */
+            static uint64_t s_hearing_since_us, s_aged_us;
+            if (now - s_aged_us >= 1000000ull) {
+                s_aged_us = now;
+                if (ears_now(NULL) != PAIR_EARS_HEARING) {
+                    s_hearing_since_us = 0;
+                } else if (!s_hearing_since_us) {
+                    s_hearing_since_us = now;
+                }
+                psg_age(&s_sight, now, s_hearing_since_us);
+            }
+        }
         alert_check(now);
+        /* A press that was on its way to the page the alert replaced is
+         * not a press on the alert (ph_alert_swallows). */
+        if (s_view == VIEW_ALERT && ph_alert_swallows(now, s_alert_at_us) &&
+            (s_nav_pending >= 0 || s_row_pending >= 0 || s_home_tap >= 0)) {
+            s_nav_pending = -1;
+            s_row_pending = -1;
+            s_home_tap = -1;
+        }
         {
             /* THE WAY BACK, SAID ONCE. Hold-for-home is the one gesture
              * nothing on the glass shows, so the first time somebody leaves
@@ -522,6 +565,7 @@ void pharos_ui_run(const pharos_bsp_status_t *bsp, bool fence_ok)
             }
             s_tower_switching = false;
         }
+        radio_keep_listening(now);
 
         /* Repaint at ~5 Hz. LVGL runs on the BSP's own task, so all we do here
          * is push fresh text/values in under its lock; a short timeout means a
