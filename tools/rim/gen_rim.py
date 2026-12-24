@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Make the home rim's four arcs: four alpha maps, in flash.
+
+    python3 tools/rim/gen_rim.py            write the file
+    python3 tools/rim/gen_rim.py --check    fail if the file is not what
+                                            this script would write
+
+writes  components/pharos_ui/img/pharos_rim_img.c   (A8, const)
+
+WHAT IT REPLACES. Each arc of the home rim was an lv_arc: sixty degrees of
+the gauge's track, drawn once and never changed. Never changed is not never
+drawn. A tick lies on its arc, and every time a tick changes - one grows as
+the beam lands, several dim as their readings age - the piece of arc under it
+is drawn again. LVGL cannot draw a piece of an arc cheaply: each redraw sets
+up the masks for the whole circle before it clips to the few pixels asked
+for, and a change of watch asks a dozen times in one frame.
+
+MEASURED ON THE BOARD, the home page watched for a hundred seconds a time:
+
+    the old page (four lights)        slow frames 0.07%, longest 42 ms mean
+    the rim, arcs drawn by lv_arc     slow frames 1.16%, longest 62 ms mean
+    the same with the arcs hidden     slow frames 0.23%, longest 50 ms mean
+    the same with the ticks hidden    slow frames 0.82%, longest 59 ms mean
+
+So it was the arcs and not the ticks. A picture of an arc has nothing to set
+up: redrawing a piece of it is copying that piece. See aura_build() in
+hud_chrome.inc for the same cure, made for the same reason.
+
+WHAT IS STORED. How much of the track's colour belongs at each pixel, one
+map per arc, each only as large as its own arc - a single map of the whole
+rim would lie over the middle of the glass and be walked through every time
+the keeper moved. The hud draws each with a recolour, so the theme still
+chooses the colour.
+
+THE SHAPE is the one lv_arc drew: PH_RING_W wide about PH_RING_R, with round
+ends. It is worked out as a distance - how far a pixel is from the arc's
+centre line - so the edge is smooth without drawing it large and shrinking.
+
+The spans are ph_arc_span()'s, read from pharos_halo.h so the two cannot
+drift, and the generated file refuses to compile if they do.
+"""
+import math
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
+INC = os.path.join(ROOT, "components", "pharos_ui", "include")
+OUT_C = os.path.join(ROOT, "components", "pharos_ui", "img", "pharos_rim_img.c")
+
+GROUPS = 4   # PH_GROUP_N; the generated file asserts it
+
+
+def define(text, name):
+    m = re.search(r"#define\s+%s\s+(\d+)\b" % name, text)
+    if not m:
+        raise SystemExit("gen_rim: %s not found" % name)
+    return int(m.group(1))
+
+
+def spans(lo, hi, gap):
+    """ph_arc_span(): equal arcs between the two ends, a gap between each."""
+    each = (hi - lo - gap * (GROUPS - 1)) / float(GROUPS)
+    return [(lo + g * (each + gap), lo + g * (each + gap) + each)
+            for g in range(GROUPS)]
+
+
+def at(r, deg):
+    """A bearing is clockwise from twelve o'clock, as everywhere in the hud."""
+    a = math.radians(deg)
+    return (r * math.sin(a), -r * math.cos(a))
+
+
+def cover(dx, dy, ring_r, half, lo, hi):
+    """0..1: how much of the pixel at (dx, dy) from the centre is track."""
+    b = math.degrees(math.atan2(dx, -dy)) % 360.0
+    mid = (lo + hi) / 2.0
+    off = (b - mid + 180.0) % 360.0 - 180.0
+    if abs(off) <= (hi - lo) / 2.0:
+        d = abs(math.hypot(dx, dy) - ring_r)
+    else:
+        ex, ey = at(ring_r, lo if off < 0 else hi)
+        d = math.hypot(dx - ex, dy - ey)
+    return max(0.0, min(1.0, half + 0.5 - d))
+
+
+def build():
+    halo = open(os.path.join(INC, "pharos_halo.h")).read()
+    rnd = open(os.path.join(INC, "pharos_round.h")).read()
+    k = {n: define(halo, n) for n in
+         ("PH_RING_R", "PH_RING_W", "PH_ARC_LO_DEG", "PH_ARC_HI_DEG",
+          "PH_ARC_GAP_DEG")}
+    cx, cy = define(rnd, "PR_CX"), define(rnd, "PR_CY")
+    ring_r, half = k["PH_RING_R"], k["PH_RING_W"] / 2.0
+    reach = int(ring_r + half + 2)
+    maps = []
+    for lo, hi in spans(k["PH_ARC_LO_DEG"], k["PH_ARC_HI_DEG"],
+                        k["PH_ARC_GAP_DEG"]):
+        lit = {}
+        for dy in range(-reach, reach + 1):
+            for dx in range(-reach, reach + 1):
+                r = math.hypot(dx, dy)
+                if r < ring_r - half - 2 or r > ring_r + half + 2:
+                    continue
+                v = int(round(255.0 * cover(dx, dy, ring_r, half, lo, hi)))
+                if v:
+                    lit[(dx, dy)] = v
+        x0 = min(p[0] for p in lit)
+        x1 = max(p[0] for p in lit)
+        y0 = min(p[1] for p in lit)
+        y1 = max(p[1] for p in lit)
+        w, h = x1 - x0 + 1, y1 - y0 + 1
+        px = bytearray(w * h)
+        for (dx, dy), v in lit.items():
+            px[(dy - y0) * w + (dx - x0)] = v
+        maps.append((cx + x0, cy + y0, w, h, px))
+    out = []
+    out.append("/* GENERATED by tools/rim/gen_rim.py. Do not edit: change the\n"
+               " * script and regenerate.\n"
+               " *\n"
+               " * The home rim's four arcs, as how much of the track's colour\n"
+               " * belongs at each pixel. hud_home.inc draws them with a\n"
+               " * recolour; the script says why they are pictures. */\n"
+               "#include \"lvgl.h\"\n"
+               "#include \"pharos_halo.h\"\n"
+               "#include \"pharos_round.h\"\n\n"
+               "_Static_assert(PH_GROUP_N == %d && PH_RING_R == %d && PH_RING_W == %d &&\n"
+               "               PH_ARC_LO_DEG == %d && PH_ARC_HI_DEG == %d &&\n"
+               "               PH_ARC_GAP_DEG == %d && PR_CX == %d && PR_CY == %d,\n"
+               "               \"pharos_rim_img.c is stale: run tools/rim/gen_rim.py\");\n\n"
+               % (GROUPS, k["PH_RING_R"], k["PH_RING_W"], k["PH_ARC_LO_DEG"],
+                  k["PH_ARC_HI_DEG"], k["PH_ARC_GAP_DEG"], cx, cy))
+    for g, (_, _, w, h, px) in enumerate(maps):
+        out.append("static const uint8_t k_rim_px%d[%d] __attribute__((aligned(4))) = {\n"
+                   % (g, len(px)))
+        for i in range(0, len(px), 30):
+            out.append("    " + ",".join("%d" % v for v in px[i:i + 30]) + ",\n")
+        out.append("};\n\n")
+    out.append("/* Where each map's top left corner goes on the panel. */\n"
+               "const int16_t pharos_rim_at[%d][2] = {\n" % GROUPS)
+    for x, y, _, _, _ in maps:
+        out.append("    { %d, %d },\n" % (x, y))
+    out.append("};\n\n"
+               "const lv_image_dsc_t pharos_rim_img[%d] = {\n" % GROUPS)
+    for g, (_, _, w, h, _) in enumerate(maps):
+        out.append("    {\n"
+                   "        .header = {\n"
+                   "            .magic = LV_IMAGE_HEADER_MAGIC,\n"
+                   "            .cf = LV_COLOR_FORMAT_A8,\n"
+                   "            .w = %d,\n"
+                   "            .h = %d,\n"
+                   "            .stride = %d,\n"
+                   "        },\n"
+                   "        .data_size = sizeof(k_rim_px%d),\n"
+                   "        .data = k_rim_px%d,\n"
+                   "    },\n" % (w, h, w, g, g))
+    out.append("};\n")
+    return "".join(out), maps
+
+
+def main():
+    text, maps = build()
+    rel = os.path.relpath(OUT_C, ROOT)
+    if "--check" in sys.argv[1:]:
+        have = open(OUT_C).read() if os.path.exists(OUT_C) else ""
+        if have != text:
+            raise SystemExit("gen_rim: %s is stale: run tools/rim/gen_rim.py" % rel)
+        print("gen_rim: %s is what this script writes" % rel)
+        return
+    with open(OUT_C, "w") as f:
+        f.write(text)
+    for g, (x, y, w, h, px) in enumerate(maps):
+        print("gen_rim: arc %d at (%d, %d), %dx%d, %d bytes" % (g, x, y, w, h, len(px)))
+    print("gen_rim: %d bytes in all -> %s" % (sum(len(m[4]) for m in maps), rel))
+
+
+if __name__ == "__main__":
+    main()

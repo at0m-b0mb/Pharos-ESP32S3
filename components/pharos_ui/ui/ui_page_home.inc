@@ -39,6 +39,16 @@ static void home_dots(struct pharos_hud_home *h, uint64_t now)
     const pharos_lens_t *live = s_tower_on ? pharos_lens_active() : NULL;
     s_home_map_n = 0;
     h->active = -1;
+    /* ...AND A TICK FOR EVERY CHECK, ON ITS QUESTION'S ARC.
+     *
+     * Four lights said four things and left the rim bare; and one light is
+     * the worst of everything behind it, so one check that noted something
+     * turned its whole question amber. Each armed check has a tick of its
+     * own now, in its own colour, and the question keeps its name. The
+     * ticks are filled in the same pass as the fold, from the same
+     * reading, so a tick, its question and the page they open agree. */
+    h->ticks = 0;
+    h->tick_live = -1;
     for (unsigned g = 0; g < (unsigned)PH_GROUP_N; g++) {
         bool any = false, holds = false;
         uint8_t st = 4u, fade = 0, score = 0;
@@ -60,8 +70,26 @@ static void home_dots(struct pharos_hud_home *h, uint64_t now)
             if (wl) {
                 member_reading(wl, wb, sizeof wb, wa, sizeof wa, &lv, now);
             }
-            const uint8_t ds = (!wl || strcmp(wb, "waiting its turn") == 0) ? 4u : lv;
+            /* What this check's own tick says. A check that could not hear
+             * comes back from member_reading() at level nought - the ring
+             * holds no opinion for it - so it is asked separately, and is
+             * deaf whatever its level (ph_tick_of). It adds no opinion to
+             * its question's light either: a light used to go green on it. */
+            const bool reported = wl && strcmp(wb, "waiting its turn") != 0 &&
+                                  strcmp(wb, "not watching") != 0;
+            const uint8_t tick = ph_tick_of(reported, reported && member_deaf(wl), lv);
+            const uint8_t ds = ph_tick_light(tick);
             const uint8_t f = (uint8_t)ptw_freshness(&s_tower, i, now);
+            const bool has_radio = live && strcmp(live->id, s_tower.w[i].id) == 0;
+            if (h->ticks < PHAROS_HUD_TICK_MAX) {
+                const unsigned t = h->ticks++;
+                h->tick_group[t] = (uint8_t)g;
+                h->tick_state[t] = tick;
+                h->tick_fade[t] = f;
+                if (has_radio) {
+                    h->tick_live = (int)t;
+                }
+            }
             if (!any || ph_light_fold(st, ds) != st) {
                 st = ph_light_fold(st, ds);
                 fade = f;
@@ -75,7 +103,7 @@ static void home_dots(struct pharos_hud_home *h, uint64_t now)
                 }
             }
             any = true;
-            holds = holds || (live && strcmp(live->id, s_tower.w[i].id) == 0);
+            holds = holds || has_radio;
         }
         if (!any) {
             st = 4u;   /* nobody is asking this one */
@@ -94,6 +122,10 @@ static void home_dots(struct pharos_hud_home *h, uint64_t now)
         }
     }
     h->n = s_home_map_n;
+    s_home_tick_n = h->ticks;
+    s_home_tick_live = h->tick_live;
+    memcpy(s_home_tick_group, h->tick_group, sizeof s_home_tick_group);
+    memcpy(s_home_tick_state, h->tick_state, sizeof s_home_tick_state);
 }
 
 /* What the ring as a whole says, before the findings are asked. */

@@ -80,7 +80,7 @@ The things it finds are modelled too. A finding's card shows the thing itself at
 |---|---|
 | **Look at it** | The keeper, one word (*all quiet*, *worth a look*, *take care*, *act on this*), what is happening and what to do about it |
 | **Swipe, or tap an edge** | The places in a row: **The Room, Attacked?, Followed?, Hack tools?, This place, More**. Dots on the rim say where you are |
-| **Tap a light** | Four lights stand round the keeper, one for each question: **Attack, Follow, Tools, Place**. Each shows the worst of the checks behind it. Tap one for that question's page |
+| **Tap an arc** | Four arcs stand round the rim, one for each question: **Attack, Follow, Tools, Place**. Every check that is switched on has a mark on its question's arc, in the colour of what it last heard, and the long mark is the one listening now. A check that could not hear is a pale stub, never green. Tap an arc, or its name, for that question's page |
 | **Tap a row** | That detector's own page: what it is listening for and what it has heard |
 | **Tap the keeper** | **What I found**: every finding by name, most serious first |
 | **Tap a finding** | Its card (what it is, how long, how sure, what to do), and again for who and what |

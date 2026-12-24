@@ -23,7 +23,7 @@ int cli_screen(int argc, char **argv)
         /* `screen fx [mask]`: effects off, by bit. See pharos_hud_fx_off(). */
         const uint32_t m = (argc >= 3) ? (uint32_t)strtoul(argv[2], NULL, 0) : 0u;
         pharos_hud_fx_off(m);
-        printf("fx: off-mask 0x%02x (1 ping, 2 sweep, 4 pop, 8 glance, 16 float, 32 dip, 64 glide; 0 = all on)\n",
+        printf("fx: off-mask 0x%02x (1 ping, 2 sweep, 4 pop, 8 glance, 16 float, 32 dip, 64 glide, 128 arcs, 256 ticks; 0 = all on)\n",
                (unsigned)m);
         return 0;
     }

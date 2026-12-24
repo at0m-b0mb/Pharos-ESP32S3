@@ -36,6 +36,7 @@
 #include "pharos_lens.h"
 #include "pharos_round.h"
 #include "pharos_style.h"
+#include "pharos_tower.h"
 #include "pharos_audio.h"
 #include "test_support.h"
 
@@ -2989,6 +2990,474 @@ static void test_halo_the_four_names_are_clear_of_everything(void)
     CHECK_NEAR(ph_beam_deg(3, 3, PH_GROUP_N, 0), 450.0, 0.01);
 }
 
+/* ---- THE HOME RIM: FOUR ARCS, AND A TICK FOR EVERY ARMED CHECK ---------
+ *
+ * The four lights left most of the rim bare. Each question has an arc now
+ * and each armed check a tick on it. What is asserted here is what the
+ * owner was told the rim would do: a tick is its own check's reading, the
+ * beam goes to the tick that has the radio, a check that cannot hear is
+ * never the colour of quiet, and pressing an arc opens its question. */
+static unsigned group_size(ph_group_t g)
+{
+    unsigned n = 0;
+    const char *const *m = ph_group_members(g);
+    while (m && m[n]) {
+        n++;
+    }
+    return n;
+}
+
+static void test_halo_the_four_arcs(void)
+{
+    banner("halo: four arcs on the rim, one per question, off the clock");
+    float lo[PH_GROUP_N], hi[PH_GROUP_N];
+    for (unsigned g = 0; g < PH_GROUP_N; g++) {
+        lo[g] = hi[g] = -1.0f;
+        ph_arc_span((ph_group_t)g, &lo[g], &hi[g]);
+    }
+    /* In ring order from one edge of the notch to the other, all the same
+     * length, with a gap between neighbours. */
+    CHECK_NEAR(lo[0], (double)PH_ARC_LO_DEG, 0.01);
+    CHECK_NEAR(hi[PH_GROUP_N - 1], (double)PH_ARC_HI_DEG, 0.01);
+    for (unsigned g = 0; g < PH_GROUP_N; g++) {
+        CHECK(hi[g] > lo[g] + 30.0f, "arc %u is %.1f degrees long", g, (double)(hi[g] - lo[g]));
+        CHECK_NEAR(hi[g] - lo[g], hi[0] - lo[0], 0.01);
+        /* The left half mirrors the right. */
+        CHECK_NEAR(lo[g] + hi[PH_GROUP_N - 1u - g], 720.0, 0.01);
+    }
+    for (unsigned g = 0; g + 1u < PH_GROUP_N; g++) {
+        CHECK_NEAR(lo[g + 1u] - hi[g], (double)PH_ARC_GAP_DEG, 0.01);
+    }
+    /* Off the clock's notch, round ends and all: an end reaches half the
+     * line's width past its bearing. */
+    {
+        const float cap = (float)(PH_ARC_W / 2 + 1) / (float)PH_RING_R * 57.2958f;
+        unsigned in = 0;
+        for (unsigned g = 0; g < PH_GROUP_N; g++) {
+            for (float d = lo[g] - cap; d <= hi[g] + cap; d += 0.25f) {
+                in += ph_in_notch(d) ? 1u : 0u;
+            }
+        }
+        CHECK(in == 0, "%u quarter-degrees of arc are in the notch", in);
+        /* The rule has teeth: four degrees further round is the clock's. */
+        CHECK(ph_in_notch(lo[0] - 4.0f), "four degrees before the first arc is not the notch");
+        CHECK(ph_in_notch(hi[PH_GROUP_N - 1] + 4.0f), "four degrees past the last arc is not the notch");
+    }
+    /* A question's name stands under its own arc and under no other. */
+    for (unsigned i = 0; i < PH_GROUP_N; i++) {
+        const float b = ph_beam_deg(i, i, PH_GROUP_N, 0);
+        CHECK(b > lo[i] && b < hi[i], "name %u at %.0f is not under its arc %.1f..%.1f",
+              i, (double)b, (double)lo[i], (double)hi[i]);
+        for (unsigned k = 0; k < PH_GROUP_N; k++) {
+            if (k != i) {
+                CHECK(!(b >= lo[k] && b <= hi[k]), "name %u is under arc %u", i, k);
+            }
+        }
+    }
+    /* Not one of the four: no arc. Nowhere to write: survivable. */
+    float a = 9.0f, b = 9.0f;
+    ph_arc_span(PH_GROUP_N, &a, &b);
+    CHECK_NEAR(a, 0.0, 0.001);
+    CHECK_NEAR(b, 0.0, 0.001);
+    ph_arc_span(PH_GROUP_ATTACK, NULL, NULL);
+}
+
+static void test_halo_a_tick_for_every_check(void)
+{
+    banner("halo: every armed check has a tick, on its own question's arc");
+    /* Room for every check there is, and for every check the ring can hold:
+     * a check left off the rim would be a check the glass says nothing of. */
+    unsigned all = 0;
+    for (unsigned g = 0; g < PH_GROUP_N; g++) {
+        all += group_size((ph_group_t)g);
+    }
+    CHECK(all >= 15u && all <= (unsigned)PH_TICK_MAX, "%u checks, %d ticks", all, PH_TICK_MAX);
+    CHECK(PH_TICK_MAX >= PTW_MAX_WATCHES, "%d ticks for %d watches", PH_TICK_MAX, PTW_MAX_WATCHES);
+
+    for (unsigned g = 0; g < PH_GROUP_N; g++) {
+        float lo = 0, hi = 0;
+        ph_arc_span((ph_group_t)g, &lo, &hi);
+        unsigned off = 0, uneven = 0;
+        for (unsigned n = 1; n <= (unsigned)PH_TICK_MAX; n++) {
+            const float pitch = (hi - lo) / (float)n;
+            for (unsigned k = 0; k < n; k++) {
+                const float d = ph_tick_deg((ph_group_t)g, k, n);
+                off += (d > lo && d < hi) ? 0u : 1u;
+                uneven += (fabsf(d - (lo + pitch * ((float)k + 0.5f))) < 0.01f) ? 0u : 1u;
+            }
+        }
+        CHECK(off == 0, "question %u: %u ticks are off its arc", g, off);
+        CHECK(uneven == 0, "question %u: %u ticks are not in the middle of their cell", g, uneven);
+        /* One check alone stands in the middle of its arc. */
+        CHECK_NEAR(ph_tick_deg((ph_group_t)g, 0, 1), (lo + hi) / 2.0f, 0.01);
+        /* Neighbours do not touch, with every check behind the question
+         * armed and one of them holding the radio - measured where bars are
+         * closest, at their inner ends. */
+        const unsigned full = group_size((ph_group_t)g);
+        if (full >= 2u) {
+            const float gap_px = (ph_tick_deg((ph_group_t)g, 1, full) -
+                                  ph_tick_deg((ph_group_t)g, 0, full)) /
+                                 57.2958f * (float)PH_TICK_R0;
+            CHECK(gap_px >= (float)(PH_TICK_LIVE_W + 3), "question %u: ticks %.1f px apart", g, (double)gap_px);
+        }
+        /* ...and not even with every tick the rim has on the one arc. */
+        {
+            const float gap_px = (ph_tick_deg((ph_group_t)g, 1, PH_TICK_MAX) -
+                                  ph_tick_deg((ph_group_t)g, 0, PH_TICK_MAX)) /
+                                 57.2958f * (float)PH_TICK_R0;
+            CHECK(gap_px >= (float)(PH_TICK_W + 2), "question %u crowded: %.1f px apart", g, (double)gap_px);
+        }
+        /* Asked for a tick that is not there: the nearest real one. */
+        CHECK_NEAR(ph_tick_deg((ph_group_t)g, 0, 0), (lo + hi) / 2.0f, 0.01);
+        CHECK_NEAR(ph_tick_deg((ph_group_t)g, 7, 3), ph_tick_deg((ph_group_t)g, 2, 3), 0.01);
+    }
+    /* A question that is not one of the four: the top of the glass, which
+     * is on the rim and is nobody's clock. */
+    CHECK_NEAR(ph_tick_deg(PH_GROUP_N, 0, 1), 360.0, 0.01);
+
+    /* THE SHAPE OF ONE TICK. */
+    int16_t r0 = 0, r1 = 0;
+    uint8_t w = 0;
+    ph_tick_bar(PH_TICK_QUIET, 0, &r0, &r1, &w);
+    CHECK_EQ(r0, PH_TICK_R0);
+    CHECK_EQ(r1, PH_TICK_R1);
+    CHECK_EQ(w, PH_TICK_W);
+    /* Heavy enough to be read at arm's length: the first drawing was five
+     * pixels across a four-pixel line, and rendered it was a hair. */
+    CHECK(PH_TICK_W >= 7 && PH_ARC_W >= 10, "a %d px tick on a %d px arc", PH_TICK_W, PH_ARC_W);
+    /* Exactly the gauge's own track, which every line of text is kept off. */
+    CHECK_EQ(r0, PH_RING_R - PH_RING_W / 2);
+    CHECK_EQ(r1, PH_RING_R + PH_RING_W / 2);
+    /* The one with the radio: longer and wider, grown outward only - inward
+     * is where the words are. */
+    ph_tick_bar(PH_TICK_QUIET, 255, &r0, &r1, &w);
+    CHECK_EQ(r0, PH_TICK_R0);
+    CHECK_EQ(r1, PH_TICK_LIVE_R1);
+    CHECK_EQ(w, PH_TICK_LIVE_W);
+    CHECK(PH_TICK_LIVE_R1 <= PR_SAFE_R, "the live tick leaves the glass");
+    {
+        int16_t was_r1 = 0;
+        uint8_t was_w = 0;
+        unsigned back = 0, deaf_long = 0, inward = 0, fat = 0;
+        for (unsigned gr = 0; gr <= 255u; gr++) {
+            ph_tick_bar(PH_TICK_ALARM, (uint8_t)gr, &r0, &r1, &w);
+            back += (r1 < was_r1 || w < was_w) ? 1u : 0u;
+            inward += (r0 != PH_TICK_R0) ? 1u : 0u;
+            was_r1 = r1;
+            was_w = w;
+            /* A CHECK THAT CANNOT HEAR IS A STUB, at rest and with the
+             * radio: never as long as a tick that is hearing. */
+            int16_t d0 = 0, d1 = 0;
+            uint8_t dw = 0;
+            ph_tick_bar(PH_TICK_DEAF, (uint8_t)gr, &d0, &d1, &dw);
+            deaf_long += (d1 < PH_TICK_R1 - 3 && d1 > d0 + 4 && d0 == PH_TICK_R0) ? 0u : 1u;
+            /* NEVER AS WIDE AS IT IS LONG. The panel's line has round ends
+             * that reach half its width past its points: as wide as long,
+             * there is no line between them to draw, and wider it is drawn
+             * past its own inner end. */
+            fat += (w < r1 - r0 && dw < d1 - d0 && dw >= 4) ? 0u : 1u;
+        }
+        CHECK(fat == 0, "a tick was as wide as it is long %u times", fat);
+        CHECK(back == 0, "a tick shrank %u times as it grew", back);
+        CHECK(inward == 0, "a tick grew inward %u times", inward);
+        CHECK(deaf_long == 0, "a deaf tick was not a stub %u times", deaf_long);
+    }
+    /* Every kind that hears, and the one still waiting, has the one shape:
+     * which it is, is the colour's to say. */
+    for (unsigned t = 0; t <= (unsigned)PH_TICK_WAITING; t++) {
+        ph_tick_bar((uint8_t)t, 0, &r0, &r1, &w);
+        CHECK_EQ(r1, PH_TICK_R1);
+        CHECK_EQ(w, PH_TICK_W);
+    }
+    /* A kind there is not: drawn as one still waiting. Nowhere to write:
+     * survivable. */
+    ph_tick_bar(200, 0, &r0, &r1, &w);
+    CHECK_EQ(r0, PH_TICK_R0);
+    CHECK_EQ(r1, PH_TICK_R1);
+    ph_tick_bar(PH_TICK_QUIET, 0, NULL, NULL, NULL);
+}
+
+/* Whether every tick's ink is clear of everything else on the home face:
+ * the glass, the clock's notch, each line of words at every size it may be
+ * set in, the keeper and the four names. `in` draws the ticks that many
+ * pixels nearer the middle and `turn` that many degrees round, so the rule
+ * can be shown to have teeth. */
+static bool ticks_clear(int in, float turn, char *why, size_t cap)
+{
+    static const struct { int16_t dy; ps_type_t max, min; } k_lines[] = {
+        { PH_HOME_WORD_Y,  PS_TYPE_HERO,  PS_TYPE_BODY },
+        { PH_HOME_SAY1_Y,  PS_TYPE_LABEL, PS_TYPE_MICRO },
+        { PH_HOME_SAY2_Y,  PS_TYPE_LABEL, PS_TYPE_MICRO },
+        { PH_HOME_COUNT_Y, PS_TYPE_MICRO, PS_TYPE_MICRO },
+    };
+    static const uint8_t k_kind[4] = { PH_TICK_QUIET, PH_TICK_QUIET, PH_TICK_DEAF, PH_TICK_DEAF };
+    static const uint8_t k_grown[4] = { 0, 255, 0, 255 };
+    why[0] = '\0';
+    for (unsigned g = 0; g < PH_GROUP_N; g++) {
+        const unsigned counts[3] = { 1u, group_size((ph_group_t)g), (unsigned)PH_TICK_MAX };
+        for (unsigned c = 0; c < 3u; c++) {
+            for (unsigned k = 0; k < counts[c]; k++) {
+                const float deg = ph_tick_deg((ph_group_t)g, k, counts[c]) + turn;
+                const float rad = deg / 57.2958f;
+                for (unsigned s = 0; s < 4u; s++) {
+                    int16_t r0 = 0, r1 = 0;
+                    uint8_t w = 0;
+                    ph_tick_bar(k_kind[s], k_grown[s], &r0, &r1, &w);
+                    r0 = (int16_t)(r0 - in);
+                    r1 = (int16_t)(r1 - in);
+                    if (r1 <= r0 || w == 0) {
+                        snprintf(why, cap, "a tick with no ink");
+                        return false;
+                    }
+                    for (int r = r0; r <= r1; r++) {
+                        for (int side = -1; side <= 1; side++) {
+                            const float off = (float)side * (float)w / 2.0f;
+                            /* Out along the bearing, then across it. */
+                            const float x = (float)r * sinf(rad) + off * cosf(rad);
+                            const float y = -(float)r * cosf(rad) + off * sinf(rad);
+                            if (sqrtf(x * x + y * y) > (float)PR_SAFE_R) {
+                                snprintf(why, cap, "question %u tick %u leaves the glass", g, k);
+                                return false;
+                            }
+                            float b = atan2f(x, -y) * 57.2958f;
+                            if (ph_in_notch(b)) {
+                                snprintf(why, cap, "question %u tick %u is in the notch", g, k);
+                                return false;
+                            }
+                            for (unsigned l = 0; l < sizeof k_lines / sizeof k_lines[0]; l++) {
+                                for (int t = (int)k_lines[l].max; t >= (int)k_lines[l].min; t--) {
+                                    const float h = (float)PS_TYPE_PX[t];
+                                    const float hw = (float)ph_band_halfwidth(k_lines[l].dy, PS_TYPE_PX[t]);
+                                    if (fabsf(x) <= hw && fabsf(y - (float)k_lines[l].dy) <= h / 2.0f) {
+                                        snprintf(why, cap, "question %u tick %u is through line %u", g, k, l);
+                                        return false;
+                                    }
+                                }
+                            }
+                            const float ktop = (float)(PH_KEEPER_Y - PH_KEEPER_H / 2 - PH_KEEPER_FLOAT);
+                            const float kbot = (float)(PH_KEEPER_Y + PH_KEEPER_H / 2 + PH_KEEPER_FLOAT);
+                            if (y > ktop && y < kbot && fabsf(x) < (float)PH_KEEPER_W / 2 + 4.0f) {
+                                snprintf(why, cap, "question %u tick %u is on the keeper", g, k);
+                                return false;
+                            }
+                            for (unsigned i = 0; i < PH_GROUP_N; i++) {
+                                int16_t ndx = 0, ndy = 0;
+                                ph_light_name_at(i, PH_GROUP_N, &ndx, &ndy);
+                                const float nw = (float)ps_text_w(PS_TYPE_LABEL,
+                                                    (unsigned)strlen(ph_group_light((ph_group_t)i)));
+                                const float nh = (float)PS_TYPE_PX[PS_TYPE_LABEL];
+                                if (fabsf(x - (float)ndx) <= nw / 2 + 4.0f &&
+                                    fabsf(y - (float)ndy) <= nh / 2 + 4.0f) {
+                                    snprintf(why, cap, "question %u tick %u is on name %u", g, k, i);
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+static void test_halo_ticks_are_clear_of_everything(void)
+{
+    banner("halo: no tick is written through the words, the keeper or the clock");
+    char why[64];
+    CHECK(ticks_clear(0, 0.0f, why, sizeof why), "%s", why);
+    /* The rule has teeth. Eight pixels nearer the middle a tick is through
+     * the end of a long line; six degrees round, one is in the notch. */
+    CHECK(!ticks_clear(8, 0.0f, why, sizeof why), "8 px further in passed");
+    CHECK(!ticks_clear(0, 6.0f, why, sizeof why), "6 degrees clockwise passed");
+    CHECK(!ticks_clear(0, -6.0f, why, sizeof why), "6 degrees anticlockwise passed");
+    /* ...and twelve pixels further out one leaves the glass. */
+    CHECK(!ticks_clear(-12, 0.0f, why, sizeof why), "12 px further out passed");
+}
+
+static void test_halo_what_a_tick_says(void)
+{
+    banner("halo: a tick is its own check's reading, and deaf is never quiet");
+    /* Armed and not had its turn: waiting, whatever came with it. */
+    for (unsigned lv = 0; lv < 6u; lv++) {
+        CHECK_EQ(ph_tick_of(false, false, (uint8_t)lv), PH_TICK_WAITING);
+        CHECK_EQ(ph_tick_of(false, true, (uint8_t)lv), PH_TICK_WAITING);
+    }
+    /* HAD ITS TURN AND COULD NOT HEAR. The ring keeps no opinion for such a
+     * check, and "no opinion" read back as a level is nought, which is the
+     * level of "looked and found nothing". So whatever level arrives with
+     * it, the tick says deaf. */
+    {
+        unsigned wrong = 0;
+        for (unsigned lv = 0; lv < 256u; lv++) {
+            wrong += (ph_tick_of(true, true, (uint8_t)lv) == PH_TICK_DEAF) ? 0u : 1u;
+        }
+        CHECK(wrong == 0, "a deaf check was drawn as something else at %u levels", wrong);
+    }
+    /* Its twin: the same check hearing is what it found. */
+    CHECK_EQ(ph_tick_of(true, false, 0), PH_TICK_QUIET);
+    CHECK_EQ(ph_tick_of(true, false, 1), PH_TICK_NOTED);
+    CHECK_EQ(ph_tick_of(true, false, 2), PH_TICK_FINDING);
+    CHECK_EQ(ph_tick_of(true, false, 3), PH_TICK_ALARM);
+    /* A level there is not is no reading. It is not quiet. */
+    {
+        unsigned wrong = 0;
+        for (unsigned lv = 4; lv < 256u; lv++) {
+            wrong += (ph_tick_of(true, false, (uint8_t)lv) == PH_TICK_WAITING) ? 0u : 1u;
+        }
+        CHECK(wrong == 0, "%u nonsense levels were drawn as a reading", wrong);
+    }
+    /* WHAT A TICK ADDS TO ITS QUESTION. Deaf and waiting have no opinion to
+     * add; a question with nothing but those behind it stays unlit. */
+    CHECK_EQ(ph_tick_light(PH_TICK_QUIET), 0);
+    CHECK_EQ(ph_tick_light(PH_TICK_NOTED), 1);
+    CHECK_EQ(ph_tick_light(PH_TICK_FINDING), 2);
+    CHECK_EQ(ph_tick_light(PH_TICK_ALARM), 3);
+    CHECK_EQ(ph_tick_light(PH_TICK_WAITING), 4);
+    CHECK_EQ(ph_tick_light(PH_TICK_DEAF), 4);
+    CHECK_EQ(ph_tick_light(77), 4);
+    CHECK_EQ(ph_light_fold(ph_tick_light(PH_TICK_DEAF), ph_tick_light(PH_TICK_DEAF)), 4);
+    CHECK_EQ(ph_light_fold(ph_tick_light(PH_TICK_DEAF), ph_tick_light(PH_TICK_NOTED)), 1);
+}
+
+static void test_halo_the_beam_goes_to_the_live_tick(void)
+{
+    banner("halo: the beam goes from tick to tick over the top, never under");
+    CHECK_NEAR(ph_beam_between(240.0f, 480.0f, 0), 240.0, 0.01);
+    CHECK_NEAR(ph_beam_between(240.0f, 480.0f, PH_BEAM_SWEEP_MS), 480.0, 0.01);
+    CHECK_NEAR(ph_beam_between(240.0f, 480.0f, PH_BEAM_SWEEP_MS * 9u), 480.0, 0.01);
+    CHECK_NEAR(ph_beam_between(240.0f, 480.0f, PH_BEAM_SWEEP_MS / 2u), 360.0, 1.0);
+    /* Nowhere to go: there already, at any moment. */
+    CHECK_NEAR(ph_beam_between(300.0f, 300.0f, 123), 300.0, 0.01);
+    /* It leaves slowly and arrives slowly: a tenth of the time in, it has
+     * gone well under a tenth of the way, and the same at the far end. A
+     * beam at one speed throughout starts and stops with a jerk. */
+    CHECK(ph_beam_between(240.0f, 480.0f, PH_BEAM_SWEEP_MS / 10u) < 240.0f + 240.0f * 0.05f,
+          "the beam leaves at full speed");
+    CHECK(ph_beam_between(240.0f, 480.0f, PH_BEAM_SWEEP_MS * 9u / 10u) > 480.0f - 240.0f * 0.05f,
+          "the beam arrives at full speed");
+    /* It never turns back and never overshoots, either way round. */
+    {
+        unsigned bad = 0;
+        float up = 240.0f, down = 480.0f;
+        for (uint32_t t = 0; t <= PH_BEAM_SWEEP_MS; t += 5u) {
+            const float u = ph_beam_between(240.0f, 480.0f, t);
+            const float d = ph_beam_between(480.0f, 240.0f, t);
+            bad += (u + 0.001f < up || u > 480.001f) ? 1u : 0u;
+            bad += (d - 0.001f > down || d < 239.999f) ? 1u : 0u;
+            up = u;
+            down = d;
+        }
+        CHECK(bad == 0, "the beam turned back or overshot %u times", bad);
+    }
+    /* FROM ANY TICK TO ANY OTHER IT STAYS OFF THE CLOCK. The bearings run
+     * on past 360 for exactly this: the short way from the last tick of
+     * PLACE to the first of ATTACK is under the glass, through the notch. */
+    {
+        unsigned in = 0, legs = 0;
+        for (unsigned g1 = 0; g1 < PH_GROUP_N; g1++) {
+            const unsigned n1 = group_size((ph_group_t)g1);
+            for (unsigned k1 = 0; k1 < n1; k1++) {
+                const float a = ph_tick_deg((ph_group_t)g1, k1, n1);
+                CHECK(a >= (float)PH_ARC_LO_DEG && a <= (float)PH_ARC_HI_DEG,
+                      "tick %u of question %u is at %.1f", k1, g1, (double)a);
+                for (unsigned g2 = 0; g2 < PH_GROUP_N; g2++) {
+                    const unsigned n2 = group_size((ph_group_t)g2);
+                    for (unsigned k2 = 0; k2 < n2; k2++) {
+                        const float b = ph_tick_deg((ph_group_t)g2, k2, n2);
+                        legs++;
+                        for (uint32_t t = 0; t <= PH_BEAM_SWEEP_MS; t += 25u) {
+                            in += ph_in_notch(ph_beam_between(a, b, t)) ? 1u : 0u;
+                        }
+                    }
+                }
+            }
+        }
+        CHECK(legs >= 15u * 15u, "only %u legs tried", legs);
+        CHECK(in == 0, "the beam was in the notch %u times", in);
+    }
+    /* The four lights' own sweep is this one, between two of them. */
+    {
+        static const uint32_t k_t[6] = { 0, 150, 300, 450, 600, 900 };
+        for (unsigned from = 0; from < PH_GROUP_N; from++) {
+            for (unsigned to = 0; to < PH_GROUP_N; to++) {
+                for (unsigned i = 0; i < 6u; i++) {
+                    CHECK_NEAR(ph_beam_deg(from, to, PH_GROUP_N, k_t[i]),
+                               ph_beam_between(ph_beam_deg(from, from, PH_GROUP_N, 0),
+                                               ph_beam_deg(to, to, PH_GROUP_N, 0), k_t[i]),
+                               0.001);
+                }
+            }
+        }
+    }
+}
+
+static int arc_hit_at(int r, float deg)
+{
+    const pr_point_t p = pr_polar((int16_t)r, deg);
+    return ph_arc_hit((int16_t)(p.x - PR_CX), (int16_t)(p.y - PR_CY));
+}
+
+static void test_halo_pressing_an_arc(void)
+{
+    banner("halo: pressing an arc is its question; the notch and the middle are not");
+    static const int k_r[6] = { PH_ARC_HIT_R0 + 2, PH_TICK_R0, PH_RING_R, PH_TICK_R1,
+                                PH_TICK_LIVE_R1, 232 };
+    float lo[PH_GROUP_N], hi[PH_GROUP_N];
+    for (unsigned g = 0; g < PH_GROUP_N; g++) {
+        ph_arc_span((ph_group_t)g, &lo[g], &hi[g]);
+        unsigned wrong = 0, taken = 0, tried = 0;
+        for (float d = lo[g]; d <= hi[g]; d += 0.5f) {
+            for (unsigned i = 0; i < 6u; i++) {
+                tried++;
+                wrong += (arc_hit_at(k_r[i], d) == (int)g) ? 0u : 1u;
+            }
+            /* Its twin: the same bearing nearer the middle is the page's
+             * own - a name, a line, the edge that means "next place". */
+            taken += (arc_hit_at(PH_ARC_HIT_R0 - 3, d) == -1) ? 0u : 1u;
+            taken += (arc_hit_at(120, d) == -1) ? 0u : 1u;
+        }
+        CHECK(tried > 300u, "only %u presses tried", tried);
+        CHECK(wrong == 0, "question %u: %u presses on its arc were not it", g, wrong);
+        CHECK(taken == 0, "question %u: its arc took %u presses inside the rim", g, taken);
+        /* Every tick is on its own question, however many it shares with. */
+        unsigned stray = 0;
+        for (unsigned n = 1; n <= (unsigned)PH_TICK_MAX; n++) {
+            for (unsigned k = 0; k < n; k++) {
+                stray += (arc_hit_at(PH_RING_R, ph_tick_deg((ph_group_t)g, k, n)) == (int)g) ? 0u : 1u;
+            }
+        }
+        CHECK(stray == 0, "question %u: %u ticks open another question", g, stray);
+    }
+    /* A press in the gap between two arcs goes to the nearer. */
+    for (unsigned g = 0; g + 1u < PH_GROUP_N; g++) {
+        const float mid = (hi[g] + lo[g + 1u]) / 2.0f;
+        CHECK_EQ(arc_hit_at(PH_RING_R, mid - 1.5f), (int)g);
+        CHECK_EQ(arc_hit_at(PH_RING_R, mid + 1.5f), (int)(g + 1u));
+    }
+    /* Half a gap past the outer ends still counts; the notch never does. */
+    CHECK_EQ(arc_hit_at(PH_RING_R, lo[0] - 1.5f), 0);
+    CHECK_EQ(arc_hit_at(PH_RING_R, hi[PH_GROUP_N - 1] + 1.5f), (int)PH_GROUP_N - 1);
+    CHECK_EQ(arc_hit_at(PH_RING_R, lo[0] - (float)PH_ARC_GAP_DEG / 2.0f - 1.5f), -1);
+    CHECK_EQ(arc_hit_at(PH_RING_R, hi[PH_GROUP_N - 1] + (float)PH_ARC_GAP_DEG / 2.0f + 1.5f), -1);
+    {
+        unsigned in = 0;
+        for (int d = PH_NOTCH_LO + 1; d < PH_NOTCH_HI; d++) {
+            for (unsigned i = 0; i < 6u; i++) {
+                in += (arc_hit_at(k_r[i], (float)d) == -1) ? 0u : 1u;
+            }
+        }
+        CHECK(in == 0, "%u presses in the notch opened a question", in);
+    }
+    /* The middle is the keeper's, and a name is pressed by its own box. */
+    CHECK_EQ(ph_arc_hit(0, 0), -1);
+    for (unsigned i = 0; i < PH_GROUP_N; i++) {
+        int16_t dx = 0, dy = 0;
+        ph_light_name_at(i, PH_GROUP_N, &dx, &dy);
+        CHECK_EQ(ph_arc_hit(dx, dy), -1);
+    }
+}
+
 /* WHICH WAY A PAGE CHANGE WENT, AND HOW ITS HEADING SETTLES.
  *
  * Coming back out of a page and going down into one were the same blink.
@@ -3063,6 +3532,12 @@ void test_halo(void)
     test_halo_four_questions_cover_every_check();
     test_halo_a_page_says_which_way_it_came();
     test_halo_the_four_names_are_clear_of_everything();
+    test_halo_the_four_arcs();
+    test_halo_a_tick_for_every_check();
+    test_halo_ticks_are_clear_of_everything();
+    test_halo_what_a_tick_says();
+    test_halo_the_beam_goes_to_the_live_tick();
+    test_halo_pressing_an_arc();
     test_halo_an_alert_is_not_closed_by_a_stray_press();
     test_halo_every_check_is_an_attack_or_not();
     test_halo_a_chime_follows_the_threat_not_the_number();

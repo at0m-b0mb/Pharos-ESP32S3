@@ -12,7 +12,7 @@ topic you can read on its own.
 | `hud_widgets.inc` | The small tools: setters that write only on a change, the makers of a label, a box, a card and an arc, and fitting text to round glass. |
 | `hud_chrome.inc` | On every page, owned by none: the aura, the page dots, the charge, the toast. |
 | `hud_keeper.inc` | The keeper, moving: float, hop, pop, shiver, and the clock that turns a mood into frames. |
-| `hud_home.inc` | Home: the ring of watches, the beam, the sentence in the middle. |
+| `hud_home.inc` | Home: the four arcs with a tick for every armed check, the beam, the sentence in the middle. |
 | `hud_lists.inc` | The list pages, and the quick settings, which are the same four cards as tiles. |
 | `hud_card.inc` | The card: one finding, said properly. |
 | `hud_browse.inc` | The drawer: one detector at a time. |

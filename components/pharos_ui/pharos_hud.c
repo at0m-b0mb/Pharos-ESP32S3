@@ -82,7 +82,13 @@
  * State first, then every static declared once, then the topics; what is
  * left below is the frame that ties them together: which page is up, and
  * building them all. */
+/* The page is handed its ticks in a header that does not know the halo's
+ * (pharos_hud.h); this is where the two counts are in sight together. */
+_Static_assert(PHAROS_HUD_TICK_MAX == PH_TICK_MAX, "a tick for every check the rim can draw");
 #include "hud/hud_state.inc"
+/* The charge arc is drawn over the top of the rim, outside the ticks. Two
+ * pixels of dark between it and the longest tick. */
+_Static_assert(PH_TICK_LIVE_R1 + 2 <= BATT_R / 2 - BATT_W_, "the live tick reaches the charge arc");
 #include "hud/hud_proto.inc"
 #include "hud/hud_widgets.inc"
 #include "hud/hud_chrome.inc"
@@ -331,9 +337,8 @@ void pharos_hud_rebuild(void)
     s_g_step = -1;
     s_h_n = 0;
     s_h_beam_at = -2; /* the new arcs start hidden: re-aim on the next paint */
-    s_h_beam_from = -1;
     s_h_beam_swept = false;
-    s_h_dot_px = HOME_DOT_LIVE_PX;
+    s_h_grown = 255;
     if (pharos_hud_create() && was < PAGE_N) {
         page_show(was);
     }

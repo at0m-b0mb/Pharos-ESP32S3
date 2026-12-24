@@ -69,13 +69,12 @@ static void page_pop(lv_obj_t *o, int32_t full);
 
 /* hud_home.inc */
 static void arc_move(lv_obj_t *arc, int a0, int w);
-static void beam_place(unsigned from, unsigned to, unsigned n, uint32_t t_ms);
+static void beam_place(float from_deg, float to_deg, uint32_t t_ms);
 static void beam_sweep_cb(void *obj, int32_t v);
 static void dot_pop_cb(void *obj, int32_t v);
 static void ping_cb(void *obj, int32_t v);
 static void ping_start(lv_obj_t *page);
-static void beam_aim(lv_obj_t *page, int from, int to, unsigned n);
-static float home_dot_deg(unsigned i, unsigned n);
+static void beam_aim(lv_obj_t *page, bool swept, float from, float to);
 static uint32_t home_dot_colour(uint8_t st);
 static void home_build(void);
 

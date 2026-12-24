@@ -127,6 +127,32 @@ static void member_reading(const pharos_lens_t *l, char *band, unsigned cap,
     snprintf(age, agecap, "start");
 }
 
+/* Whether what member_reading() gives for this check is "I cannot hear"
+ * and not a reading at all.
+ *
+ * A check that had its turn and could not hear is filed by the ring with no
+ * opinion (tower_state_of), and member_reading() turns the ring's states
+ * into the page's four levels - where no opinion comes out as nought, the
+ * level of "looked and found nothing". The band word still says what
+ * happened; the level alone does not. The home rim asks this so that such a
+ * check's tick is never the colour of quiet (ph_tick_of). */
+static bool member_deaf(const pharos_lens_t *l)
+{
+    if (!l) {
+        return false;
+    }
+    if (pharos_lens_active() == l) {
+        struct pharos_lens_display d;
+        memset(&d, 0, sizeof(d));
+        if (l->display && l->display(&d)) {
+            return d.deaf;
+        }
+    }
+    const int wi = ptw_find(&s_tower, l->id);
+    return wi >= 0 && s_tower.w[wi].armed && s_tower.w[wi].seen_us != 0 &&
+           s_watch_band[wi][0] && s_tower.w[wi].state == PTW_UNKNOWN;
+}
+
 static void paint_family(void)
 {
     const unsigned n = fam_count(s_fam);

@@ -96,6 +96,9 @@ jobs:
       - name: The website's keeper is still the firmware's
         run: python3 ./tools/site/make_keeper.py --check
 
+      - name: The home rim's stored arcs are still the code's
+        run: python3 ./tools/rim/gen_rim.py --check
+
   firmware:
     name: esp-idf build (${{ matrix.idf }})
     runs-on: ubuntu-latest

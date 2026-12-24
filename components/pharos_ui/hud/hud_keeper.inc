@@ -220,7 +220,7 @@ static void player_step(player_t *p)
     if (p->page == PAGE_HOME && s_h_beam_swept && s_h_beam_at >= 0 && s_h_n > 0 &&
         !(s_fx_off & PHAROS_HUD_FX_GLANCE)) {
         /* It looks the way the beam just went; see ph_mood_glance(). */
-        face = ph_mood_glance(face, (int)home_dot_deg((unsigned)s_h_beam_at, s_h_n),
+        face = ph_mood_glance(face, (int)s_h_beam_deg_to,
                               lv_tick_elaps(s_h_beam_tick));
     }
     const ph_keeper_pack_t *was = pharos_keeper_held(p->view);

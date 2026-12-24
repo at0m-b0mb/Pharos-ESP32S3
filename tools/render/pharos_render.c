@@ -2137,6 +2137,121 @@ static void halo_screens(void)
     }
 }
 
+/* ---- THE HOME RIM ------------------------------------------------------
+ *
+ * The home face as the board draws it now: four arcs on the gauge's own
+ * track, a tick on its question's arc for every armed check, the beam under
+ * the tick that has the radio. Every bearing and radius here is asked of the
+ * functions the firmware asks (ph_arc_span, ph_tick_deg, ph_tick_bar,
+ * ph_light_name_at), so a picture of this is a picture of that geometry and
+ * not of a second copy of it. The keeper is a box the size of its sprite. */
+static void rim_screen(const char *name, const uint8_t *group,
+                       const uint8_t *kind, const uint8_t *fade, unsigned n,
+                       int live, uint8_t worst, const char *word,
+                       const char *say1, const char *say2, const char *count)
+{
+    screen(name);
+    lumen_base();
+    const uint32_t rgb = ps_alert_colour(worst);
+    const uint32_t track = 0x18384Au;
+
+    unsigned per[PH_GROUP_N] = { 0 }, at[PH_GROUP_N] = { 0 };
+    float deg[PH_TICK_MAX];
+    for (unsigned i = 0; i < n && i < (unsigned)PH_TICK_MAX; i++) {
+        per[group[i]]++;
+    }
+    for (unsigned i = 0; i < n && i < (unsigned)PH_TICK_MAX; i++) {
+        deg[i] = ph_tick_deg((ph_group_t)group[i], at[group[i]]++, per[group[i]]);
+    }
+
+    /* The beam first, so the ticks stand over it: the same four spans the
+     * firmware nests, in its rim band, on the live tick's bearing. */
+    if (live >= 0) {
+        static const uint8_t k_deg[4] = { 52, 38, 26, 14 };
+        static const uint8_t k_pct[4] = { 5, 9, 20, 45 };
+        for (unsigned i = 0; i < 4u; i++) {
+            emit("WEDGE %d %d %d %d %.3f %.3f %s", PR_CX, PR_CY, 163, 193,
+                 (double)(deg[live] - (float)k_deg[i] / 2.0f), (double)k_deg[i],
+                 tint_hex(rgb, k_pct[i]));
+        }
+    }
+    for (unsigned g = 0; g < (unsigned)PH_GROUP_N; g++) {
+        float lo, hi;
+        ph_arc_span((ph_group_t)g, &lo, &hi);
+        arc(PR_CX, PR_CY, PH_RING_R, PH_ARC_W, lo, hi - lo, rgb_hex(track));
+    }
+    for (unsigned i = 0; i < n && i < (unsigned)PH_TICK_MAX; i++) {
+        int16_t r0, r1;
+        uint8_t w;
+        ph_tick_bar(kind[i], ((int)i == live) ? 255 : 0, &r0, &r1, &w);
+        /* The firmware's line has round ends that reach half its width
+         * past its points; this one has square ends, so it is drawn the
+         * whole length of the ink. */
+        const pr_point_t a = pr_polar(r0, deg[i]);
+        const pr_point_t b = pr_polar(r1, deg[i]);
+        const uint32_t c = kind[i] == PH_TICK_QUIET ? PS_GOOD
+                         : kind[i] == PH_TICK_NOTED ? PS_WARN
+                         : kind[i] == PH_TICK_FINDING ? PS_HIGH
+                         : kind[i] == PH_TICK_ALARM ? PS_BAD
+                         : kind[i] == PH_TICK_DEAF ? 0x94BECEu : 0x296984u;
+        const unsigned opa = ((int)i == live || kind[i] == PH_TICK_WAITING) ? 255u
+                           : fade[i] >= 3u ? 64u : 255u - fade[i] * 60u;
+        line(a.x, a.y, b.x, b.y, w, tint_hex(c, (uint8_t)(opa * 100u / 255u)));
+    }
+    /* The keeper's box, the four names, the words. */
+    roundrect(PR_CX - PH_KEEPER_W / 2, PR_CY + PH_KEEPER_Y - PH_KEEPER_H / 2,
+              PH_KEEPER_W, PH_KEEPER_H, 14, "#0C1C24");
+    for (unsigned i = 0; i < (unsigned)PH_GROUP_N; i++) {
+        int16_t dx = 0, dy = 0;
+        ph_light_name_at(i, PH_GROUP_N, &dx, &dy);
+        const bool lit = live >= 0 && group[live] == i;
+        text(PR_CX + dx, PR_CY + dy + PS_TYPE_PX[PS_TYPE_LABEL] / 3,
+             PS_TYPE_PX[PS_TYPE_LABEL], 'c', lit ? C_CYAN : C_DIMMER,
+             ph_group_light((ph_group_t)i));
+    }
+    text(PR_CX, PR_CY + PH_HOME_WORD_Y + PS_TYPE_PX[PS_TYPE_HERO] / 3,
+         PS_TYPE_PX[PS_TYPE_HERO], 'c', worst ? rgb_hex(rgb) : C_TEXT, word);
+    text(PR_CX, PR_CY + PH_HOME_SAY1_Y + 5, PS_TYPE_PX[PS_TYPE_LABEL], 'c', C_TEXT, say1);
+    text(PR_CX, PR_CY + PH_HOME_SAY2_Y + 5, PS_TYPE_PX[PS_TYPE_LABEL], 'c',
+         worst ? rgb_hex(rgb) : C_DIM, say2);
+    text(PR_CX, PR_CY + PH_HOME_COUNT_Y + 5, PS_TYPE_PX[PS_TYPE_MICRO], 'c', C_DIMMER, count);
+    text(PR_CX, PR_CY + 194 + 5, PS_TYPE_PX[PS_TYPE_LABEL], 'c', C_DIMMER, "20:47");
+}
+
+static void rim_screens(void)
+{
+    /* The owner's board: fifteen armed. Seven on ATTACK, two on FOLLOW, one
+     * on TOOLS, five on PLACE. */
+    static const uint8_t group[15] = { 0,0,0,0,0,0,0, 1,1, 2, 3,3,3,3,3 };
+    {
+        static const uint8_t kind[15] = { 0,0,0,0,0,0,0, 0,0, 0, 0,0,0,0,0 };
+        static const uint8_t fade[15] = { 0,1,1,2,2,0,1, 1,2, 0, 1,0,2,1,1 };
+        rim_screen("home-rim-quiet", group, kind, fade, 15, 3, 0, "ALL QUIET",
+                   "Nothing has my attention.", "Tap me for what I found.",
+                   "15 checks listening in turn");
+    }
+    {
+        /* One check noted something, one found something, one could not
+         * hear, one has not had its turn. Each is one tick. */
+        static const uint8_t kind[15] = { 0,0,PH_TICK_FINDING,0,0,0,0,
+                                          0,PH_TICK_DEAF, 0,
+                                          0,PH_TICK_NOTED,0,PH_TICK_WAITING,0 };
+        static const uint8_t fade[15] = { 0,1,0,2,2,0,1, 1,1, 0, 1,0,2,3,1 };
+        rim_screen("home-rim-mixed", group, kind, fade, 15, 11, 2, "WORTH A LOOK",
+                   "A network here is being knocked off.", "Stay off it until it settles.",
+                   "1 finding . 1 note");
+    }
+    {
+        /* Every check the catalogue has, armed, and an alarm on the last. */
+        static const uint8_t g17[17] = { 0,0,0,0,0,0,0,0, 1,1, 2, 3,3,3,3,3,3 };
+        static const uint8_t kind[17] = { 0,0,0,0,0,0,0,0, 0,0, PH_TICK_ALARM, 0,0,0,0,0,0 };
+        static const uint8_t fade[17] = { 0 };
+        rim_screen("home-rim-alarm", g17, kind, fade, 17, 10, 3, "ACT ON THIS",
+                   "A hacking tool is advertising here.", "Open TOOLS to see which.",
+                   "1 alarm");
+    }
+}
+
 int main(int argc, char **argv)
 {
     const bool check_only = (argc > 1 && strcmp(argv[1], "--check") == 0);
@@ -2154,6 +2269,7 @@ int main(int argc, char **argv)
     locate_screen();
     footprint_screen();
     screen_spectrum();
+    rim_screens();
 
     if (g_violations) {
         fprintf(stderr, "FAIL: %d primitive(s) escaped the safe radius\n", g_violations);

@@ -626,6 +626,26 @@ void pharos_ui_tower_dump(char *buf, size_t cap)
                               fresh[f], (unsigned)age_s, (unsigned)w->visits,
                               latched);
     }
+    /* THE RIM, as the home page was last told to draw it: each question and
+     * a letter for every armed check's tick, in the order they stand on its
+     * arc. q quiet, n noted, F finding, A alarm, w waiting its turn, d could
+     * not hear; a star after the one that had the radio. */
+    if (s_home_tick_n) {
+        static const char k_tick[] = "qnFAwd";
+        k = ui_append(buf, cap, k, "  rim:");
+        int was = -1;
+        for (unsigned i = 0; i < s_home_tick_n && i < PHAROS_HUD_TICK_MAX; i++) {
+            const uint8_t g = s_home_tick_group[i], t = s_home_tick_state[i];
+            if ((int)g != was) {
+                k = ui_append(buf, cap, k, "%s %s", was < 0 ? "" : " |",
+                              ph_group_light((ph_group_t)g));
+                was = (int)g;
+            }
+            k = ui_append(buf, cap, k, " %c%s", t < sizeof k_tick - 1u ? k_tick[t] : '?',
+                          ((int)i == s_home_tick_live) ? "*" : "");
+        }
+        k = ui_append(buf, cap, k, "\n");
+    }
     /* SAY SO IF IT DID NOT ALL FIT, rather than ending mid-watch and letting
      * the reader assume that was the last one. */
     if (k >= cap - 1u && cap > 24u) {

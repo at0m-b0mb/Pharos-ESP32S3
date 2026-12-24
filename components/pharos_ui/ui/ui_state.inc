@@ -237,6 +237,14 @@ static void dur_str(unsigned s, char *b, size_t cap);
  * two are not the same once anything has been switched off. */
 static uint8_t s_home_map[PHAROS_HUD_HOME_MAX];
 static unsigned s_home_map_n;
+/* The rim as the home page was last handed it: each armed check's question
+ * and what its tick said, and which one had the radio. Kept so the console
+ * can say what the glass was told to draw (the `tower` command), which is
+ * the only way to check the rim without a photograph. */
+static uint8_t s_home_tick_group[PHAROS_HUD_TICK_MAX];
+static uint8_t s_home_tick_state[PHAROS_HUD_TICK_MAX];
+static unsigned s_home_tick_n;
+static int s_home_tick_live = -1;
 /* What a tap on the keeper does is what its second line says it does: the
  * paint that writes the line decides, and the tap reads the decision. */
 static bool s_home_clears;

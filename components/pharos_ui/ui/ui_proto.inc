@@ -55,6 +55,7 @@ static bool guide_nav(pharos_nav_t what);
 static unsigned fam_count(unsigned fam);
 static void member_reading(const pharos_lens_t *l, char *band, unsigned cap,
                            char *age, unsigned agecap, uint8_t *level, uint64_t now);
+static bool member_deaf(const pharos_lens_t *l);
 static void paint_family(void);
 static void family_open(unsigned at);
 static void go_stop(int to, int dir);

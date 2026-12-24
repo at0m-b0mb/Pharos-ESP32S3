@@ -66,6 +66,9 @@ static lv_obj_t *s_toast;
 /* The aura: one picture of a glow, in flash, whose COLOUR is the verdict.
  * See aura_build() for the seven discs it used to be and what they cost. */
 extern const lv_image_dsc_t pharos_aura_img; /* img/pharos_aura_img.c */
+/* The home rim's four arcs, and where each goes: img/pharos_rim_img.c. */
+extern const lv_image_dsc_t pharos_rim_img[PH_GROUP_N];
+extern const int16_t pharos_rim_at[PH_GROUP_N][2];
 static lv_obj_t *s_aura;
 static uint32_t s_aura_rgb = 0xFFFFFFFFu;
 
@@ -88,8 +91,30 @@ static lv_obj_t *s_c_glyph[PH_GLYPH_MAX];
 static lv_point_precise_t s_c_glyph_pts[PH_GLYPH_MAX][2];
 
 /* HOME */
-static lv_obj_t *s_h_dot[PHAROS_HUD_HOME_MAX];
-static lv_obj_t *s_h_name[PHAROS_HUD_HOME_MAX];
+static lv_obj_t *s_h_name[PH_GROUP_N];
+/* THE RIM: an arc for each question and a tick for each armed check.
+ *
+ * An arc is a stored picture (pharos_rim_img), not an lv_arc: a tick lies
+ * on it, so the piece under every tick that changes is drawn again, and a
+ * picture has nothing to set up. See home_build() and tools/rim/gen_rim.py.
+ *
+ * A tick is a short straight line across the arc. A line is masked over its
+ * own few pixels and nothing else, so twenty of them cost less than one of
+ * the dots' rounded fills did. s_h_tick_was is what each is currently drawn
+ * as: every write is compared against it first, because a line told its
+ * points again repaints whether or not they moved. */
+static lv_obj_t *s_h_arc[PH_GROUP_N];
+static lv_obj_t *s_h_tick[PH_TICK_MAX];
+static lv_point_precise_t s_h_tick_pt[PH_TICK_MAX][2];
+typedef struct { int16_t x0, y0, x1, y1; uint8_t w; bool set; } home_bar_t;
+static home_bar_t s_h_tick_was[PH_TICK_MAX];
+static float s_h_tick_at[PH_TICK_MAX];     /* each drawn tick's bearing */
+static uint8_t s_h_tick_kind[PH_TICK_MAX]; /* ...and what it says, a ph_tick_t */
+static unsigned s_h_ticks;
+/* The ping: one more line, under the tick that holds the radio. */
+static lv_obj_t *s_h_ping;
+static lv_point_precise_t s_h_ping_pt[2];
+static home_bar_t s_h_ping_was;
 /* The keeper, and the mood it is currently showing (PH_MOOD_N = none yet).
  * Compared before every set_src: an image source change invalidates the
  * whole sprite, and at 20 Hz that is lesson 3 of this file all over again. */
@@ -209,12 +234,11 @@ static unsigned s_h_beam_n; /* the ring size the beam was aimed for */
  *
  * s_h_beam_from is the watch the beam is leaving; while a sweep runs the
  * beam is somewhere between that and s_h_beam_at. s_h_beam_tick is when the
- * last sweep began, for the keeper's glance. HOME_DOT_PX/HOME_DOT_LIVE_PX are
- * a watch's dot at rest and while it holds the radio; s_h_dot_px is the
- * listening dot's size right now, because it grows as the beam lands. */
-#define HOME_DOT_PX      13
-#define HOME_DOT_LIVE_PX 22
-static int s_h_beam_from = -1;
+ * last sweep began, for the keeper's glance. s_h_grown is how far the tick
+ * of the check holding the radio has grown into its long shape (0 at rest,
+ * 255 grown: ph_tick_bar), because it grows as the beam lands. */
+static float s_h_beam_deg_from; /* the bearing the beam is leaving      */
+static float s_h_beam_deg_to;   /* ...and the one it is aimed at        */
 static uint32_t s_h_beam_tick;
 /* Effects switched off from the console (`screen fx`), one bit each, so what
  * each costs can be measured on the board instead of argued about. Zero in
@@ -225,7 +249,7 @@ static volatile uint32_t s_fx_off;
 static volatile int8_t s_travel;
 static int8_t s_glide_dir;
 static bool s_h_beam_swept;
-static int s_h_dot_px = HOME_DOT_LIVE_PX;
+static uint8_t s_h_grown = 255;
 
 /* The tally: three plain counts, and the sentence above them. */
 /* ONE LABEL PER CELL, NOT TWO.

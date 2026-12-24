@@ -794,6 +794,94 @@ uint8_t ph_beam_opa(unsigned from, unsigned to, uint32_t t_ms);
 uint8_t ph_beam_width(uint8_t full_deg, unsigned from, unsigned to,
                       uint32_t t_ms);
 
+/* ---- THE HOME RIM: FOUR ARCS, AND A TICK FOR EVERY ARMED CHECK ---------
+ *
+ * Four lights on a bare rim said four things and left the rest of the glass
+ * empty. The rim is the gauge's own track now, cut into one arc per
+ * question, and every armed check has a tick on its question's arc:
+ *
+ *   - a tick takes its OWN check's reading. One check that noted something
+ *     is one amber tick among green ones, not a whole amber light;
+ *   - the tick of the check that has the radio now is the long one, and the
+ *     beam points at it (ph_beam_between);
+ *   - a check that had its turn and could not hear is PH_TICK_DEAF, drawn
+ *     as a stub. It is never the colour of "looked and found nothing";
+ *   - pressing an arc opens its question (ph_arc_hit).
+ *
+ * Nothing is merged and nothing new is heard: this is only what is drawn.
+ *
+ * WHERE: an arc IS the gauge's track as a lens page draws it (PH_RING_R,
+ * PH_RING_W), and a tick is a lit bar across it. Every fitted line on the
+ * glass is already kept off that track (ph_box_clears_gauge), so neither
+ * can be written through. The arcs keep three degrees off the notch, which
+ * is the clock's.
+ *
+ * HOW HEAVY: the first drawing had a 4 px line and 5 px ticks, and rendered
+ * at the panel's size they were hairs - fifteen of them said less than the
+ * four dots they replaced. The arc is the track's full width and a tick is
+ * seven across, ten with the radio.
+ *
+ * Bearings are degrees clockwise from 12 o'clock and RUN ON past 360, from
+ * PH_ARC_LO_DEG over the top to PH_ARC_HI_DEG, so that going from any tick
+ * to any other never crosses the bottom of the glass. */
+#define PH_ARC_LO_DEG    228
+#define PH_ARC_HI_DEG    492
+/* Eight, so each arc is a whole sixty degrees: the panel draws an arc's
+ * ends on whole degrees, and a half would make the left unlike the right. */
+#define PH_ARC_GAP_DEG   8
+#define PH_ARC_W         PH_RING_W
+#define PH_TICK_R0       (PH_RING_R - PH_RING_W / 2)
+#define PH_TICK_R1       (PH_RING_R + PH_RING_W / 2)
+/* The tick with the radio reaches this far out and no further: the charge
+ * arc runs over the top of the glass from radius 220 (pharos_hud.c holds
+ * the two apart at build time). */
+#define PH_TICK_LIVE_R1  218
+#define PH_TICK_W        7
+#define PH_TICK_LIVE_W   10
+/* Every check the ring can hold has a tick: none is left off the rim. */
+#define PH_TICK_MAX      20
+/* A press this far in from the ticks still means the arc; a fingertip is
+ * wider than a tick is long. Further in is the page's own. */
+#define PH_ARC_HIT_R0    (PH_TICK_R0 - 16)
+
+typedef enum {
+    PH_TICK_QUIET = 0, /* looked, found nothing              */
+    PH_TICK_NOTED,     /* something worth knowing            */
+    PH_TICK_FINDING,   /* one real finding                   */
+    PH_TICK_ALARM,     /* act on this                        */
+    PH_TICK_WAITING,   /* armed, has not had its turn yet    */
+    PH_TICK_DEAF,      /* had its turn and could not hear    */
+    PH_TICK_N,
+} ph_tick_t;
+
+/* The piece of rim question g owns. lo < hi, both in PH_ARC_LO..HI_DEG.
+ * A question that is not one of the four gets lo == hi == 0. */
+void ph_arc_span(ph_group_t g, float *lo, float *hi);
+/* The bearing of tick k of n on question g's arc: n even cells, a tick in
+ * the middle of each. n == 0 or k >= n is answered as the nearest real tick
+ * (the arc's middle, the last tick) rather than a bearing off the arc. */
+float ph_tick_deg(ph_group_t g, unsigned k, unsigned n);
+/* What one check's tick says. `reported` is whether it has given a reading
+ * at all, `deaf` whether that reading was "I cannot hear", `level` the
+ * page's own 0..3 (quiet, noted, finding, alarm). A level that is none of
+ * those is no reading: it is never drawn as quiet. */
+uint8_t ph_tick_of(bool reported, bool deaf, uint8_t level);
+/* What a tick adds to its question's light (ph_light_fold): its level, or 4
+ * for one with no opinion - waiting and deaf alike. */
+uint8_t ph_tick_light(uint8_t tick);
+/* The ink of one tick: from radius r0 out to r1, w wide, round ends
+ * included. `grown` is how far the check holding the radio has grown into
+ * its long shape, 0 (at rest) to 255. A deaf check is a stub. */
+void ph_tick_bar(uint8_t tick, uint8_t grown, int16_t *r0, int16_t *r1,
+                 uint8_t *w);
+/* Which question a press at (dx, dy) from the middle of the glass is on,
+ * or -1. On the arc or outside it, to the edge of the glass; half a gap
+ * past an arc's end still counts, the notch never does. */
+int ph_arc_hit(int16_t dx, int16_t dy);
+/* The beam on its way from one bearing to another, eased, t_ms into the
+ * sweep. ph_beam_deg() is this between two dots. */
+float ph_beam_between(float from_deg, float to_deg, uint32_t t_ms);
+
 /* THE PING: a ring that leaves the listening watch's dot and fades.
  *
  * Between hand-overs nothing on the rim moved, and five seconds of a still

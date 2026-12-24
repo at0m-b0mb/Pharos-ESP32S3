@@ -179,3 +179,4 @@ edited by hand. Each has a script that rebuilds it:
 | `font/pharos_font_*.c` | `python3 tools/fonts/build_fonts.py` |
 | `img/pharos_keeper_img_*.c`, `img/pharos_prop_img.c` | `make -C tools/avatar` (needs Blender) |
 | `img/pharos_aura_img.c` | `python3 tools/aura/gen_aura.py` |
+| `img/pharos_rim_img.c` | `python3 tools/rim/gen_rim.py` (`--check` fails if the file is stale) |

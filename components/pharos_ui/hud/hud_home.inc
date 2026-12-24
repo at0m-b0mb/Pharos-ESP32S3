@@ -46,15 +46,17 @@ static void arc_move(lv_obj_t *arc, int a0, int w)
     }
 }
 
-static void beam_place(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
+static void beam_place(float from_deg, float to_deg, uint32_t t_ms)
 {
-    const int deg = (int)(ph_beam_deg(from, to, n, t_ms) + 0.5f);
+    const int deg = (int)(ph_beam_between(from_deg, to_deg, t_ms) + 0.5f);
+    /* ph_beam_width() asks only whether the beam is going anywhere. */
+    const unsigned going = (from_deg != to_deg) ? 1u : 0u;
     /* The boxes first, so that everything the spans then invalidate is
      * measured from where they now are. */
     bool moved = false;
     for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
         if (!s_h_beam_box[i] || !s_h_beam[i]) continue;
-        const int w = (int)ph_beam_width(k_beam_deg[i], from, to, t_ms);
+        const int w = (int)ph_beam_width(k_beam_deg[i], 0, going, t_ms);
         const pr_rect_t r = pr_sector_box(HOME_BEAM_R0, HOME_BEAM_R1,
                                           (float)(deg - w / 2), (float)w,
                                           HOME_BEAM_PAD);
@@ -80,7 +82,7 @@ static void beam_place(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
         /* Each span is centred on the same bearing and differs only in how
          * wide it is, so they nest and the overlap is what makes the core
          * bright. */
-        const int w = (int)ph_beam_width(k_beam_deg[i], from, to, t_ms);
+        const int w = (int)ph_beam_width(k_beam_deg[i], 0, going, t_ms);
         int a0 = (deg - 90 - w / 2) % 360;
         if (a0 < 0) a0 += 360;
         arc_move(s_h_beam[i], a0, w);
@@ -90,40 +92,130 @@ static void beam_place(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
 static void beam_sweep_cb(void *obj, int32_t v)
 {
     (void)obj;
-    if (s_h_beam_at < 0 || s_h_beam_from < 0 || s_h_beam_n == 0) return;
-    beam_place((unsigned)s_h_beam_from, (unsigned)s_h_beam_at, s_h_beam_n,
-               (uint32_t)v);
+    if (s_h_beam_at < 0 || s_h_beam_n == 0) return;
+    beam_place(s_h_beam_deg_from, s_h_beam_deg_to, (uint32_t)v);
 }
 
-/* The dot of the watch that has just been handed the radio grows as the beam
- * reaches it, a little past its size and back. */
+/* ---- the ticks ---------------------------------------------------------
+ *
+ * DRAW ONE BAR, AND ONLY IF IT CHANGED. `was` is what the line is showing;
+ * a line told the same points again repaints all the same. The ink runs
+ * from radius r0 to r1 with its round ends included (ph_tick_bar), and a
+ * line's round end reaches half its width past its point, so the points
+ * stand that far inside. */
+static void bar_put(lv_obj_t *o, lv_point_precise_t *pt, home_bar_t *was,
+                    float deg, int16_t r0, int16_t r1, uint8_t w)
+{
+    if (!o) return;
+    const pr_point_t a = pr_polar((int16_t)(r0 + w / 2), deg);
+    const pr_point_t b = pr_polar((int16_t)(r1 - w / 2), deg);
+    if (was->set && was->x0 == a.x && was->y0 == a.y && was->x1 == b.x &&
+        was->y1 == b.y && was->w == w) {
+        return;
+    }
+    *was = (home_bar_t){ a.x, a.y, b.x, b.y, w, true };
+    const int16_t ax = (int16_t)(a.x < b.x ? a.x : b.x);
+    const int16_t ay = (int16_t)(a.y < b.y ? a.y : b.y);
+    pt[0].x = a.x - ax;
+    pt[0].y = a.y - ay;
+    pt[1].x = b.x - ax;
+    pt[1].y = b.y - ay;
+    lv_line_set_points(o, pt, 2);
+    /* A size of its own, as the card's glyph lines have: a bar that stands
+     * straight up has points with no width between them, and an object
+     * nothing wide is one the refresh may pass over. */
+    lv_obj_set_size(o, (int32_t)(a.x < b.x ? b.x - a.x : a.x - b.x) + 1,
+                    (int32_t)(a.y < b.y ? b.y - a.y : a.y - b.y) + 1);
+    lv_obj_set_pos(o, ax, ay);
+    if (lv_obj_get_style_line_width(o, LV_PART_MAIN) != (int32_t)w) {
+        lv_obj_set_style_line_width(o, (int32_t)w, 0);
+    }
+}
+
+static void line_ink(lv_obj_t *o, uint32_t rgb, lv_opa_t opa)
+{
+    if (!o) return;
+    const lv_color_t want = lv_color_hex(rgb);
+    if (!lv_color_eq(lv_obj_get_style_line_color(o, LV_PART_MAIN), want)) {
+        lv_obj_set_style_line_color(o, want, 0);
+    }
+    if (lv_obj_get_style_line_opa(o, LV_PART_MAIN) != opa) {
+        lv_obj_set_style_line_opa(o, opa, 0);
+    }
+}
+
+/* What a tick is drawn in. The four readings are the face's own four
+ * colours. One still waiting its turn is the rim's own unlit colour: a
+ * shade off the arc it stands in, so that it can be seen to be there and
+ * says nothing. ONE THAT COULD NOT HEAR IS NEITHER: it is the page's dim
+ * ink, on a stub (ph_tick_bar), and never the green of "looked and found
+ * nothing". */
+static uint32_t home_tick_colour(uint8_t kind)
+{
+    switch (kind) {
+    case PH_TICK_QUIET:   return PS_GOOD;
+    case PH_TICK_NOTED:   return PS_WARN;
+    case PH_TICK_FINDING: return PS_HIGH;
+    case PH_TICK_ALARM:   return PS_BAD;
+    case PH_TICK_DEAF:    return C_DIM;
+    default:              return C_RIM;
+    }
+}
+
+/* The tick of the check holding the radio, at the size it has got to.
+ * Called when that size changes; the paint does every other tick. */
+static void home_live_shape(void)
+{
+    if (s_h_beam_at < 0 || (unsigned)s_h_beam_at >= s_h_ticks ||
+        s_h_beam_at >= PH_TICK_MAX) {
+        return;
+    }
+    const unsigned i = (unsigned)s_h_beam_at;
+    int16_t r0 = 0, r1 = 0;
+    uint8_t w = 0;
+    ph_tick_bar(s_h_tick_kind[i], s_h_grown, &r0, &r1, &w);
+    bar_put(s_h_tick[i], s_h_tick_pt[i], &s_h_tick_was[i], s_h_tick_at[i], r0, r1, w);
+}
+
+/* The tick of the watch that has just been handed the radio grows as the
+ * beam reaches it. Outward only: inward is where the words are. */
 static void dot_pop_cb(void *obj, int32_t v)
 {
     (void)obj;
-    s_h_dot_px = (int)v;
-    if (s_h_beam_at >= 0 && s_h_beam_at < PHAROS_HUD_HOME_MAX &&
-        s_h_dot[s_h_beam_at]) {
-        lv_obj_set_size(s_h_dot[s_h_beam_at], v, v);
-    }
+    s_h_grown = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    home_live_shape();
 }
 
+/* THE PING: a wider, fainter copy of the listening tick that swells and
+ * fades. It was a ring leaving a dot; a tick has no ring, so it is the
+ * tick's own shape, drawn under it. One small line, the same clock. */
 static void ping_cb(void *obj, int32_t v)
 {
-    if (s_h_beam_at < 0 || s_h_beam_at >= PHAROS_HUD_HOME_MAX) return;
-    lv_obj_t *d = s_h_dot[s_h_beam_at];
-    if (!d) return;
-    /* Not while the beam is in transit: the ring would leave a dot the beam
-     * has not reached yet. */
+    if (!s_h_ping) return;
+    const bool live = s_h_beam_at >= 0 && (unsigned)s_h_beam_at < s_h_ticks &&
+                      s_h_beam_at < PH_TICK_MAX;
+    /* Not while the beam is in transit: the ping would leave a tick the
+     * beam has not reached yet. */
     const bool moving = lv_anim_get(obj, beam_sweep_cb) != NULL ||
                         (s_fx_off & PHAROS_HUD_FX_PING) != 0u;
-    const lv_opa_t opa = moving ? 0 : (lv_opa_t)ph_ping_opa((uint32_t)v);
-    const int32_t pad = moving ? 0 : (int32_t)ph_ping_pad((uint32_t)v);
-    if (lv_obj_get_style_outline_opa(d, LV_PART_MAIN) != opa) {
-        lv_obj_set_style_outline_opa(d, opa, 0);
+    const lv_opa_t opa = (!live || moving) ? 0 : (lv_opa_t)ph_ping_opa((uint32_t)v);
+    if (opa == 0) {
+        show(s_h_ping, false);
+        return;
     }
-    if (lv_obj_get_style_outline_pad(d, LV_PART_MAIN) != pad) {
-        lv_obj_set_style_outline_pad(d, pad, 0);
-    }
+    const unsigned i = (unsigned)s_h_beam_at;
+    const int pad = (int)ph_ping_pad((uint32_t)v);
+    int16_t r0 = 0, r1 = 0;
+    uint8_t w = 0;
+    ph_tick_bar(s_h_tick_kind[i], s_h_grown, &r0, &r1, &w);
+    /* Wider by the pad on each side, and no longer: outward it would leave
+     * the glass and inward it would reach the words. Never as wide as it is
+     * long, for the reason a tick is not (ph_tick_bar). */
+    const int most = (int)(r1 - r0) - 1;
+    bar_put(s_h_ping, s_h_ping_pt, &s_h_ping_was, s_h_tick_at[i], r0, r1,
+            (uint8_t)((int)w + 2 * pad > most ? most : (int)w + 2 * pad));
+    line_ink(s_h_ping, home_tick_colour(s_h_tick_kind[i]), opa);
+    show(s_h_ping, true);
 }
 
 static void ping_start(lv_obj_t *page)
@@ -139,77 +231,58 @@ static void ping_start(lv_obj_t *page)
     lv_anim_start(&a);
 }
 
-/* Aim the beam at watch `to`. With somewhere to come from it sweeps there;
- * with nowhere (first paint, a rebuilt face, a ring that changed size) it is
- * simply put there, at rest. */
-static void beam_aim(lv_obj_t *page, int from, int to, unsigned n)
+/* Aim the beam at the bearing `to`. With somewhere to come from it sweeps
+ * there; with nowhere (first paint, a rebuilt face, a rim whose ticks have
+ * moved) it is simply put there, at rest. */
+static void beam_aim(lv_obj_t *page, bool swept, float from, float to)
 {
     lv_anim_delete(page, beam_sweep_cb);
     lv_anim_delete(page, dot_pop_cb);
-    if (from < 0 || from == to || (unsigned)from >= n ||
-        (s_fx_off & PHAROS_HUD_FX_SWEEP) != 0u) {
-        s_h_beam_from = to;
-        s_h_dot_px = HOME_DOT_LIVE_PX;
-        beam_place((unsigned)to, (unsigned)to, n, 0);
+    s_h_beam_deg_to = to;
+    if (!swept || from == to || (s_fx_off & PHAROS_HUD_FX_SWEEP) != 0u) {
+        s_h_beam_deg_from = to;
+        s_h_grown = 255;
+        home_live_shape();
+        beam_place(to, to, 0);
         return;
     }
-    s_h_beam_from = from;
+    s_h_beam_deg_from = from;
     s_h_beam_tick = lv_tick_get();
     s_h_beam_swept = true;
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, page);
     lv_anim_set_exec_cb(&a, beam_sweep_cb);
-    /* Linear in time: ph_beam_deg() does the easing itself, and is the
-     * function the host suite holds to the dots. */
+    /* Linear in time: ph_beam_between() does the easing itself, and is the
+     * function the host suite holds to the ticks. */
     lv_anim_set_values(&a, 0, (int32_t)PH_BEAM_SWEEP_MS);
     lv_anim_set_duration(&a, PH_BEAM_SWEEP_MS);
     lv_anim_start(&a);
 
     if (s_fx_off & PHAROS_HUD_FX_POP) {
-        s_h_dot_px = HOME_DOT_LIVE_PX;
+        s_h_grown = 255;
+        home_live_shape();
         return;
     }
+    /* At rest until the beam is nearly there, then out to its long shape.
+     * Starting the animation puts it at rest now. */
     lv_anim_init(&a);
     lv_anim_set_var(&a, page);
     lv_anim_set_exec_cb(&a, dot_pop_cb);
-    lv_anim_set_values(&a, HOME_DOT_PX, HOME_DOT_LIVE_PX);
+    lv_anim_set_values(&a, 0, 255);
     lv_anim_set_delay(&a, PH_BEAM_SWEEP_MS - 140u);
     lv_anim_set_duration(&a, 300);
-    lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
     lv_anim_start(&a);
 }
 
 /* ---- HOME ------------------------------------------------------------- */
 
-/* WHERE WATCH i SITS ON THE RING.
- *
- * Along the same 270 degrees the score arc covers, not all the way round.
- * Spreading them over the full circle put a dot in the gauge's bottom notch,
- * on top of the clock - and that notch is the one piece of rim the reading
- * never uses, which is exactly why the clock was moved there. Sharing the
- * arc's own span also makes the dots read as part of the instrument rather
- * than as a second, unrelated ring.
- *
- * Degrees clockwise from 12 o'clock, matching pr_polar(). */
-/* WHERE A WATCH DOT SITS. ONE ANSWER, NOT TWO.
- *
- * This used to compute its own 225 + 270*i/(n-1) while ph_beam_deg()
- * computed the same ring in pharos_halo.c, host-tested, from its own
- * constants. Two copies of one geometry is a bug waiting for somebody to
- * edit one of them - and somebody did: narrowing the dot arc to 200 degrees
- * so the end dots stopped landing on the tally moved the BEAM and left the
- * DOTS where they were, so the lamp pointed at empty rim and a dot still
- * sat on the "S" of SKIMMERS. The host suite passed, because the host suite
- * can only see the copy that lives in the engine.
- *
- * The beam and the dots describe the same ring, so they ask the same
- * function. ph_beam_deg(i, i, ...) is its steady state. */
-static float home_dot_deg(unsigned i, unsigned n)
-{
-    return ph_beam_deg(i, i, n, 0);
-}
-
+/* ONE GEOMETRY. The rim asks ph_tick_deg() for where a tick is drawn,
+ * where the beam points and what a press on it opens, and the names ask
+ * ph_light_name_at(). Two copies of one geometry is a bug waiting for
+ * somebody to edit one of them - and somebody did, once: the beam moved
+ * and the dots stayed. */
 static uint32_t home_dot_colour(uint8_t st)
 {
     /* The face's own four levels, mapped by the caller from the ring's
@@ -231,123 +304,130 @@ void pharos_hud_home(const struct pharos_hud_home *h)
     toast_tick();
 
     unsigned n = h->n;
-    if (n > PHAROS_HUD_HOME_MAX) n = PHAROS_HUD_HOME_MAX;
+    if (n > (unsigned)PH_GROUP_N) n = (unsigned)PH_GROUP_N;
     s_h_n = n;
 
-    /* One light per question (one dot per watch, before). Its colour is what it
-     * last found; its OPACITY is
-     * how long ago, because there is one radio and the watches take turns. A
-     * ring that drew a forty-second-old reading in the same ink as a live one
-     * would be claiming sixteen receivers this device does not have. */
-    for (unsigned i = 0; i < PHAROS_HUD_HOME_MAX; i++) {
-        if (i >= n) { show(s_h_dot[i], false); show(s_h_name[i], false); continue; }
-        /* The layout's own dot radius, not a second copy of it. These were
-         * 168 and PS_RING_R - 28 = 178, so every clearance pd_ring_layout()
-         * proved was proved about a ring ten pixels from the drawn one. */
-        const pr_point_t pt = pr_polar(PD_RING_DOT_R, home_dot_deg(i, n));
-        /* The live watch is BIGGER as well as lit. The beam says which one
-         * is listening; the dot should say the same thing on its own, for
-         * the glance that lands on the rim rather than the middle. */
+    /* THE FOUR NAMES, one under each arc.
+     *
+     * Where each goes is ph_light_name_at(), pure and host-tested against
+     * the ticks, the keeper and the verdict word. Faded with the freshest
+     * reading that says the worst its question has to say, because a name
+     * at full strength over forty-second-old readings would claim they are
+     * live. The one whose check has the radio is lit. */
+    for (unsigned i = 0; i < (unsigned)PH_GROUP_N; i++) {
+        const bool draw_name = i < n && h->label_on[i] && h->label[i] && h->label[i][0];
+        show(s_h_name[i], draw_name);
+        if (!draw_name) continue;
         const bool active = ((int)i == h->active);
-        /* The watch being handed the radio stays small until the beam gets
-         * there, then grows: s_h_dot_px is that, and the beam's business. A
-         * hand-over this paint has not been told about yet (the beam is
-         * aimed further down) draws one frame at rest size, never at the
-         * last watch's. */
-        const int size = (active && h->active == s_h_beam_at) ? s_h_dot_px
-                                                              : HOME_DOT_PX;
-        if (lv_obj_get_width(s_h_dot[i]) != size) {
-            lv_obj_set_size(s_h_dot[i], size, size);
-        }
-        lv_obj_align(s_h_dot[i], LV_ALIGN_CENTER, pt.x - PR_CX, pt.y - PR_CY);
-        set_bg(s_h_dot[i], home_dot_colour(h->state[i]));
-        /* The ping is drawn in the dot's own colour, and only the listening
-         * dot has one. */
-        if (active) {
-            const lv_color_t want = lv_color_hex(home_dot_colour(h->state[i]));
-            if (!lv_color_eq(lv_obj_get_style_outline_color(s_h_dot[i], LV_PART_MAIN), want)) {
-                lv_obj_set_style_outline_color(s_h_dot[i], want, 0);
-            }
-        } else if (lv_obj_get_style_outline_opa(s_h_dot[i], LV_PART_MAIN) != 0) {
-            lv_obj_set_style_outline_opa(s_h_dot[i], LV_OPA_TRANSP, 0);
-        }
-        /* fade 0 = fresh. Never below 25%: a dot that faded to nothing would
-         * read as "this watch is gone" rather than "not looked at lately". */
         const uint8_t f = h->fade[i];
         uint8_t opa = (f >= 3u) ? 64u : (uint8_t)(255u - f * 60u);
         if (active) opa = 255u;
-        /* Asked first: a style set is a repaint whether or not it changed
-         * anything, and this ran for every dot on every paint. */
-        if (lv_obj_get_style_bg_opa(s_h_dot[i], LV_PART_MAIN) != opa) {
-            lv_obj_set_style_bg_opa(s_h_dot[i], opa, 0);
+        int16_t ndx = 0, ndy = 0;
+        ph_light_name_at(i, n, &ndx, &ndy);
+        /* Truncated to what the geometry can place; the full name is on
+         * the browse card and the live face. See PD_RING_NAME_MAX. */
+        char nm[PD_RING_NAME_MAX + 1];
+        unsigned k = 0;
+        while (k < PD_RING_NAME_MAX && h->label[i][k]) {
+            nm[k] = h->label[i][k];
+            k++;
         }
-        show(s_h_dot[i], true);
-
-        /* THE NAME, for the lights the caller named.
-         *
-         * The ring drew one unnamed dot per armed check and its names had
-         * been taken off, rightly: sixteen never fitted. It carries the
-         * four questions now (ui_page_home.inc, home_dots) and four short
-         * names do. Where each goes is ph_light_name_at(), pure and
-         * host-tested against the light, the keeper and the verdict word -
-         * the layout this used to ask (pd_ring_layout) models a ring that
-         * is no longer the one drawn. Faded with its light, because a name
-         * at full strength beside a forty-second-old reading would claim
-         * the reading is live. */
-        const bool draw_name = h->label_on[i] && h->label[i] && h->label[i][0];
-        show(s_h_name[i], draw_name);
-        if (draw_name) {
-            int16_t ndx = 0, ndy = 0;
-            ph_light_name_at(i, n, &ndx, &ndy);
-            /* Truncated to what the geometry can place; the full name is on
-             * the browse card and the live face. See PD_RING_NAME_MAX. */
-            char nm[PD_RING_NAME_MAX + 1];
-            unsigned k = 0;
-            while (k < PD_RING_NAME_MAX && h->label[i][k]) {
-                nm[k] = h->label[i][k];
-                k++;
-            }
-            nm[k] = '\0';
-            set_text(s_h_name[i], nm);
-            lv_obj_align(s_h_name[i], LV_ALIGN_CENTER, ndx, ndy);
-            set_fg(s_h_name[i], active ? C_ACCENT : C_DIMMER);
+        nm[k] = '\0';
+        set_text(s_h_name[i], nm);
+        lv_obj_align(s_h_name[i], LV_ALIGN_CENTER, ndx, ndy);
+        set_fg(s_h_name[i], active ? C_ACCENT : C_DIMMER);
+        if (lv_obj_get_style_text_opa(s_h_name[i], LV_PART_MAIN) != opa) {
             lv_obj_set_style_text_opa(s_h_name[i], opa, 0);
         }
+    }
+
+    /* THE TICKS. One per armed check, each on its own question's arc and
+     * each saying what its own check last said: its colour is the reading,
+     * its OPACITY is how long ago, because there is one radio and the
+     * checks take turns. A rim that drew a forty-second-old reading in the
+     * same ink as a live one would be claiming twenty receivers this device
+     * does not have. */
+    unsigned nt = h->ticks;
+    if (nt > (unsigned)PH_TICK_MAX) nt = (unsigned)PH_TICK_MAX;
+    unsigned per[PH_GROUP_N] = { 0 }, at[PH_GROUP_N] = { 0 };
+    for (unsigned i = 0; i < nt; i++) {
+        if (h->tick_group[i] < (unsigned)PH_GROUP_N) per[h->tick_group[i]]++;
+    }
+    const int live = (h->tick_live >= 0 && (unsigned)h->tick_live < nt &&
+                      h->tick_group[h->tick_live] < (unsigned)PH_GROUP_N)
+                         ? h->tick_live : -1;
+    s_h_ticks = nt;
+    /* Each can be taken off the glass from the console (`screen fx`), so
+     * that what it costs to draw is measured on the board and not argued. */
+    for (unsigned g = 0; g < (unsigned)PH_GROUP_N; g++) {
+        show(s_h_arc[g], (s_fx_off & PHAROS_HUD_FX_ARCS) == 0u);
+    }
+    for (unsigned i = 0; i < (unsigned)PH_TICK_MAX; i++) {
+        if (i >= nt || h->tick_group[i] >= (unsigned)PH_GROUP_N ||
+            (s_fx_off & PHAROS_HUD_FX_TICKS) != 0u) {
+            show(s_h_tick[i], false);
+            continue;
+        }
+        const ph_group_t g = (ph_group_t)h->tick_group[i];
+        const uint8_t kind = h->tick_state[i];
+        const bool active = ((int)i == live);
+        s_h_tick_at[i] = ph_tick_deg(g, at[g]++, per[g]);
+        s_h_tick_kind[i] = kind;
+        /* The check being handed the radio stays at rest until the beam
+         * gets there, then grows: s_h_grown is that, and the beam's
+         * business. A hand-over this paint has not been told about yet (the
+         * beam is aimed further down) draws one frame at rest, never at the
+         * last check's size. */
+        int16_t r0 = 0, r1 = 0;
+        uint8_t w = 0;
+        ph_tick_bar(kind, (active && live == s_h_beam_at) ? s_h_grown : 0, &r0, &r1, &w);
+        bar_put(s_h_tick[i], s_h_tick_pt[i], &s_h_tick_was[i], s_h_tick_at[i], r0, r1, w);
+        /* fade 0 = fresh. Never below 25%: a tick that faded to nothing
+         * would read as "this check is gone" rather than "not looked at
+         * lately". One still waiting has no reading to age: it is drawn
+         * at full strength, so that it can be seen to be there. */
+        const uint8_t f = h->tick_fade[i];
+        lv_opa_t opa = (f >= 3u) ? 64u : (lv_opa_t)(255u - f * 60u);
+        if (active || kind == PH_TICK_WAITING || kind >= PH_TICK_N) opa = 255u;
+        line_ink(s_h_tick[i], home_tick_colour(kind), opa);
+        show(s_h_tick[i], true);
     }
 
     const uint32_t rgb = ps_alert_colour(h->worst_state);
     aura_set(rgb);
 
-    /* THE BEAM, swept to the watch holding the radio.
+    /* THE BEAM, swept to the tick of the check holding the radio.
      *
-     * The dots say what each watch last found; only this says which one is
-     * listening NOW. Repositioned just when the active watch changes - the
-     * arcs are otherwise untouched, so a steady screen invalidates nothing.
+     * The ticks say what each check last found; only this says which one is
+     * listening NOW. Repositioned just when that changes - the arcs are
+     * otherwise untouched, so a steady screen invalidates nothing.
      *
-     * It stops short of the dots on purpose. An earlier version reached past
-     * them and lit every watch it crossed, which reads as six detectors
-     * reporting at once - the exact claim the faded-dot scheme exists to
-     * avoid making. */
-    /* The bearing depends on how many dots share the ring as well as which
-     * one is active: arming a watch moves every dot, and the beam with it. */
-    if (h->active != s_h_beam_at || n != s_h_beam_n) {
-        /* IT SWEEPS THERE. It used to be put there: ph_beam_deg() has eased
-         * between two watches since it was written, and this called it with
-         * the same watch twice, so the beam jumped. A ring that changed size
-         * has moved every dot, and a beam that was off has nowhere to come
-         * from; those two are still simply placed. */
-        const int from = (n == s_h_beam_n && s_h_beam_at >= 0) ? s_h_beam_at : -1;
-        s_h_beam_at = h->active;
-        s_h_beam_n = n;
-        const bool on = (h->active >= 0 && n > 0 && (unsigned)h->active < n);
+     * It stays inside the ticks on purpose. An earlier version reached past
+     * the ring and lit every watch it crossed, which reads as six detectors
+     * reporting at once - the exact claim the fading exists to avoid
+     * making. */
+    /* The bearing depends on how many ticks share the arc as well as which
+     * one is live: arming a check moves its neighbours, and the beam with
+     * them. */
+    const float want = (live >= 0) ? s_h_tick_at[live] : 0.0f;
+    if (live != s_h_beam_at || nt != s_h_beam_n ||
+        (live >= 0 && want != s_h_beam_deg_to)) {
+        /* IT SWEEPS THERE, from the tick it was on. A rim whose ticks have
+         * changed number has moved them, and a beam that was off has
+         * nowhere to come from; those two are simply placed. */
+        const bool swept = (nt == s_h_beam_n && s_h_beam_at >= 0);
+        const float from = s_h_beam_deg_to;
+        s_h_beam_at = live;
+        s_h_beam_n = nt;
         for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
-            show(s_h_beam[i], on);
+            show(s_h_beam[i], live >= 0);
         }
-        if (on) {
-            beam_aim(s_page[PAGE_HOME], from, h->active, n);
+        if (live >= 0) {
+            beam_aim(s_page[PAGE_HOME], swept, from, want);
         } else {
             lv_anim_delete(s_page[PAGE_HOME], beam_sweep_cb);
             lv_anim_delete(s_page[PAGE_HOME], dot_pop_cb);
+            show(s_h_ping, false);
         }
     }
     for (unsigned i = 0; i < HOME_BEAM_BANDS; i++) {
@@ -387,19 +467,13 @@ void pharos_hud_home(const struct pharos_hud_home *h)
 int pharos_hud_home_hit(int16_t x, int16_t y)
 {
     if (!s_built || s_h_n == 0) return -1;
-    /* Same layout the paint used, so the thing you press is the thing you
-     * saw. A separate hit-test table is a second source of truth. */
-    for (unsigned i = 0; i < s_h_n; i++) {
-        /* PD_RING_DOT_R, not PS_RING_R - 28. They happen to be the same
-         * number today and that is luck: this file has already shipped a
-         * layout that proved its clearances about r=168 while the HUD drew
-         * at 178, and the hit test is the half nobody photographs. The
-         * thing you press must be derived from the thing you saw. */
-        const pr_point_t pt = pr_polar(PD_RING_DOT_R, home_dot_deg(i, s_h_n));
-        const int dx = (int)x - pt.x, dy = (int)y - pt.y;
-        /* 30 px of slop, not 7: the dot is the TARGET, not the button. A
-         * fingertip is ~9 mm and the dots are 14 px apart from nothing. */
-        if (dx * dx + dy * dy <= 30 * 30) return (int)i;
+    /* THE ARC IS THE BUTTON, and ph_arc_hit() is the same function the
+     * ticks are placed by, so the thing you press is the thing you saw. On
+     * the arc or outside it, a little way in for a fingertip, and no
+     * further: inside that is still the edge that means "next place". */
+    const int arc = ph_arc_hit((int16_t)(x - PR_CX), (int16_t)(y - PR_CY));
+    if (arc >= 0 && (unsigned)arc < s_h_n) return arc;
+    for (unsigned i = 0; i < s_h_n && i < (unsigned)PH_GROUP_N; i++) {
         /* ...and its NAME is the button too: somebody reads "TOOLS" and
          * presses the word. Same position rule the paint used. */
         if (s_h_name[i] && !lv_obj_has_flag(s_h_name[i], LV_OBJ_FLAG_HIDDEN)) {
@@ -482,34 +556,52 @@ static void home_build(void)
         lv_obj_set_style_arc_rounded(s_h_beam[i], true, LV_PART_INDICATOR);
         show(s_h_beam[i], false);
     }
-    /* A DOT AND, WHEN THERE IS ROOM, ITS NAME.
+    /* THE RIM: FOUR ARCS, AND A TICK FOR EVERY ARMED CHECK.
      *
-     * The ring used to be bare dots, with a comment pointing at a note
-     * that does not exist. Meanwhile pharos_ui.c was still running forty
-     * lines of capacity-aware, worst-first label selection whose result
-     * nothing consumed - the LUMEN rewrite dropped the labels and left
-     * the machinery that chose them.
-     *
-     * The cost of that was the whole point of the screen: twelve dots,
-     * two of them amber, and no way to tell WHICH watch wanted attention
-     * without stepping through every one. A ring that can show you
-     * something is wrong but not what is wrong makes you walk the list
-     * anyway, which is the work the ring exists to save.
-     *
-     * Not every dot is named - fourteen names do not fit on a 466 px
-     * circle at any radius.
-     * The caller names the ones that matter (whichever holds the radio,
-     * whatever has something to report, worst first) and the rest stay
-     * bare. An instrument does not number every tick. */
-    for (unsigned i = 0; i < PHAROS_HUD_HOME_MAX; i++) {
-        s_h_dot[i] = mk_surface(p, 14, 14, 0, 0, C_TRACK, LV_OPA_COVER,
-                                LV_RADIUS_CIRCLE);
-        /* The ping's ring. Present on every dot and invisible on all
-         * but the one listening; see ping_cb(). */
-        lv_obj_set_style_outline_width(s_h_dot[i], 2, 0);
-        lv_obj_set_style_outline_opa(s_h_dot[i], LV_OPA_TRANSP, 0);
-        lv_obj_set_style_outline_pad(s_h_dot[i], 0, 0);
-        show(s_h_dot[i], false);
+     * The ring was a dot for every check with no names, then four named
+     * lights on a bare rim. It is both now: the four names stay where they
+     * were, each under an arc of the gauge's own track, and every armed
+     * check has a tick on its question's arc (pharos_halo.h, "the home
+     * rim"). The arcs are made here once and never changed again; only
+     * the ticks change, and a tick is a line a few pixels long. */
+    /* EACH ARC IS A PICTURE, NOT AN lv_arc. Drawn once is not drawn
+     * once: a tick lies on its arc, so every tick that changes has the
+     * piece of arc under it drawn again, and LVGL sets up a whole circle's
+     * masks to draw a piece of an arc. Measured on the board, the four
+     * arcs made one frame in a hundred slow where the old page had one in
+     * fourteen hundred; a stored picture has nothing to set up. The
+     * numbers, and the shape, are in tools/rim/gen_rim.py. */
+    for (unsigned g = 0; g < (unsigned)PH_GROUP_N; g++) {
+        s_h_arc[g] = lv_image_create(p);
+        lv_obj_remove_flag(s_h_arc[g], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(s_h_arc[g], LV_OBJ_FLAG_CLICKABLE);
+        lv_image_set_src(s_h_arc[g], &pharos_rim_img[g]);
+        lv_obj_set_style_image_recolor(s_h_arc[g], lv_color_hex(C_TRACK), 0);
+        lv_obj_set_pos(s_h_arc[g], pharos_rim_at[g][0], pharos_rim_at[g][1]);
+    }
+    /* The ping's line first, so that it lies under the tick it copies. */
+    for (unsigned i = 0; i <= (unsigned)PH_TICK_MAX; i++) {
+        lv_obj_t *o = lv_line_create(p);
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_line_width(o, PH_TICK_W, 0);
+        lv_obj_set_style_line_rounded(o, true, 0);
+        lv_obj_set_style_line_color(o, lv_color_hex(C_RIM), 0);
+        lv_point_precise_t *pt = (i == 0) ? s_h_ping_pt : s_h_tick_pt[i - 1u];
+        pt[0].x = 0; pt[0].y = 0;
+        pt[1].x = 0; pt[1].y = 0;
+        lv_line_set_points(o, pt, 2);
+        show(o, false);
+        if (i == 0) {
+            s_h_ping = o;
+            s_h_ping_was = (home_bar_t){ 0 };
+        } else {
+            s_h_tick[i - 1u] = o;
+            s_h_tick_was[i - 1u] = (home_bar_t){ 0 };
+        }
+    }
+    s_h_ticks = 0;
+    for (unsigned i = 0; i < (unsigned)PH_GROUP_N; i++) {
         s_h_name[i] = mk_label(p, PS_TYPE_LABEL, C_DIMMER, 0, 0, "");
         show(s_h_name[i], false);
     }
