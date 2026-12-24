@@ -645,6 +645,7 @@ int main(void)
     test_motion();
     test_roster();
     test_wps();
+    test_frame();
     test_census();
     test_twin();
     test_report();
@@ -681,7 +682,9 @@ int main(void)
     test_squall();
     test_ie_offsets();
     test_vigil();
+    test_vigil_page();
     test_ward11();
+    test_tamper();
 
     printf("\n%u checks, %u failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

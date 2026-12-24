@@ -130,6 +130,10 @@ bool pharos_lens_probe_report(char *buf, size_t cap, prt_redact_t redact, uint32
          * left unlinked. Declining to answer is a different statement from
          * finding nothing, and this is the only place it is visible. */
         prt_u32(&w, "ambiguous_links", s_engine.ambiguous_links);
+        /* Rows given up to a newcomer, and newcomers turned away because
+         * every row had named a network: see pp_engine_t.displaced. */
+        prt_u32(&w, "displaced", s_engine.displaced);
+        prt_u32(&w, "refused", s_engine.refused);
         prt_arr_begin(&w, "devices");
         for (unsigned i = 0; i < s_engine.n_devices; i++) {
             pp_verdict_t v;

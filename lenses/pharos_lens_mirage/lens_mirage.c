@@ -92,6 +92,12 @@ static bool mirage_mount(void)
 static uint8_t s_camp_channel;
 static uint32_t s_camped_ms;
 
+/* A RETUNE THAT FAILED IS SAID, AND TRIED AGAIN. See the same note in
+ * lens_harvest.c: RADIO DOWN on the face, no reading on the ring, and the
+ * sweep tried again every two seconds. */
+static bool s_radio_down;
+static uint32_t s_down_ms;
+
 static bool mirage_rx(uint8_t camp)
 {
     pharos_scan_plan_t plan = camp ? pharos_scan_plan_camp(camp)
@@ -105,6 +111,8 @@ static bool mirage_rx(uint8_t camp)
 
 static bool mirage_start(void)
 {
+    s_radio_down = false;
+    s_down_ms = 0;
     /* Handed the radio because a flood was overheard: camp where it was
      * heard, since only time on that channel can raise the ceiling. On an
      * ordinary turn, the brisk survey sweep as before. */
@@ -117,7 +125,11 @@ static bool mirage_start(void)
     return mirage_rx(s_camp_channel);
 }
 
-static void mirage_stop(void) { pharos_radio_rx_stop(); }
+static void mirage_stop(void)
+{
+    s_radio_down = false;
+    pharos_radio_rx_stop();
+}
 
 /* The shared activity ribbon: one call per event in, one call per repaint
  * out. Before this, every lens but Watch drew an empty timeline. */
@@ -217,6 +229,17 @@ static void mirage_judge(uint64_t now_us)
 
 static void mirage_tick(uint32_t dt_ms)
 {
+    if (s_radio_down) {
+        s_down_ms += dt_ms;
+        if (s_down_ms >= 2000u) {
+            s_down_ms = 0;
+            if (mirage_rx(0)) {
+                s_radio_down = false;
+                ESP_LOGI(TAG, "the receiver is back: sweeping again");
+            }
+        }
+        return;
+    }
     if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
         return;
     }
@@ -245,6 +268,8 @@ static void mirage_tick(uint32_t dt_ms)
             s_camped_ms = 0;
             if (!mirage_rx(0)) {
                 ESP_LOGE(TAG, "the receiver would not restart its sweep");
+                s_radio_down = true;
+                s_down_ms = 0;
             } else {
                 ESP_LOGI(TAG, "no new names for a while: back to the sweep");
             }
@@ -258,6 +283,8 @@ static void mirage_tick(uint32_t dt_ms)
                      (unsigned)heard);
         } else if (!mirage_rx(0)) {
             ESP_LOGE(TAG, "the receiver would not restart");
+            s_radio_down = true;
+            s_down_ms = 0;
         }
     }
 }
@@ -311,6 +338,10 @@ static bool k_mirage_stage(uint8_t *stage, uint8_t *score, uint8_t *ceiling)
 
 static bool k_mirage_display(struct pharos_lens_display *o)
 {
+    if (s_radio_down) {
+        pharos_lens_radio_down(o);
+        return true;
+    }
     pf_verdict_t v;
     uint8_t heard = 0;
     uint64_t last_new = 0;

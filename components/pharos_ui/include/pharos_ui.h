@@ -67,6 +67,10 @@ bool pharos_ui_ring_cycle_period(unsigned i);
 uint32_t pharos_ui_ring_lap_ms(void);
 bool pharos_ui_ring_running(void);
 void pharos_ui_ring_set_running(bool on);
+/* The Ring page's own row: what the owner wants the ring to do once the
+ * page is left (an open page holds the ring still either way). */
+bool pharos_ui_ring_chosen(void);
+void pharos_ui_ring_choose(bool watch);
 
 /* Forget the saved ring and rebuild it from the shipped defaults. The way back
  * when a stored choice - or a stale one from an older firmware - is not what
@@ -132,6 +136,15 @@ void pharos_ui_fan_stats(uint32_t *events, uint32_t *overheard, uint32_t *pass_u
 
 /* The least stack, in bytes, the analytics task has ever had left. */
 uint32_t pharos_ui_rx_stack_min(void);
+
+/* Bench: make the front page speak as if the Wi-Fi receiver were silent (1)
+ * or off (2), to photograph the page; 0 is hearing, anything else the truth.
+ * The receiver itself is not touched. For the `air ears` console word. */
+void pharos_ui_ears_force(int ears);
+
+/* Bench: stop the UI loop for good, to prove the task watchdog restarts the
+ * device. For the `diag hang` console word. */
+void pharos_ui_bench_hang(void);
 
 /* THE DRILL: play one of the training generator's scenarios (pr_scenario_t)
  * through the device's real detection, alert, sound and screen path, in real

@@ -63,6 +63,9 @@ typedef enum {
      * verdict waits for the turn it asks for. */
     PR_SCENARIO_HS_GRAB,      /* clients knocked off, handshakes collected */
     PR_SCENARIO_PMKID,        /* one radio asking four networks for a key  */
+    /* Tamper's fixture: one ordinary network, then a second radio working
+     * on it three ways at once - see PR_SCENARIO_TAMPER in pharos_range.c. */
+    PR_SCENARIO_TAMPER,       /* forged and broken frames at one network   */
     PR_SCENARIO_COUNT,
 } pr_scenario_t;
 /* How many scenarios the trainer's lessons cover (Footprint cycles these;

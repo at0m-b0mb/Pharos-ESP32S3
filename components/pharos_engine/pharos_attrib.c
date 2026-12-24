@@ -209,8 +209,12 @@ void pat_evaluate(const pat_engine_t *e, const uint8_t spoofed[6],
     if (c > PAT_MAX_CONFIDENCE) c = PAT_MAX_CONFIDENCE;
     out->confidence = (uint8_t)c;
 
-    /* A lead nobody should act on is not a lead. */
+    /* A lead nobody should act on is not a lead - and then it has no
+     * address and no number either. Clearing only the flag left both in the
+     * verdict for the next reader to print. */
     if (out->confidence < 25u) {
         out->have_lead = false;
+        out->confidence = 0;
+        memset(out->lead_mac, 0, sizeof(out->lead_mac));
     }
 }

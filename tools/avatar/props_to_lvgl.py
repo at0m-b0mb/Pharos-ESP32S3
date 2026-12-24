@@ -31,7 +31,7 @@ HALO_H = os.path.join(ROOT, "components", "pharos_ui", "include", "pharos_halo.h
 PROPS = ["camera", "bodycam", "platecam", "glasses", "drone", "tag",
          "flipper", "pwnagotchi", "toolbox", "attack", "leak",
          "deauth", "twin", "flood", "karma", "jam", "harvest", "changed",
-         "whisper", "spam",
+         "whisper", "tamper", "spam",
          "census", "ward", "roster", "spectrum", "locate",
          "system", "survey", "ring", "aegis", "footprint"]
 

@@ -17,6 +17,7 @@
 
 #include "pharos_air.h"
 #include "pharos_dot11.h"
+#include "pharos_frame.h"
 #include "pharos_wps.h"
 #include "pharos_lens.h"
 #include "pharos_region.h"
@@ -33,6 +34,16 @@
 #include "host/ble_hs.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
+
+/* A receive-only device has no use for transmit buffers set aside in advance
+ * (sdkconfig.defaults says why). A sdkconfig left over from an older build
+ * keeps its own answer, so the build refuses one that disagrees. */
+#if !CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER
+#error "stale sdkconfig: Wi-Fi transmit buffers are static. Delete sdkconfig and rebuild from sdkconfig.defaults."
+#endif
+#if !CONFIG_ESP_TASK_WDT_PANIC
+#error "stale sdkconfig: a watchdog trip only prints. Delete sdkconfig and rebuild from sdkconfig.defaults."
+#endif
 
 /* WHICH ACCESS POINTS HAVE ALREADY ANNOUNCED THEIR MODEL, this capture.
  *
@@ -83,6 +94,28 @@ static uint8_t s_sweep_next;
 static volatile bool s_thin_data;
 EXT_RAM_BSS_ATTR static pair_talk_t s_talk;
 static uint64_t s_stop_stamp_us;     /* when the receiver last went off */
+/* HOW LONG THE RECEIVER HAS LISTENED WITHOUT DECODING ONE FRAME.
+ *
+ * Listening time, not wall time: the hopper adds each visit as it closes and
+ * the receive callback puts it back to zero. A capture that starts well and
+ * then stops delivering looked exactly like a quiet room - the hopper went on
+ * hopping, the ledger went on crediting airtime, and every detector said
+ * QUIET. This is the one number that tells the two apart, and
+ * pharos_radio_health() hands it to whoever draws the front page. Two
+ * writers on one core; a lost update is put right by the next frame. */
+static volatile uint32_t s_unheard_ms;
+static volatile uint32_t s_rx_started_ms;   /* when this capture began */
+static uint32_t s_start_fail;               /* starts that failed since one worked */
+static volatile uint32_t s_refused_run;     /* retunes refused in a row            */
+static uint32_t s_revive_tried_ms;          /* the silence at the last restart     */
+static wifi_promiscuous_filter_t s_filter;  /* this capture's, for a restart       */
+
+/* THE SWEEP NOBODY ASKED FOR BY NAME. See pharos_radio_wifi_background(). */
+#define PHAROS_WIFI_BG_RING 256
+EXT_RAM_BSS_ATTR static pharos_event_t s_wifi_bg_slots[PHAROS_WIFI_BG_RING];
+static pharos_bus_t s_wifi_bg_bus;
+static bool s_wifi_bg_ready;
+static volatile bool s_wifi_bg_on;
 #endif
 
 /* Fence status, filled at init and never mutated afterwards. */
@@ -359,6 +392,21 @@ void pharos_radio_fence_status(pharos_tx_fence_t *out)
 
 /* ---- the hot path --------------------------------------------------- */
 
+/* Kept out of the callback's own frame: a second whole event on the Wi-Fi
+ * task's stack for every frame, to carry something read once per access
+ * point, is the wrong way round. */
+static void __attribute__((noinline)) push_plate(const pharos_ev_wps_t *plate, uint64_t t_us,
+                                                 uint8_t src)
+{
+    pharos_event_t we;
+    memset(&we, 0, sizeof(we));
+    we.t_us = t_us;
+    we.type = PHAROS_EV_WPS;
+    we.src = src;
+    we.u.wps = *plate;
+    pharos_bus_push(s.bus, &we);
+}
+
 static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 {
     if (!s.bus || !buf) {
@@ -378,367 +426,54 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
         return;
     }
 
-    const uint8_t *payload = pkt->payload;
-    /* THE LAST FOUR BYTES ARE NOT THE FRAME.
+    /* THE BYTES ARE READ ELSEWHERE.
      *
-     * sig_len counts the frame check sequence, and every walk below took
-     * those four bytes for one more information element. Mostly that was
-     * an element nobody asked about. But a tail that began 30 00 was read
-     * as an RSN element on an open network, DE as the vendor marker Rival
-     * looks for, 4C with the right length as a management MIC - on about
-     * one beacon in eighty-five the element count was one too high, and
-     * a few times an hour something was "seen" that no access point sent.
-     *
-     * Measured on this board, not taken from the header: of 480 beacons
-     * and probe responses in a row, the element chain ended exactly four
-     * bytes short of sig_len on all 480 and filled it on none. (The four
-     * bytes handed over are not a checksum that verifies, so they are of
-     * no use for anything else either.) */
-    if (pkt->rx_ctrl.sig_len < 4) {
+     * Everything this callback used to do to the frame itself - strip the
+     * check sequence, parse the header, thin the data frames nobody asked
+     * for, walk the elements, find the handshake - is pfr_read() in
+     * components/pharos_engine/pharos_frame.c, where the host tests and the
+     * fuzzer can reach it. What is left here is the radio's own: what the
+     * driver said about the frame, the counters, and the queue. Nothing
+     * below this line reads a byte of the payload. */
+    const uint64_t t_us = (uint64_t)esp_timer_get_time();
+    const bool thin = s_thin_data;
+    const uint8_t on_channel = s.channel;
+    const pfr_ctx_t ctx = { .talk = thin ? &s_talk : NULL, .wps_seen = &s_wps_seen };
+    pfr_frame_t fr;
+    const pfr_result_t got =
+        pfr_read(&ctx, pkt->payload, (size_t)pkt->rx_ctrl.sig_len, t_us, &fr);
+    if (got == PFR_NOTHING) {
         return;
     }
-    const int len = pkt->rx_ctrl.sig_len - 4;
-
-    pharos_event_t ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.t_us = (uint64_t)esp_timer_get_time();
-    ev.type = PHAROS_EV_DOT11;
-
-    if (!pharos_dot11_parse_header(payload, (size_t)len, &ev.u.dot11)) {
+    /* Heard: before the thinning, because a frame nobody wanted still
+     * proves the receiver is delivering. */
+    s_unheard_ms = 0;
+    /* The driver says which channel it was on when this arrived. Counted when
+     * that is not the channel the hopper believes: a few at every hop are
+     * frames already queued, a steady stream is a retune that did not take. */
+    if (pkt->rx_ctrl.channel != on_channel) {
+        s_meter.ch_other++;
+    }
+    if (got == PFR_THINNED) {
+        s_meter.data_thinned++;
         return;
     }
-    ev.u.dot11.rssi = (int8_t)pkt->rx_ctrl.rssi;
-    ev.u.dot11.channel = s.channel;
 
-    /* DATA FRAMES NOBODY HOLDING THE RADIO ASKED FOR. They are here for the
-     * detectors that overhear, and those need two things from them: every
-     * handshake message, and one frame now and then to say that a radio is
-     * talking at all. The rest are dropped here, before the element walks,
-     * the meters and the ring - under a lens that asked for management
-     * frames only, its dwell figures and its ring must look as they always
-     * did. */
-    if (s_thin_data && ev.u.dot11.type == PHAROS_FT_DATA) {
-        pharos_eapol_t eap;
-        if (!pharos_dot11_eapol(payload, (size_t)len, &eap) &&
-            !pair_talk_due(&s_talk, ev.u.dot11.a1, ev.u.dot11.a2,
-                           (uint32_t)(ev.t_us / 1000ull))) {
-            s_meter.data_thinned++;
-            return;
-        }
+    pharos_event_t *const ev = &fr.ev;
+    ev->u.dot11.rssi = (int8_t)pkt->rx_ctrl.rssi;
+    ev->u.dot11.channel = on_channel;
+    if (thin && ev->u.dot11.type == PHAROS_FT_DATA) {
         s_meter.data_kept++;
     }
-
-    uint16_t reason = 0;
-    if (pharos_dot11_reason(payload, (size_t)len, &ev.u.dot11, &reason)) {
-        ev.u.dot11.reason_or_status = reason;
+    if (ev->u.dot11.type == PHAROS_FT_MGMT &&
+        (ev->u.dot11.subtype == PHAROS_ST_DEAUTH ||
+         ev->u.dot11.subtype == PHAROS_ST_DISASSOC)) {
+        disconnect_tally(&ev->u.dot11, ev->t_us);
     }
-    if (ev.u.dot11.type == PHAROS_FT_MGMT &&
-        (ev.u.dot11.subtype == PHAROS_ST_DEAUTH ||
-         ev.u.dot11.subtype == PHAROS_ST_DISASSOC)) {
-        disconnect_tally(&ev.u.dot11, ev.t_us);
-    }
-
-    /* Name and security posture, for the three subtypes that carry them.
-     *
-     * This is the frame body, so it belongs in a hot path only because the
-     * alternative was worse: without it EVERY name-dependent lens was inert -
-     * Census graded nothing (pc_grade declines without an RSN element) and Twin
-     * grouped nothing (every SSID it was handed was empty). Both walks are
-     * bounds-checked and stop at the first malformed element, and only three
-     * subtypes pay for them. */
-    if (ev.u.dot11.type == PHAROS_FT_MGMT && (size_t)len > 24u) {
-        const uint8_t *body = payload + 24;
-        const size_t blen = (size_t)len - 24u;
-        const uint8_t st = ev.u.dot11.subtype;
-        /* HAS_FIXED MEANS THE FIXED PARAMETERS ARE ACTUALLY THERE.
-         *
-         * This used to mean only "this subtype carries a 12-byte fixed block",
-         * which is a statement about the STANDARD rather than about the frame
-         * in hand. Every element walk below takes its start offset into a
-         * function that guards itself - pharos_dot11_find_ie_from() and
-         * _ie_count() both open with `if (!body || len < start) return` - so a
-         * body shorter than 12 stopped them cleanly. One call did the
-         * arithmetic itself, and `blen - 12u` is unsigned.
-         *
-         * A 28-byte beacon gives blen = 4, so blen - 12u wraps, truncates to
-         * 65528, and pwps_parse walks up to 64 KB past the driver's receive
-         * buffer from inside the promiscuous callback. That is one frame, sent
-         * by anyone, against a detector whose entire job is to keep listening
-         * while somebody is attacking the air - and reading adjacent RAM into
-         * a vendor string that is then drawn on the glass and written into a
-         * report.
-         *
-         * Folding the length check into has_fixed fixes it for the call that
-         * was wrong and for any future one: inside this block the fixed
-         * parameters are now guaranteed present, so `blen - 12` cannot
-         * underflow. A runt beacon simply carries no elements, which is the
-         * correct reading of it. */
-        /* Two separate facts, because conflating them is what went wrong.
-         *
-         * WHICH OFFSET the elements start at is a property of the SUBTYPE: a
-         * beacon and a probe response carry 12 bytes of fixed parameters
-         * first; a probe request does not. WHETHER they are reachable is a
-         * property of THIS FRAME.
-         *
-         * Folding the length test into has_fixed closes the underflow but
-         * quietly answers the first question wrongly for a runt beacon - the
-         * walk would start at 0 and read timestamp bytes as an SSID. Keeping
-         * them apart means a short frame parses no elements, which is the only
-         * honest reading of it. */
-        size_t ie_off = 0, ie_len = 0;
-        const bool has_fixed =
-            pharos_dot11_ie_window(st, blen, &ie_off, &ie_len);
-        const bool subtype_fixed = pharos_dot11_body_is_ie_chain(st);
-
-        /* IS THIS DISCONNECT ACTUALLY PROTECTED?
-         *
-         * 802.11w protects UNICAST robust management frames with CCMP, which
-         * sets the Protected Frame bit. It protects GROUP-ADDRESSED ones with
-         * BIP, which does not: the body is never encrypted, the bit stays 0,
-         * and the protection is an appended Management MIC element (ID 76).
-         *
-         * Nothing here parsed that element, so PHAROS_DOT11_F_MFP_SEEN was
-         * only ever set by the synthetic scenario generator - three lenses
-         * read a flag that is always zero on real air. Watch then read a clear
-         * Protected bit as PROOF of forgery, which made every legitimate
-         * broadcast deauth an 802.11w access point sends while rebooting or
-         * steering a band into the single strongest claim this device can
-         * make, with the confidence ceiling raised to match.
-         *
-         * A detector must not read its own missing instrumentation as a
-         * finding. The element is two bytes past the reason code and the walk
-         * is the same bounds-checked one every other element uses. */
-        if (st == PHAROS_ST_DEAUTH || st == PHAROS_ST_DISASSOC) {
-            uint8_t mlen = 0;
-            const uint8_t *mmie =
-                pharos_dot11_find_ie_from(body, blen, 2u, 76u, &mlen);
-            /* 16 for BIP-CMAC-128, 24 for the GMAC variants. A length this
-             * element cannot legitimately have is not an MMIE. */
-            if (mmie && (mlen == 16u || mlen == 24u)) {
-                ev.u.dot11.flags |= PHAROS_DOT11_F_MFP_SEEN;
-            }
-        }
-
-        if (blen >= ie_off && (subtype_fixed || st == PHAROS_ST_PROBE_REQ)) {
-            /* Probe REQUESTS carry no fixed parameters; starting the walk 12
-             * bytes in would skip their first element, which is the SSID - the
-             * only one that matters. */
-            /* How richly dressed the frame is, from the same walk. A real
-             * access point carries a dozen elements or more; a hand-built
-             * flood frame carries the three that make a phone list the name. */
-            ev.u.dot11.ie_count = pharos_dot11_ie_count(body, blen, ie_off);
-
-            uint8_t ie_len = 0;
-            const uint8_t *ssid = pharos_dot11_find_ie_from(
-                body, blen, ie_off, PHAROS_IE_SSID, &ie_len);
-            if (ssid && ie_len) {
-                /* Somebody else's text, cleaned at the one door it comes in
-                 * through. See pharos_copy_printable(). */
-                ev.u.dot11.ssid_len = (uint8_t)pharos_copy_printable(
-                    ev.u.dot11.ssid, (unsigned)sizeof ev.u.dot11.ssid, ssid,
-                    ie_len);
-            }
-        }
-        /* BEACONS AND PROBE RESPONSES ONLY, AND IT MATTERS WHICH TEST SAYS SO.
-         *
-         * has_fixed comes from pharos_dot11_ie_window(), which answers "is
-         * this body long enough to hold its fixed parameters". For every
-         * subtype that HAS no fixed parameters the offset is zero, so the
-         * length test cannot fail and the answer is unconditionally true. It
-         * is not a test of whether the body is an element chain.
-         *
-         * Everything below assumes it is one, and two of the parses here are
-         * hard-coded to the beacon's offset of 12. Run against a deauth, the
-         * two-byte reason code IS the first tag/len pair - so a single frame
-         * from anyone in range could name any BSSID it liked and have the
-         * roster assert that router's make, model and an exposed WPS PIN
-         * against it. Worse, the BSSID was then marked as already announced,
-         * which suppressed the real model from the AP's own beacons.
-         *
-         * subtype_fixed is the test that was wanted, and the SSID walk twenty
-         * lines above was already using it. */
-        if (subtype_fixed && has_fixed) {
-            /* THE MODEL NUMBER, WHICH THE ACCESS POINT VOLUNTEERS.
-             *
-             * Emitted ONCE per BSSID. Beacons arrive about ten times a second
-             * per access point and a model never changes, so re-announcing it
-             * would spend real ring-buffer capacity repeating itself - and the
-             * ring matters most exactly when the air is busy. The seen-set is
-             * small and fixed: missing a late newcomer's model is a lost
-             * nicety, while an unbounded table in a hot path is a fault. */
-            const bool is_beacon = ev.u.dot11.subtype == PHAROS_ST_BEACON;
-            if (pwps_seen_want(&s_wps_seen, ev.u.dot11.a3, is_beacon)) {
-                pwps_info_t wi;
-                /* "Once" is decided by what the element said, not by its
-                 * being there: see pwps_seen_t. */
-                if (pwps_parse(body + ie_off, (uint16_t)ie_len, &wi) &&
-                    pwps_seen_note(&s_wps_seen, ev.u.dot11.a3, &wi)) {
-                    char model[32];
-                    const char *m = pwps_model(&wi, model, sizeof(model));
-                    pharos_event_t we;
-                    memset(&we, 0, sizeof(we));
-                    we.t_us = ev.t_us;
-                    we.type = PHAROS_EV_WPS;
-                    we.src = ev.src;
-                    memcpy(we.u.wps.bssid, ev.u.dot11.a3, 6);
-                    snprintf(we.u.wps.vendor, sizeof(we.u.wps.vendor),
-                             "%.23s", wi.manufacturer);
-                    snprintf(we.u.wps.model, sizeof(we.u.wps.model),
-                             "%.31s", (m && m[0]) ? m : "");
-                    we.u.wps.pin_exposed = pwps_pin_exposed(&wi);
-                    pharos_bus_push(s.bus, &we);
-                }
-            }
-
-            /* PWNAGOTCHI. A beacon with no SSID and information elements in
-             * the 222/224-226 range is the "whisper" advertisement a
-             * Pwnagotchi sends to find its peers - a real protocol riding on
-             * a beacon, which is why ordinary survey tools show nothing.
-             *
-             * Cheap to test: one bounded element walk on beacons only, and
-             * only after the SSID walk has already failed to find a name.
-             * The JSON payload carries the unit's chosen name, and since
-             * these beacons have no SSID the field is free to hold it - so
-             * every screen that already prints an SSID prints the
-             * Pwnagotchi's name instead of nothing. */
-            uint8_t w_len = 0;
-            const uint8_t *w = pharos_dot11_find_ie_from(body, blen, 12u, 222, &w_len);
-            if (!w) {
-                w = pharos_dot11_find_ie_from(body, blen, 12u, 224, &w_len);
-            }
-            if (w) {
-                ev.u.dot11.flags |= PHAROS_DOT11_F_WHISPER;
-                if (ev.u.dot11.ssid_len == 0 && w_len > 8u) {
-                    /* Pull "name":"..." out of the first payload chunk. A
-                     * scan rather than a parser: this is a hot path, the
-                     * payload is attacker-controlled, and a wrong answer here
-                     * costs a label rather than a verdict. */
-                    for (uint8_t k = 0; k + 8u < w_len; k++) {
-                        if (w[k] == '"' && w[k + 1] == 'n' && w[k + 2] == 'a' &&
-                            w[k + 3] == 'm' && w[k + 4] == 'e' && w[k + 5] == '"' &&
-                            w[k + 6] == ':' && w[k + 7] == '"') {
-                            uint8_t j = (uint8_t)(k + 8u);
-                            uint8_t n = 0;
-                            uint8_t raw[PHAROS_EV_SSID_MAX];
-                            while (j < w_len && w[j] != '"' &&
-                                   n < PHAROS_EV_SSID_MAX) {
-                                raw[n++] = w[j++];
-                            }
-                            /* THROUGH THE SAME DOOR AS AN SSID. This wrote the
-                             * bytes straight into the field, which is the one
-                             * path into ev.u.dot11.ssid that skipped the
-                             * sanitiser - and this name is JSON an attacker
-                             * wrote, so it can carry the ESC byte that drives
-                             * the operator's terminal. */
-                            ev.u.dot11.ssid_len = (uint8_t)pharos_copy_printable(
-                                ev.u.dot11.ssid,
-                                (unsigned)sizeof ev.u.dot11.ssid, raw, n);
-                            break;
-                        }
-                    }
-                }
-            }
-
-            pharos_rsn_t rsn;
-            memset(&rsn, 0, sizeof(rsn));
-            if (pharos_dot11_rsn(body, blen, &rsn) && rsn.has_rsn) {
-                uint8_t f = PHAROS_RSN_F_PRESENT;
-                if (rsn.mfp_capable)  f |= PHAROS_RSN_F_MFP_CAPABLE;
-                if (rsn.mfp_required) f |= PHAROS_RSN_F_MFP_REQUIRED;
-                if (rsn.has_sae)      f |= PHAROS_RSN_F_SAE;
-                if (rsn.has_psk)      f |= PHAROS_RSN_F_PSK;
-                if (rsn.has_owe)      f |= PHAROS_RSN_F_OWE;
-                ev.u.dot11.rsn_flags = f;
-                uint8_t sf = 0;
-                if (rsn.tkip_pairwise) sf |= PHAROS_SEC_F_TKIP;
-                if (rsn.ccmp_pairwise) sf |= PHAROS_SEC_F_CCMP;
-                if (rsn.has_8021x)     sf |= PHAROS_SEC_F_AKM_8021X;
-                if (rsn.has_other_akm) sf |= PHAROS_SEC_F_AKM_OTHER;
-                ev.u.dot11.sec_flags = sf;
-            }
-            {
-                /* Legacy WPA (pre-RSN) announces itself in a Microsoft
-                 * vendor element of type 1. What it offers is read as
-                 * well: mixed mode keeps CCMP in the RSN element and TKIP
-                 * here, and a client may still join under the TKIP. */
-                bool w_tkip = false, w_ccmp = false;
-                if (pharos_dot11_wpa1_pairwise(body, blen, 12u, &w_tkip, &w_ccmp)) {
-                    ev.u.dot11.sec_flags |= PHAROS_SEC_F_WPA1_IE;
-                    if (w_tkip) ev.u.dot11.sec_flags |= PHAROS_SEC_F_TKIP;
-                    if (w_ccmp) ev.u.dot11.sec_flags |= PHAROS_SEC_F_CCMP;
-                }
-            }
-            /* WPS advertises itself in a vendor element; its presence is a
-             * posture fact Census grades, so note it while we are here. */
-            if (pharos_dot11_privacy(body, blen)) {
-                ev.u.dot11.rsn_flags |= PHAROS_RSN_F_PRIVACY;
-            }
-            {
-                uint8_t ds_len = 0;
-                const uint8_t *ds = pharos_dot11_find_ie_from(body, blen, 12u,
-                                                              PHAROS_IE_DS_PARAM, &ds_len);
-                if (ds && ds_len == 1u && ds[0] >= 1u && ds[0] <= 14u) {
-                    ev.u.dot11.ap_channel = ds[0];
-                }
-            }
-            static const uint8_t k_msft[3] = { 0x00, 0x50, 0xF2 };
-            if (pharos_dot11_has_vendor_ie(body, blen, 12u, k_msft, 0x04)) {
-                ev.u.dot11.rsn_flags |= PHAROS_RSN_F_WPS;
-            }
-            {
-                uint8_t csa_len = 0;
-                const uint8_t *csa = pharos_dot11_find_ie_from(
-                    body, blen, 12u, PHAROS_IE_CSA, &csa_len);
-                if (csa && csa_len >= 3u) {
-                    ev.u.dot11.sec_flags |= PHAROS_SEC_F_CSA;
-                    ev.u.dot11.csa_channel = csa[1];
-                }
-            }
-            if (!pharos_dot11_ie_well_formed(body, blen, ie_off)) {
-                ev.u.dot11.sec_flags |= PHAROS_SEC_F_IE_BAD;
-            }
-        }
-
-        if (st == PHAROS_ST_ACTION && blen >= 7u &&
-            body[0] == 0u && body[1] == 4u &&
-            body[2] == PHAROS_IE_CSA && body[3] >= 3u) {
-            ev.u.dot11.sec_flags |= PHAROS_SEC_F_CSA;
-            ev.u.dot11.csa_channel = body[5];
-        }
-
-        if (st == PHAROS_ST_AUTH && blen >= 6u &&
-            !(ev.u.dot11.flags & PHAROS_DOT11_F_PROTECTED)) {
-            const uint16_t alg = (uint16_t)(body[0] | ((uint16_t)body[1] << 8));
-            const uint16_t trans = (uint16_t)(body[2] | ((uint16_t)body[3] << 8));
-            const uint16_t status = (uint16_t)(body[4] | ((uint16_t)body[5] << 8));
-            ev.u.dot11.reason_or_status = status;
-            if (alg == 3u && trans == 1u) {
-                ev.u.dot11.sec_flags |= PHAROS_SEC_F_SAE_COMMIT;
-            }
-        }
-    }
-    /* Everything a detector will ever know about this frame's body has been
-     * read into the event above. Nothing walks the body later: it is gone
-     * when this callback returns. */
-
-    /* One fixed-offset check on data frames: is this an unprotected EAPOL-Key?
-     * It is a handful of byte compares - affordable in the hot path - and it
-     * is what lets the Harvest lens see that somebody is collecting 4-way
-     * handshakes. No nonce, MIC or key material is copied; only which message
-     * it was, and whether message 1 carried a PMKID. */
-    if (ev.u.dot11.type == PHAROS_FT_DATA) {
-        /* The envelope's size - see pharos_ev_dot11_t::frame_len. Clamped
-         * rather than truncated: a frame longer than this is still "large",
-         * and wrapping the value would make the biggest frames look tiny. */
-        ev.u.dot11.frame_len = (len > 0xFFFF) ? 0xFFFFu : (uint16_t)len;
-
-        pharos_eapol_t eap;
-        if (pharos_dot11_eapol(payload, (size_t)len, &eap)) {
-            ev.u.dot11.eapol = eap.msg;
-            if (eap.has_pmkid) {
-                ev.u.dot11.flags |= PHAROS_DOT11_F_PMKID;
-            }
-        }
+    /* An access point's make and model, the once it is announced: queued
+     * ahead of the frame that carried it, as it always was. */
+    if (fr.has_wps) {
+        push_plate(&fr.wps, ev->t_us, ev->src);
     }
 
     s.stats.frames_seen++;
@@ -748,11 +483,11 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
      * how much decoded, how much of it was retransmission, how strong the
      * strongest thing here was. */
     s.dwell_frames++;
-    if (ev.u.dot11.flags & PHAROS_DOT11_F_RETRY) {
+    if (ev->u.dot11.flags & PHAROS_DOT11_F_RETRY) {
         s.dwell_retries++;
     }
-    if (ev.u.dot11.rssi > s.dwell_peak_rssi || s.dwell_peak_rssi == 0) {
-        s.dwell_peak_rssi = ev.u.dot11.rssi;
+    if (ev->u.dot11.rssi > s.dwell_peak_rssi || s.dwell_peak_rssi == 0) {
+        s.dwell_peak_rssi = ev->u.dot11.rssi;
     }
     /* Airtime estimate: a frame occupies the medium for roughly its length at
      * the going rate. Without per-frame duration from the driver, count each
@@ -767,25 +502,24 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
      * while the receiver sat there, that is the receiver's true yield -
      * the only view there is of frames the driver dropped silently. */
     s_meter.frames++;
-    if (ev.u.dot11.type == PHAROS_FT_MGMT && ev.u.dot11.subtype == PHAROS_ST_BEACON &&
-        ev.u.dot11.ap_channel == s.channel && s.channel < PHAROS_METER_CH) {
+    if (ev->u.dot11.type == PHAROS_FT_MGMT && ev->u.dot11.subtype == PHAROS_ST_BEACON &&
+        ev->u.dot11.ap_channel == s.channel && s.channel < PHAROS_METER_CH) {
         const uint8_t ch = s.channel;
         if (!s_meter.pilot_set[ch]) {
-            if (ev.u.dot11.rssi >= -70 && len >= 36) {
-                /* Beacon interval: two bytes after the eight-byte timestamp
-                 * that follows the 24-byte header. */
-                const uint16_t tu = (uint16_t)(payload[32] | (payload[33] << 8));
-                memcpy(s_meter.pilot[ch], ev.u.dot11.a2, 6);
+            if (ev->u.dot11.rssi >= -70 && fr.has_beacon_tu) {
+                /* The beacon interval, as pfr_read() found it in the frame. */
+                const uint16_t tu = fr.beacon_tu;
+                memcpy(s_meter.pilot[ch], ev->u.dot11.a2, 6);
                 s_meter.pilot_tu[ch] = (tu >= 20u && tu <= 1000u) ? tu : 100u;
                 s_meter.pilot_set[ch] = 1;
             }
-        } else if (memcmp(s_meter.pilot[ch], ev.u.dot11.a2, 6) == 0) {
+        } else if (memcmp(s_meter.pilot[ch], ev->u.dot11.a2, 6) == 0) {
             s_meter.pilot_heard[ch]++;
             s_meter.pilot_heard_ble[s_ble_scanning < 3u ? s_ble_scanning : 0u]++;
         }
     }
 
-    if (pharos_bus_push(s.bus, &ev)) {
+    if (pharos_bus_push(s.bus, ev)) {
         s_meter.ring_ok++;
     } else {
         /* Bus full: the count is not lost, it feeds the confidence ceiling. */
@@ -793,7 +527,7 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
         s.stats.frames_dropped++;
     }
     {
-        const uint32_t us = (uint32_t)((uint64_t)esp_timer_get_time() - ev.t_us);
+        const uint32_t us = (uint32_t)((uint64_t)esp_timer_get_time() - ev->t_us);
         s_meter.cb_n++;
         s_meter.cb_us_sum += us;
         if (us > s_meter.cb_us_max) {
@@ -845,6 +579,11 @@ static void close_visit(uint64_t now)
             s_meter.pilot_on_ms_ble[s_ble_scanning < 3u ? s_ble_scanning : 0u] += ms;
         }
     }
+    {
+        const uint32_t was = s_unheard_ms;
+        const uint32_t add = visit_us / 1000u;
+        s_unheard_ms = (was > 0xFFFFFFFFu - add) ? 0xFFFFFFFFu : was + add;
+    }
     s.channel_since_us = 0;
 }
 
@@ -853,8 +592,38 @@ static void apply_channel(uint8_t channel)
     const uint64_t now = (uint64_t)esp_timer_get_time();
     close_visit(now);
     const uint8_t was = s.channel;
-    s.channel = pharos_region_clamp_channel(channel);
-    esp_wifi_set_channel(s.channel, WIFI_SECOND_CHAN_NONE);
+    const uint8_t want = pharos_region_clamp_channel(channel);
+    /* THE RETUNE IS CHECKED, AND A REFUSED ONE EARNS NO AIRTIME.
+     *
+     * The result used to be thrown away. A driver that refused - a channel
+     * outside the country it believes it is in, or a driver that had stopped
+     * underneath us - left the receiver where it was while this function
+     * dated a new visit, the ledger credited the channel asked for, and every
+     * ceiling was computed from an even sweep of thirteen channels that was
+     * really one. Now a refusal is counted by channel, the receiver is asked
+     * where it actually is, and the visit is opened THERE; if it cannot say,
+     * no visit is opened at all and nothing is credited. */
+    const esp_err_t err = esp_wifi_set_channel(want, WIFI_SECOND_CHAN_NONE);
+    uint8_t got = want;
+    bool known = true;
+    if (err == ESP_OK) {
+        s_refused_run = 0;
+    } else {
+        s_refused_run++;
+        s_meter.sw_refused++;
+        if (want < 16u) {
+            s_meter.sw_refused_mask |= (uint16_t)(1u << want);
+        }
+        uint8_t primary = 0;
+        wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+        if (esp_wifi_get_channel(&primary, &second) == ESP_OK &&
+            primary >= PHAROS_CHAN_MIN && primary <= PHAROS_CHAN_MAX) {
+            got = primary;
+        } else {
+            known = false;
+        }
+    }
+    s.channel = got;
     {
         /* The visit is dated from when the switch RETURNED: time spent
          * retuning is not time spent listening. */
@@ -865,7 +634,7 @@ static void apply_channel(uint8_t channel)
         if (us > s_meter.sw_us_max) {
             s_meter.sw_us_max = us;
         }
-        s.channel_since_us = done;
+        s.channel_since_us = known ? done : 0u;
         if (s.channel != was || !s.arrived_us) {
             s.arrived_us = done;
         }
@@ -910,6 +679,54 @@ static void ble_background_resume(void);
  * and rx_start wipes the state only after it is clear. */
 static TaskHandle_t s_hop_task;
 
+/* THE RECEIVER HAS LISTENED TO NOTHING FOR TWENTY SECONDS: START IT AGAIN.
+ *
+ * On the hop task, which is the only one that touches the driver while a
+ * capture runs, so nothing retunes underneath this. Stop and start, the
+ * same filter and callback: about as long as a change of lens. If that
+ * cannot be done the capture is over and says so - s.running stays true for
+ * the lens that owns it, but pharos_radio_health() reports the receiver off
+ * from this moment, and the glass says NOT LISTENING. */
+static volatile bool s_rx_broken;
+/* THE BENCH'S FAULT: 1 stops frames being delivered and says nothing (the
+ * watchdog must notice and restart); 2 is a receiver that would not restart.
+ * Taken by the hop task, which is the only task allowed to touch the driver
+ * while a capture runs. Console only (`air stall`). */
+static volatile uint8_t s_bench_stall;
+
+void pharos_radio_bench_stall(bool hard)
+{
+    s_bench_stall = hard ? 2u : 1u;
+}
+
+static void revive(void)
+{
+    s_meter.revives++;
+    ESP_LOGW(TAG, "nothing heard in %u s of listening: restarting the receiver",
+             (unsigned)(s_unheard_ms / 1000u));
+    close_visit((uint64_t)esp_timer_get_time());
+    esp_wifi_set_promiscuous(false);
+    esp_wifi_stop();
+    esp_err_t err = esp_wifi_start();
+    if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
+        err = esp_wifi_set_promiscuous_filter(&s_filter);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_set_promiscuous_rx_cb(&promisc_cb);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_set_promiscuous(true);
+    }
+    if (err != ESP_OK) {
+        s_meter.revive_fail++;
+        s_rx_broken = true;
+        if (!s_stop_stamp_us) {
+            s_stop_stamp_us = (uint64_t)esp_timer_get_time();
+        }
+        ESP_LOGE(TAG, "the receiver would not restart: %s", esp_err_to_name(err));
+    }
+}
+
 static void hop_task(void *arg)
 {
     (void)arg;
@@ -918,6 +735,35 @@ static void hop_task(void *arg)
             s_hop_alive = false;
             (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
+        }
+        if (s_bench_stall) {
+            const uint8_t how = s_bench_stall;
+            s_bench_stall = 0;
+            esp_wifi_set_promiscuous(false);
+            ESP_LOGW(TAG, "BENCH: receiver stalled on purpose (%s)",
+                     how == 2u ? "will not restart" : "silently");
+            if (how == 2u) {
+                close_visit((uint64_t)esp_timer_get_time());
+                esp_wifi_stop();
+                s_rx_broken = true;
+                s_stop_stamp_us = (uint64_t)esp_timer_get_time();
+            }
+        }
+        if (s_rx_broken) {
+            /* Nothing to retune. Wait to be stopped. */
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
+            continue;
+        }
+        {
+            const uint32_t unheard = s_unheard_ms;
+            if (unheard < s_revive_tried_ms) {
+                s_revive_tried_ms = 0; /* a frame came: a new silence */
+            }
+            if (pair_revive_due(unheard, s_revive_tried_ms)) {
+                s_revive_tried_ms = unheard ? unheard : 1u;
+                revive();
+                continue;
+            }
         }
         const pharos_scan_plan_t *p = &s.plan;
         apply_channel(p->channels[s.plan_idx]);
@@ -930,7 +776,20 @@ static void hop_task(void *arg)
     }
 }
 
+static bool rx_start_as(const pharos_scan_plan_t *plan, pharos_bus_t *bus,
+                        pharos_caps_t caps);
+
 bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
+{
+    /* Capability gate: no lens may receive without declaring CAP_WIFI_RX,
+     * and no lens may hop without CAP_WIFI_CHAN. There is no TX bit to hold.
+     * The capabilities are the ACTIVE lens's; the one other caller is the
+     * background sweep, which answers for the listeners it runs for. */
+    return rx_start_as(plan, bus, pharos_lens_active_caps());
+}
+
+static bool rx_start_as(const pharos_scan_plan_t *plan, pharos_bus_t *bus,
+                        pharos_caps_t caps)
 {
     /* A new capture, so every access point gets to introduce itself again -
      * see the note on s_wps_seen. */
@@ -940,9 +799,6 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
      * be delivered to the next one. */
     s_dwell_ready = false;
     (void)pharos_bus_init(&s_dwell_bus, s_dwell_slots, PHAROS_DWELL_SLOTS);
-    /* Capability gate: no lens may receive without declaring CAP_WIFI_RX,
-     * and no lens may hop without CAP_WIFI_CHAN. There is no TX bit to hold. */
-    const pharos_caps_t caps = pharos_lens_active_caps();
     if (!(caps & PHAROS_CAP_WIFI_RX)) {
         ESP_LOGE(TAG, "rx_start refused: active lens has not declared wifi.rx");
         return false;
@@ -1029,6 +885,12 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
     if (plan->want_ctrl) filter.filter_mask |= WIFI_PROMIS_FILTER_MASK_CTRL;
     if (plan->want_fcsfail) filter.filter_mask |= WIFI_PROMIS_FILTER_MASK_FCSFAIL;
     if (filter.filter_mask == 0) filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
+    s_filter = filter;
+    s_rx_broken = false;
+    s_refused_run = 0;
+    /* The silence clock is NOT put back here: on the ring a capture lasts
+     * five seconds, and a receiver that has delivered nothing for nine of
+     * them in a row has been silent for forty-five seconds, not for five. */
     err = esp_wifi_set_promiscuous_filter(&filter);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "promiscuous filter refused: %s", esp_err_to_name(err));
@@ -1061,6 +923,8 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
             s_meter.deaf_ms_total += (uint32_t)((up_us - s_stop_stamp_us) / 1000ull);
         }
         s_stop_stamp_us = 0;
+        s_rx_started_ms = (uint32_t)(up_us / 1000ull);
+        s_start_fail = 0;
     }
 
     /* Marked alive HERE, not inside the task: the task may not be scheduled
@@ -1079,6 +943,11 @@ bool pharos_radio_rx_start(const pharos_scan_plan_t *plan, pharos_bus_t *bus)
         esp_wifi_stop();
         esp_wifi_deinit();
         s_wifi_up = false;
+        s_start_fail++;
+        s_meter.start_fail++;
+        if (!s_stop_stamp_us) {
+            s_stop_stamp_us = start_us;
+        }
         return false;
     }
     xTaskNotifyGive(s_hop_task);
@@ -1096,6 +965,13 @@ fail:
     esp_wifi_stop();
     esp_wifi_deinit();
     s_wifi_up = false;
+    /* Counted, and the deaf stretch dated from here if nothing was running
+     * before: a receiver that never came up is off, not "not yet stopped". */
+    s_start_fail++;
+    s_meter.start_fail++;
+    if (!s_stop_stamp_us) {
+        s_stop_stamp_us = start_us;
+    }
     return false;
 }
 
@@ -1135,6 +1011,7 @@ void pharos_radio_rx_stop(void)
     esp_wifi_stop();
     /* Stopped, not deinitialised: see s_wifi_up. */
     s.bus = NULL;
+    s_wifi_bg_on = false;
     {
         const uint64_t done = (uint64_t)esp_timer_get_time();
         const uint32_t ms = (uint32_t)((done - stop_us) / 1000ull);
@@ -1143,7 +1020,10 @@ void pharos_radio_rx_stop(void)
         if (ms > s_meter.stop_ms_max) {
             s_meter.stop_ms_max = ms;
         }
-        s_stop_stamp_us = stop_us;
+        /* A receiver that broke mid-capture has been off since it broke. */
+        if (!(s_rx_broken && s_stop_stamp_us)) {
+            s_stop_stamp_us = stop_us;
+        }
     }
     ESP_LOGI(TAG, "rx stopped");
 }
@@ -1221,7 +1101,137 @@ void pharos_radio_meter(pharos_radio_meter_t *out)
 {
     if (out) {
         *out = s_meter;
+        /* THE GAP STILL OPEN COUNTS. The total used to grow only when the
+         * receiver came back, so with the radio off for a minute `air` read
+         * "deaf: 0 ms" - the one moment the figure mattered. */
+        const uint64_t stamp = s_stop_stamp_us;
+        const uint64_t now = (uint64_t)esp_timer_get_time();
+        if ((!s.running || s_rx_broken) && stamp && now > stamp) {
+            out->deaf_open_ms = (uint32_t)((now - stamp) / 1000ull);
+            out->deaf_ms_total += out->deaf_open_ms;
+        } else if (!s.running && !s_wifi_up) {
+            /* Never started since power-on: deaf for all of it. */
+            out->deaf_open_ms = (uint32_t)(now / 1000ull);
+            out->deaf_ms_total += out->deaf_open_ms;
+        }
     }
+}
+
+bool pharos_radio_rx_running(void)
+{
+    return s.running;
+}
+
+void pharos_radio_health(pharos_radio_health_t *out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    const uint64_t now = (uint64_t)esp_timer_get_time();
+    const uint64_t stamp = s_stop_stamp_us;
+    out->on = s.running && !s_rx_broken;
+    out->background = s.running && s_wifi_bg_on;
+    out->refused_run = s_refused_run;
+    out->start_fail = s_start_fail;
+    out->refused = s_meter.sw_refused;
+    out->refused_mask = s_meter.sw_refused_mask;
+    if (out->on) {
+        /* The visit still open is listening time too, bounded like the
+         * ledger's so a stale stamp cannot invent a silence. */
+        uint32_t unheard = s_unheard_ms;
+        const uint64_t open_since = s.channel_since_us;
+        if (unheard && open_since && now > open_since) {
+            uint64_t open_ms = (now - open_since) / 1000ull;
+            const uint64_t cap = (uint64_t)(s.plan.dwell_ms ? s.plan.dwell_ms : 200u) + 50u;
+            unheard += (uint32_t)(open_ms > cap ? cap : open_ms);
+        }
+        out->unheard_ms = unheard;
+        out->on_ms = (uint32_t)(now / 1000ull) - s_rx_started_ms;
+    } else if (stamp && now > stamp) {
+        out->off_ms = (uint32_t)((now - stamp) / 1000ull);
+    } else if (!s_wifi_up) {
+        /* Never started since power-on. */
+        out->off_ms = (uint32_t)(now / 1000ull);
+    }
+}
+
+/* ---- THE BACKGROUND SWEEP ------------------------------------------------
+ *
+ * Wi-Fi was heard only while the lens on the glass had a receiver of its own.
+ * Five of them do not - Whisper (the microphone), System, Aegis, Survey and
+ * Ring - and while one of those was open or had its turn, the Wi-Fi receiver
+ * was simply off: 0 frames in 5 to 8 seconds each, measured 2026-12-22,
+ * against 24 with Watch open. The eight detectors that listen all the time
+ * were listening to nothing.
+ *
+ * This is the same answer Bluetooth already has (see THE BACKGROUND
+ * OBSERVER): an ordinary sweep of every channel into a ring the radio owns,
+ * which the pump drains and hands to every listening detector, with no
+ * "active" lens. It is refused unless a listening lens holds BOTH Wi-Fi
+ * capabilities and asked for something Wi-Fi - the capability gate is the
+ * one a lens's own capture passes, asked of the listeners instead of the
+ * lens on the glass, so this opens no hole for a lens that declared nothing.
+ *
+ * A lens's own capture always wins: its rx_start stops this one first, and
+ * the caller (the UI task, which does every lens switch) starts it again
+ * only when the lens on the glass has left the receiver off. */
+static bool wifi_background_has_audience(void)
+{
+    const pharos_caps_t need = PHAROS_CAP_WIFI_RX | PHAROS_CAP_WIFI_CHAN;
+    const pharos_lens_t *l[PHAROS_LISTEN_MAX];
+    const unsigned n = pharos_lens_listeners(l, PHAROS_LISTEN_MAX);
+    for (unsigned i = 0; i < n; i++) {
+        if ((l[i]->caps & need) == need &&
+            (l[i]->wants & (uint16_t)~PHAROS_WANT_BLE)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool pharos_radio_wifi_background(bool on)
+{
+    if (!on) {
+        if (s_wifi_bg_on) {
+            pharos_radio_rx_stop();
+            ESP_LOGI(TAG, "wifi background sweep stopped");
+        }
+        return true;
+    }
+    if (s.running) {
+        /* Either it is already ours, or a lens is listening for itself. */
+        return s_wifi_bg_on;
+    }
+    if (!wifi_background_has_audience()) {
+        return false;
+    }
+    if (!s_wifi_bg_ready) {
+        /* Made once and never again: the pump may be reading it. */
+        s_wifi_bg_ready = pharos_bus_init(&s_wifi_bg_bus, s_wifi_bg_slots,
+                                          PHAROS_WIFI_BG_RING);
+        if (!s_wifi_bg_ready) {
+            return false;
+        }
+    }
+    const pharos_scan_plan_t plan = pharos_scan_plan_survey();
+    if (!rx_start_as(&plan, &s_wifi_bg_bus,
+                     PHAROS_CAP_WIFI_RX | PHAROS_CAP_WIFI_CHAN)) {
+        return false;
+    }
+    s_wifi_bg_on = true;
+    ESP_LOGI(TAG, "wifi background sweep up: for the listeners, no lens holds it");
+    return true;
+}
+
+bool pharos_radio_wifi_background_on(void)
+{
+    return s_wifi_bg_on;
+}
+
+pharos_bus_t *pharos_radio_wifi_background_bus(void)
+{
+    return s_wifi_bg_ready ? &s_wifi_bg_bus : NULL;
 }
 
 void pharos_radio_meter_reset(void)
@@ -1278,6 +1288,15 @@ uint16_t pharos_radio_air_visited(uint32_t span_ms)
 }
 uint16_t pharos_radio_air_yield_permil(uint32_t span_ms) { (void)span_ms; return 1000; }
 void pharos_radio_meter(pharos_radio_meter_t *out) { if (out) memset(out, 0, sizeof(*out)); }
+bool pharos_radio_rx_running(void) { return s.running; }
+void pharos_radio_health(pharos_radio_health_t *out)
+{
+    if (out) { memset(out, 0, sizeof(*out)); out->on = s.running; }
+}
+bool pharos_radio_wifi_background(bool on) { (void)on; return false; }
+void pharos_radio_bench_stall(bool hard) { (void)hard; }
+bool pharos_radio_wifi_background_on(void) { return false; }
+pharos_bus_t *pharos_radio_wifi_background_bus(void) { return NULL; }
 void pharos_radio_meter_reset(void) {}
 static bool s_overhear_data = true;
 void pharos_radio_overhear_data(bool on) { s_overhear_data = on; }

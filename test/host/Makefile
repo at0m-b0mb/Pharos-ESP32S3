@@ -16,6 +16,7 @@ INCLUDES := \
   -I$(ROOT)/components/pharos_engine/include \
   -I$(ROOT)/components/pharos_radio/include \
   -I$(ROOT)/components/pharos_ui/include \
+  -I$(ROOT)/components/pharos_audio/include \
   -I$(ROOT)/components/pharos_engine/include
 
 SRCS := \
@@ -33,6 +34,7 @@ SRCS := \
   test_aegis.c \
   test_squall.c \
   test_vigil.c \
+  test_vigil_page.c \
   test_watch.c \
   test_rival.c \
   test_acoustic.c test_attrib.c test_pulse.c test_skew.c \
@@ -46,6 +48,7 @@ SRCS := \
   test_motion.c \
   test_roster.c \
   test_wps.c \
+  test_frame.c \
   test_air.c \
   test_fan.c \
   test_fix_watch.c \
@@ -55,6 +58,7 @@ SRCS := \
   test_fix_estate.c \
   test_fix_plumbing.c \
   test_ward11.c \
+  test_tamper.c \
   $(ROOT)/components/pharos_ui/pharos_theme.c \
   $(ROOT)/components/pharos_ui/pharos_style.c \
   $(ROOT)/components/pharos_ui/pharos_halo.c \
@@ -66,6 +70,7 @@ SRCS := \
   $(ROOT)/components/pharos_engine/pharos_motion.c \
   $(ROOT)/components/pharos_engine/pharos_roster.c \
   $(ROOT)/components/pharos_engine/pharos_wps.c \
+  $(ROOT)/components/pharos_engine/pharos_frame.c \
   $(ROOT)/components/pharos_core/pharos_bus.c \
   $(ROOT)/components/pharos_core/pharos_caps.c \
   $(ROOT)/components/pharos_core/pharos_lens.c \
@@ -95,7 +100,9 @@ SRCS := \
   $(ROOT)/components/pharos_engine/pharos_squall.c \
   $(ROOT)/components/pharos_engine/pharos_twin.c \
   $(ROOT)/components/pharos_engine/pharos_vigil.c \
+  $(ROOT)/components/pharos_engine/pharos_vigil_page.c \
   $(ROOT)/components/pharos_engine/pharos_ward11.c \
+  $(ROOT)/components/pharos_engine/pharos_tamper.c \
   $(ROOT)/components/pharos_engine/pharos_watch.c \
   $(ROOT)/components/pharos_ui/pharos_dial.c \
   $(ROOT)/components/pharos_radio/pharos_region.c \

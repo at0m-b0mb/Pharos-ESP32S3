@@ -298,7 +298,9 @@ static void feed_three_locales(pv_state_t *s, uint64_t base)
     static const uint32_t sig[3] = { 0x55555555u, 0xAAAAAAAAu, 0x0F0F0F0Fu };
 
     for (unsigned loc = 0; loc < 3u; loc++) {
-        const uint64_t at = base + (uint64_t)loc * 60000000ull;
+        /* Six minutes apart: FOLLOWING is not to be had in less than ten
+         * (see PV_FOLLOW_MIN_US). */
+        const uint64_t at = base + (uint64_t)loc * 360000000ull;
         /* Two windows of the new landscape: a move is confirmed, never
          * taken from one window (see PV_LOCALE_CONFIRM). */
         pv_observe_locale(s, sig[loc], at);
@@ -315,7 +317,7 @@ static void test_vigil_movement_gates_following(void)
     banner("vigil: FOLLOWING needs evidence the person actually moved");
 
     const uint64_t base = 1000000000ull;
-    const uint64_t end = base + 200000000ull;
+    const uint64_t end = base + 13ull * MIN;
 
     /* Identical sighting history in every run; only the accelerometer differs. */
     pv_state_t moved, still, no_imu;
@@ -1075,8 +1077,213 @@ static void test_vigil_places_as_a_person_names_them(void)
     CHECK_EQ(s.n_locales, 1);
 }
 
+/* ==== THREE WAYS VIGIL SAID MORE THAN IT KNEW, reproduced 2026-12-22 =====
+ *
+ * Each with the honest twin beside it: the same history where the stronger
+ * thing is true and must still be said. */
+
+/* Carry the Tile `last` through `places` places, `gap_us` apart: each place
+ * is two windows of its own landscape (a move is confirmed, never taken
+ * from one), and the tag is heard six times once it is. */
+static void walk_places(pv_state_t *s, uint8_t last, unsigned from, unsigned places,
+                        uint64_t base, uint64_t gap_us)
+{
+    static const uint32_t sig[4] = { 0x55555555u, 0xAAAAAAAAu, 0x0F0F0F0Fu,
+                                     0xF0F0F0F0u };
+    for (unsigned k = from; k < places && k < 4u; k++) {
+        const uint64_t at = base + (uint64_t)k * gap_us;
+        pv_observe_locale(s, sig[k], at);
+        pv_observe_locale(s, sig[k], at + 20000000ull);
+        const uint8_t n = mk_service(0xFEED);
+        for (unsigned i = 0; i < 6u; i++) {
+            see(s, last, n, at + 21000000ull + (uint64_t)i * 1000000ull);
+        }
+    }
+}
+
+/* 1. A TAG NEVER STOPPED FOLLOWING.
+ *
+ * Nothing in the verdict asked when a tag was last heard. Carried across
+ * three places in the morning and left behind at noon, it was still "a tag
+ * followed you across several places" at ten at night - on the home page,
+ * in the present tense, about something ten hours gone. */
+static void test_vigil_a_tag_that_has_gone_is_not_following(void)
+{
+    banner("vigil: a tag not heard for hours is not following you now");
+    pv_state_t s;
+    pv_verdict_t v;
+    const uint64_t base = 100ull * MIN;
+    pv_reset(&s);
+    walk_places(&s, 0x31, 0, 3, base, 20ull * MIN);
+    const uint64_t last = base + 40ull * MIN + 26000000ull;
+
+    pv_evaluate(&s, last + 1ull * MIN, &v);
+    CHECK_EQ(v.band, PV_BAND_FOLLOWING);
+    CHECK_EQ(v.n_lapsed, 0);
+
+    /* THE TWIN: an hour of silence is a tag being quiet, which they are
+     * for that long, and not a tag that has gone. */
+    pv_evaluate(&s, last + 60ull * MIN, &v);
+    CHECK(v.band == PV_BAND_FOLLOWING, "quiet for an hour, and dropped to %s",
+          pv_band_name(v.band));
+
+    pv_evaluate(&s, last + 600ull * MIN, &v);
+    CHECK(v.band < PV_BAND_PERSISTENT, "unheard for ten hours, and still %s",
+          pv_band_name(v.band));
+    CHECK(v.n_following == 0, "and still counted as following (%u)", v.n_following);
+    CHECK(v.n_tags == 0, "and still counted as here (%u)", v.n_tags);
+    CHECK(v.n_lapsed == 1, "it is counted as gone (%u)", v.n_lapsed);
+    {
+        /* Still in the list, and the list can tell: the glass says "gone". */
+        pv_tag_t t;
+        uint32_t mins = 0;
+        CHECK(pv_tag_at(&s, 0, last + 600ull * MIN, &t, &mins), "it is still listed");
+        CHECK(pv_tag_lapsed(&t, last + 600ull * MIN), "and marked as gone");
+        CHECK(!pv_tag_lapsed(&t, last + 60ull * MIN), "which after an hour it was not");
+        CHECK(!pv_tag_lapsed(NULL, last), "NULL is survivable");
+    }
+    /* What happened is not taken back: it is said in the past tense. */
+    CHECK(strstr(v.headline, "No tracker has followed") == NULL,
+          "the headline denies what happened: %s", v.headline);
+    CHECK(strstr(v.headline, "gone quiet") != NULL, "headline: %s", v.headline);
+
+    /* Heard again, it is back with everything that was known about it. */
+    see(&s, 0x31, mk_service(0xFEED), last + 601ull * MIN);
+    pv_evaluate(&s, last + 602ull * MIN, &v);
+    CHECK(v.band == PV_BAND_FOLLOWING, "heard again, and only %s", pv_band_name(v.band));
+    CHECK_EQ(v.n_lapsed, 0);
+
+    /* AND A ROW FOR SOMETHING GONE IS NOT KEPT FROM SOMETHING HERE. A full
+     * table of tags that each travelled with you, every one unheard for
+     * hours: the tag that turns up now is taken in. */
+    pv_reset(&s);
+    {
+        static const uint32_t sg[2] = { 0x55555555u, 0xAAAAAAAAu };
+        for (unsigned k = 0; k < 2u; k++) {
+            pv_observe_locale(&s, sg[k], base + k * 20ull * MIN);
+            pv_observe_locale(&s, sg[k], base + k * 20ull * MIN + 20000000ull);
+            for (unsigned i = 0; i < PV_MAX_TAGS; i++) {
+                see(&s, (uint8_t)(0x40 + i), mk_service(0xFEED),
+                    base + k * 20ull * MIN + 21000000ull + i * 1000ull);
+            }
+        }
+        const uint64_t later = base + 400ull * MIN;
+        see(&s, 0x99, mk_service(0xFEED), later);
+        see(&s, 0x99, mk_service(0xFEED), later + 1000000ull);
+        pv_evaluate(&s, later + 2000000ull, &v);
+        CHECK(v.n_tags == 1, "the tag that is here now was not taken in (%u here)",
+              v.n_tags);
+        CHECK_EQ(v.n_lapsed, PV_MAX_TAGS - 1u);
+    }
+    /* THE TWIN is test_vigil_two_places_outrank_a_full_table: while they
+     * are still being heard, tags with two places give way to nobody. */
+}
+
+/* 2. "FOLLOWING" IN A HUNDRED AND ONE SECONDS.
+ *
+ * Three places, each confirmed, forty seconds apart: the surroundings
+ * turning over as somebody walks down one street, or as the receiver's
+ * view of one building shifts. Everybody else's rule for this asks for a
+ * quarter of an hour at the very least. Ours asked for nothing, and the
+ * allowance for a short session still left room for the top band. Now ten
+ * minutes: the three places at five minutes each that test_fix_tags.c has
+ * always called FOLLOWING still are. */
+static void test_vigil_following_takes_longer_than_a_street(void)
+{
+    banner("vigil: three places in a hundred seconds is not yet following");
+    pv_state_t s;
+    pv_verdict_t v;
+    const uint64_t base = 100ull * MIN;
+
+    pv_reset(&s);
+    pv_set_moved(&s, true);
+    walk_places(&s, 0x32, 0, 3, base, 40000000ull);
+    pv_evaluate(&s, base + 101000000ull, &v);
+    CHECK_EQ(v.worst_locales, 3);
+    CHECK(v.band < PV_BAND_FOLLOWING, "three places in 101 seconds was called %s",
+          pv_band_name(v.band));
+    /* It is not waved away either: it is the band below, and it says why. */
+    CHECK(v.band == PV_BAND_PERSISTENT, "and it is still worth watching (%s)",
+          pv_band_name(v.band));
+    CHECK(v.notes & PV_NOTE_SHORT, "too little time is disclosed");
+    CHECK(v.brief, "and the verdict says time is all that is missing");
+
+    /* The fourth place, still inside ten minutes: the same. */
+    walk_places(&s, 0x32, 3, 4, base, 40000000ull);
+    pv_evaluate(&s, base + 9ull * MIN, &v);
+    CHECK(v.band < PV_BAND_FOLLOWING, "four places in nine minutes was called %s",
+          pv_band_name(v.band));
+    /* Nor does the clock alone do it: last heard three minutes in, it has
+     * been heard for three minutes, however long ago that was. */
+    pv_evaluate(&s, base + 30ull * MIN, &v);
+    CHECK(v.band < PV_BAND_FOLLOWING, "heard for three minutes, judged half an "
+          "hour later, and called %s", pv_band_name(v.band));
+
+    /* THE TWIN: it is still there eleven minutes after it was first heard.
+     * Now it has followed. */
+    see(&s, 0x32, mk_service(0xFEED), base + 11ull * MIN + 30000000ull);
+    pv_evaluate(&s, base + 12ull * MIN, &v);
+    CHECK(v.band == PV_BAND_FOLLOWING, "with you for eleven minutes across four "
+          "places, and only %s", pv_band_name(v.band));
+    CHECK(!v.brief, "and nothing is missing any more");
+}
+
+/* 3. ON A DESK, ONE CHANGE IN THE SURROUNDINGS WAS A JOURNEY.
+ *
+ * An hour at a desk beside a neighbour's tag. Then half the networks in
+ * range drop out together - a power cut down the street, a mesh system
+ * restarting - and the landscape reads as somewhere else. The motion
+ * sensor says nobody moved, which holds back FOLLOWING; but two "places"
+ * still scored the band below, and the glass said "A tracker stayed with
+ * you: keep watching" to somebody who had not stood up. */
+static void test_vigil_a_desk_is_not_a_journey(void)
+{
+    banner("vigil: sitting still, one change of surroundings is not a tag that stayed with you");
+    const uint64_t base = 100ull * MIN;
+    pv_state_t s;
+    pv_verdict_t v;
+    for (int run = 0; run < 3; run++) {
+        /* 0: still, one change. 1: moved, one change. 2: still, two changes. */
+        pv_reset(&s);
+        pv_set_moved(&s, run == 1);
+        pv_observe_locale(&s, 0x55555555u, base);
+        for (unsigned m = 0; m < 60u; m++) {
+            see(&s, 0x33, mk_service(0xFEED), base + (uint64_t)m * MIN);
+        }
+        pv_observe_locale(&s, 0xAAAAAAAAu, base + 60ull * MIN);
+        pv_observe_locale(&s, 0xAAAAAAAAu, base + 60ull * MIN + 20000000ull);
+        see(&s, 0x33, mk_service(0xFEED), base + 61ull * MIN);
+        if (run == 2) {
+            pv_observe_locale(&s, 0x0F0F0F0Fu, base + 70ull * MIN);
+            pv_observe_locale(&s, 0x0F0F0F0Fu, base + 70ull * MIN + 20000000ull);
+            see(&s, 0x33, mk_service(0xFEED), base + 71ull * MIN);
+        }
+        pv_evaluate(&s, base + 72ull * MIN, &v);
+        if (run == 0) {
+            CHECK(v.band <= PV_BAND_SEEN,
+                  "not moved, one change of surroundings: \"%s\"", v.headline);
+            CHECK(v.notes & PV_NOTE_ONE_PLACE, "and it says you have not moved");
+            CHECK_EQ(v.n_tags, 1);
+        } else if (run == 1) {
+            /* THE TWIN: having really moved, one move is what it always
+             * was - worth watching, and capped below the alarm. */
+            CHECK(v.band == PV_BAND_PERSISTENT, "moved, one move: %s",
+                  pv_band_name(v.band));
+        } else {
+            /* AND THE OTHER TWIN: a smooth car is a journey the motion
+             * sensor can miss. Three places are not one coincidence, and
+             * they are still said - below the alarm, as before. */
+            CHECK(v.band == PV_BAND_PERSISTENT, "not moved by the sensor, but "
+                  "three places: %s", pv_band_name(v.band));
+        }
+    }
+}
+
 void test_vigil(void)
 {
+    test_vigil_a_tag_that_has_gone_is_not_following();
+    test_vigil_following_takes_longer_than_a_street();
+    test_vigil_a_desk_is_not_a_journey();
     test_vigil_places_as_a_person_names_them();
     test_vigil_an_evicted_entry_still_counts_its_locale();
     test_vigil_a_recognised_decoy_cannot_hide_a_tracker();

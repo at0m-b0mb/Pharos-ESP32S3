@@ -29,6 +29,7 @@ __pycache__/
 # Built test and fuzz harnesses.
 /test/fuzz/fuzz
 /test/fuzz/fuzz_state
+/test/fuzz/fuzz_listen
 /test/fuzz/*.dSYM/
 
 # Local tooling state and editor scratch.

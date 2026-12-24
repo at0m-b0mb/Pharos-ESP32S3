@@ -32,8 +32,8 @@ Pharos is firmware for a round 1.75-inch AMOLED board with an ESP32-S3 inside. S
 |---|---|
 | **Attacked?** | Is somebody knocking devices off the Wi-Fi, flooding the air with fake networks, baiting phones, or collecting handshakes to crack later? |
 | **Followed?** | Is a tracker tag still with you after you have moved? |
+| **Hack tools?** | Is test hardware announcing itself nearby, or spamming Bluetooth pairing pop-ups? |
 | **This place** | How well are the networks here set up, what is in the room, and what has changed since last time? |
-| **Find it** | Once something is flagged, walk toward it: warmer, colder, here. |
 
 It answers on the glass, in one word and one sentence, with what to do about it. Everything it can warn about, in the exact words it uses, is in [docs/DETECTIONS.md](docs/DETECTIONS.md).
 
@@ -79,7 +79,8 @@ The things it finds are modelled too. A finding's card shows the thing itself at
 | Do this | And you get |
 |---|---|
 | **Look at it** | The keeper, one word (*all quiet*, *worth a look*, *take care*, *act on this*), what is happening and what to do about it |
-| **Swipe, or tap an edge** | The places in a row: **The Room, Attacked?, Followed?, This place, Find it, More**. Dots on the rim say where you are |
+| **Swipe, or tap an edge** | The places in a row: **The Room, Attacked?, Followed?, Hack tools?, This place, More**. Dots on the rim say where you are |
+| **Tap an arc** | Four arcs stand round the rim, one for each question: **Attack, Follow, Tools, Place**. Every check that is switched on has a mark on its question's arc, in the colour of what it last heard, and the long mark is the one listening now. A check that could not hear is a pale stub, never green. Tap an arc, or its name, for that question's page |
 | **Tap a row** | That detector's own page: what it is listening for and what it has heard |
 | **Tap the keeper** | **What I found**: every finding by name, most serious first |
 | **Tap a finding** | Its card (what it is, how long, how sure, what to do), and again for who and what |
@@ -130,19 +131,19 @@ The detectors live under [`lenses/`](lenses), one to a folder. They take turns o
 | **Harvest** | Attacked? | Somebody collecting handshakes to crack offline, the attack where nothing breaks and nobody complains |
 | **Squall** | Attacked? | "The Wi-Fi is down": broken, busy, or jammed? Told apart by energy against decodable traffic |
 | **Vigil** | Followed? | A tracker tag that is still with you after you have moved. Never claims intent |
-| **Rival** | Followed? | Test hardware that announces itself nearby, and Bluetooth pairing-popup spam |
+| **Rival** | Hack tools? | Test hardware that announces itself nearby, and Bluetooth pairing-popup spam |
 | **Whisper** | Followed? | Inaudible 18 to 21 kHz tracking tones, on the microphone. Keeps no audio |
 | **Census** | This place | Grades every nearby network A+ to F on how it is set up |
 | **Roster** | This place | Every device in the room by maker and kind, with the worst thing each exposes |
 | **Sentinel** | This place | What changed since you last swept this site |
-| **Ward** | This place | Guards one network you choose |
+| **Ward** | Attacked? | Guards one network you choose |
 | **Probe** | This place | What the phones in a room broadcast about their owners |
 | **Spectrum** | This place | Channel load across 2.4 GHz |
-| **Survey** | This place | Running counts for the session |
-| **Locate** | Find it | Walk toward a flagged transmitter: warmer, colder, here |
-| **Aegis** | More | The one page that remembers: every finding with the time it happened, and whether they form a sequence |
+| **Report** | This place | What this place is like, in plain sentences, then the running counts for the session |
+| **Locate** | More | Walk toward a flagged transmitter: warmer, colder, here |
+| **Aegis** | This place, from Report | The one page that remembers: every finding with the time it happened, and whether they form a sequence |
 | **Footprint** | More | Training: how detectable an attack is from the defender's side, played through the real detectors |
-| **Ring** | More | Which detectors take a turn, and the lap time that results |
+| **Ring** | More, from System | Which detectors take a turn, and the lap time that results |
 | **System** | More | Battery, region, settings and the transmit fence's status |
 
 A drill (`drill N` on the console, or Footprint's button) does not simulate a detector. It feeds a recorded attack to the real one with nothing transmitted, so what you learn on it is what you would see in the field. [docs/REDBLUE.md](docs/REDBLUE.md) says how the device serves defenders, testers and learners.

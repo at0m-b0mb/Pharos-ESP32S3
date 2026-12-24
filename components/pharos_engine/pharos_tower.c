@@ -97,6 +97,13 @@ void ptw_report(ptw_state_st *s, const char *id, ptw_state_t state,
     w->score = score;
     w->ceiling = ceiling;
     w->seen_us = now_us;
+    /* When it came back down, for ptw_standing_over(): dated by the first
+     * calm reading after an assertion, and forgotten when it asserts again. */
+    if (state >= PTW_ELEVATED) {
+        w->calm_us = 0;
+    } else if (!w->calm_us && w->ep_state >= PTW_ELEVATED) {
+        w->calm_us = now_us;
+    }
 
     /* The high-water mark. A quiet reading never lowers it: the air going
      * calm again is not evidence that nothing happened, and this is the only
@@ -265,6 +272,18 @@ bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us)
      * on a watch that is not the live lens (the ring was paused and resumed
      * elsewhere), and the caller decides the lens switch by the live lens. */
     const bool moved = (s->cursor != (unsigned)i) || !s->handover_us;
+    /* Remember whose turn this breaks into - once. A ring that has never
+     * turned has no place to go back to, and a hand-over during a
+     * hand-over keeps the first bookmark: the watch that was really
+     * interrupted is the one the rota owes. */
+    if (s->cursor != (unsigned)i && s->handover_us && !s->resume_set) {
+        const uint64_t slice = (uint64_t)s->dwell_ms * 1000ull;
+        const uint64_t had =
+            (now_us >= s->handover_us) ? now_us - s->handover_us : 0;
+        s->resume_set = true;
+        s->resume = s->cursor;
+        s->resume_again = (had * 2ull < slice);
+    }
     s->cursor = (unsigned)i;
     s->handover_us = now_us;
     s->asked_us = now_us; /* the caller starts it: that is this slice's ask */
@@ -276,8 +295,23 @@ bool ptw_preempt(ptw_state_st *s, const char *id, uint64_t now_us)
     return true;
 }
 
+bool ptw_resting(const ptw_state_st *s, const char *id, uint64_t now_us)
+{
+    if (!s || !s->rest_until_us || now_us >= s->rest_until_us) {
+        return false;
+    }
+    const int i = ptw_find(s, id);
+    return i >= 0 && (unsigned)i == s->rest_who;
+}
+
 bool ptw_grab(ptw_state_st *s, ptw_grabs_t *g, const char *id, uint64_t now_us)
 {
+    /* A watch whose hold was just cut owes the ring its turns, and asking
+     * is free: a refusal here is not charged, or the watch that may not
+     * have the radio would spend the budget of the ones that may. */
+    if (ptw_resting(s, id, now_us)) {
+        return false;
+    }
     /* The hand-over first, the charge after: only a hand-over that
      * happened is one. */
     if (!g || !ptw_grab_allowed(g, now_us) || !ptw_preempt(s, id, now_us)) {
@@ -287,20 +321,34 @@ bool ptw_grab(ptw_state_st *s, ptw_grabs_t *g, const char *id, uint64_t now_us)
     return true;
 }
 
+static void acknowledge_at(ptw_watch_t *w)
+{
+    w->peak_state = PTW_UNKNOWN;
+    w->peak_score = 0;
+    w->peak_us = 0;
+    w->ep_state = PTW_UNKNOWN;
+    w->ep_score = 0;
+    w->ep_us = 0;
+    w->ep_began_us = 0;
+    w->ep_over = false;
+    w->calm_us = 0;
+}
+
 void ptw_acknowledge(ptw_state_st *s)
 {
     if (!s) {
         return;
     }
     for (unsigned i = 0; i < s->n; i++) {
-        s->w[i].peak_state = PTW_UNKNOWN;
-        s->w[i].peak_score = 0;
-        s->w[i].peak_us = 0;
-        s->w[i].ep_state = PTW_UNKNOWN;
-        s->w[i].ep_score = 0;
-        s->w[i].ep_us = 0;
-        s->w[i].ep_began_us = 0;
-        s->w[i].ep_over = false;
+        acknowledge_at(&s->w[i]);
+    }
+}
+
+void ptw_acknowledge_one(ptw_state_st *s, const char *id)
+{
+    const int i = (s && id) ? ptw_find(s, id) : -1;
+    if (i >= 0) {
+        acknowledge_at(&s->w[i]);
     }
 }
 
@@ -408,15 +456,49 @@ int ptw_turn(ptw_state_st *s, uint64_t now_us, bool hold, bool *changed)
      * only so many times in a row. An unbounded hold starves the whole ring,
      * and it does so quietest where it matters most: the other watches simply
      * never run, and their dots stay hollow forever. */
-    if (hold && !s->advance && (s->lens_hold || s->held < PTW_MAX_HOLD_SLICES)) {
+    const uint32_t cap =
+        s->lens_hold ? PTW_MAX_LENS_HOLD_SLICES : PTW_MAX_HOLD_SLICES;
+    /* A watch that is resting takes its own turn in the rota like anybody
+     * else, and may not stretch it: its turn can fall straight after the
+     * stay that was cut, and two caps end to end are one stay of twice the
+     * length. */
+    const bool resting = s->rest_until_us && now_us < s->rest_until_us &&
+                         s->rest_who == s->cursor;
+    if (hold && !s->advance && !resting && s->held < cap) {
         s->held++;
         s->handover_us = now_us; /* extend, do not accumulate debt */
         return (int)s->cursor;
+    }
+    /* It asked to hold and the cap said no: the ring is owed its turns, and
+     * this watch may not take the radio straight back out of turn. A hold
+     * that simply stopped being asked for owes nothing. */
+    if (hold && !s->advance && !resting) {
+        s->rest_who = s->cursor;
+        s->rest_until_us = now_us + (uint64_t)PTW_HOLD_REST_SLICES * slice;
     }
     s->held = 0;
     s->advance = false;
 
     const unsigned was = s->cursor;
+
+    /* BACK TO WHERE IT WAS. The slice that just ended was taken out of turn
+     * (ptw_preempt): the rota carries on from the watch it broke into, not
+     * from the one that took the radio. Going back is not a lap. */
+    if (s->resume_set) {
+        s->resume_set = false;
+        s->cursor = s->resume;
+        if (s->resume_again && due_now(s, s->cursor)) {
+            s->handover_us = now_us;
+            s->w[s->cursor].visits++;
+            if (changed) {
+                *changed = (s->cursor != was);
+            }
+            return (int)s->cursor;
+        }
+        /* It had most of its turn, or it has been switched off since: the
+         * ordinary step below takes the next one due after it. */
+    }
+
     /* Two full sweeps at most: one to find the next watch due on this lap, and
      * if the lap has nothing else due, a second after the lap counter turns
      * over. Without the second pass a ring of period-2 watches would stall the
@@ -463,6 +545,8 @@ const char *ptw_start_due(ptw_state_st *s, int who, bool changed,
     return id;
 }
 
+static bool somebody_is_doing_it(const char *open_id);
+
 ptw_idle_t ptw_left_open(bool ring_on, bool paused_by_hand, const char *open_id,
                          uint64_t idle_us, uint64_t limit_us)
 {
@@ -470,10 +554,47 @@ ptw_idle_t ptw_left_open(bool ring_on, bool paused_by_hand, const char *open_id,
         idle_us <= limit_us) {
         return PTW_IDLE_NO;
     }
-    if (strcmp(open_id, "wifi.locate") == 0 || strncmp(open_id, "train.", 6) == 0) {
+    if (somebody_is_doing_it(open_id) &&
+        idle_us <= (uint64_t)PTW_BUSY_LIMITS * limit_us) {
         return PTW_IDLE_BUSY;
     }
     return PTW_IDLE_RETURN;
+}
+
+static bool somebody_is_doing_it(const char *open_id)
+{
+    return open_id && (strcmp(open_id, "wifi.locate") == 0 ||
+                       strncmp(open_id, "train.", 6) == 0);
+}
+
+ptw_idle_t ptw_left_open_lead(bool ring_on, bool paused_by_hand, const char *open_id,
+                              uint64_t idle_us, uint64_t limit_us, bool lead_waiting)
+{
+    if (lead_waiting && limit_us > PTW_LEAD_IDLE_US && !somebody_is_doing_it(open_id)) {
+        limit_us = PTW_LEAD_IDLE_US;
+    }
+    return ptw_left_open(ring_on, paused_by_hand, open_id, idle_us, limit_us);
+}
+
+uint64_t ptw_calm_for(const ptw_state_st *s, unsigned i, uint64_t now_us)
+{
+    if (!s || i >= s->n) {
+        return 0;
+    }
+    const ptw_watch_t *w = &s->w[i];
+    if (!w->calm_us || w->state >= PTW_ELEVATED || w->ep_state < PTW_ELEVATED ||
+        now_us <= w->calm_us) {
+        return 0;
+    }
+    return now_us - w->calm_us;
+}
+
+bool ptw_standing_over(const ptw_state_st *s, unsigned i, uint64_t now_us)
+{
+    if (!s || i >= s->n || s->w[i].hostile_us) {
+        return false;
+    }
+    return ptw_calm_for(s, i, now_us) >= PTW_STANDING_QUIET_US;
 }
 
 bool ptw_set_armed(ptw_state_st *s, unsigned i, bool armed)
@@ -660,4 +781,254 @@ const char *ptw_state_name(ptw_state_t st)
     case PTW_ALARM:    return "ALARM";
     default:           return "?";
     }
+}
+
+/* ---- the owner's choice, kept by name -------------------------------- */
+
+#define SV_HEAD 2u         /* version, record count */
+#define SV_ARMED 0x01u
+#define SV_LEAVE 0xFFu     /* "the save has no period for this watch" */
+
+/* A byte an id may hold. A NUL or a space inside a saved name would make it
+ * compare equal to a shorter one, so a name with either is not a name. */
+static bool sv_id_ok(const uint8_t *id, size_t n)
+{
+    if (n < 1u || n > PTW_ID_MAX) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (id[i] <= 0x20u || id[i] >= 0x7fu) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The record at *off, and *off moved past it. False if it does not fit or
+ * its name is not one. */
+static bool sv_next(const uint8_t *b, size_t len, size_t *off,
+                    const uint8_t **id, size_t *idlen, uint8_t *flags,
+                    uint8_t *period)
+{
+    size_t o = *off;
+    if (o >= len) {
+        return false;
+    }
+    const size_t n = b[o++];
+    if (len - o < n + 2u || !sv_id_ok(b + o, n)) {
+        return false;
+    }
+    *id = b + o;
+    *idlen = n;
+    *flags = b[o + n];
+    *period = b[o + n + 1u];
+    *off = o + n + 2u;
+    return true;
+}
+
+/* How many records, or -1 unless every byte is accounted for: the version,
+ * exactly the records the count promises and nothing after them, no name
+ * twice, and at least one watch armed - a ring cannot be left with none, so
+ * a save with none was not written by one. */
+static int sv_check(const uint8_t *b, size_t len)
+{
+    if (!b || len < SV_HEAD || b[0] != PTW_SAVE_VERSION ||
+        b[1] < 1u || b[1] > PTW_SAVE_RECORDS) {
+        return -1;
+    }
+    const unsigned count = b[1];
+    size_t off = SV_HEAD;
+    unsigned armed = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const uint8_t *id, *jd;
+        size_t n, m;
+        uint8_t flags, period;
+        const size_t at = off;
+        if (!sv_next(b, len, &off, &id, &n, &flags, &period)) {
+            return -1;
+        }
+        size_t prior = SV_HEAD;
+        while (prior < at) {
+            uint8_t f2, p2;
+            if (!sv_next(b, at, &prior, &jd, &m, &f2, &p2)) {
+                return -1;
+            }
+            if (m == n && memcmp(id, jd, n) == 0) {
+                return -1;
+            }
+        }
+        armed += (flags & SV_ARMED) ? 1u : 0u;
+    }
+    if (off != len || armed == 0u) {
+        return -1;
+    }
+    return (int)count;
+}
+
+static int sv_find(const ptw_state_st *s, const uint8_t *id, size_t n)
+{
+    for (unsigned i = 0; i < s->n; i++) {
+        if (strlen(s->w[i].id) == n && memcmp(s->w[i].id, id, n) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* Put a choice on the ring. want[i] is 1 armed, 0 not, -1 no opinion;
+ * period[i] is SV_LEAVE for no opinion. Periods first, because they cannot
+ * be refused. The arming is taken whole or not at all: if it would leave no
+ * watch armed it is not somebody's choice for THIS ring, and the ring keeps
+ * the arming it shipped with. Arming goes before disarming so that the ring
+ * is never empty on the way from one to the other. */
+static void sv_apply(ptw_state_st *s, const int8_t *want, const uint8_t *period)
+{
+    unsigned left = 0;
+    for (unsigned i = 0; i < s->n; i++) {
+        if (period[i] != SV_LEAVE) {
+            (void)ptw_set_period(s, i, period[i]);
+        }
+        left += (want[i] < 0 ? s->w[i].armed : want[i] != 0) ? 1u : 0u;
+    }
+    if (left == 0u) {
+        return;
+    }
+    for (unsigned i = 0; i < s->n; i++) {
+        if (want[i] > 0) {
+            (void)ptw_set_armed(s, i, true);
+        }
+    }
+    for (unsigned i = 0; i < s->n; i++) {
+        if (want[i] == 0) {
+            (void)ptw_set_armed(s, i, false);
+        }
+    }
+}
+
+size_t ptw_save(const ptw_state_st *s, const uint8_t *prev, size_t prev_len,
+                uint8_t *out, size_t cap)
+{
+    if (!s || !out || s->n == 0u || cap < SV_HEAD) {
+        return 0;
+    }
+    size_t o = SV_HEAD;
+    unsigned count = 0;
+    for (unsigned i = 0; i < s->n && i < PTW_MAX_WATCHES; i++) {
+        const ptw_watch_t *w = &s->w[i];
+        const size_t n = strlen(w->id);
+        if (!sv_id_ok((const uint8_t *)w->id, n)) {
+            continue; /* cannot be kept by a name it does not have */
+        }
+        if (cap - o < n + 3u) {
+            return 0; /* the ring's own records are not optional */
+        }
+        out[o++] = (uint8_t)n;
+        memcpy(out + o, w->id, n);
+        o += n;
+        out[o++] = w->armed ? SV_ARMED : 0u;
+        out[o++] = w->period ? w->period : 1u;
+        count++;
+    }
+    if (count == 0u) {
+        return 0;
+    }
+    /* Names the old save knew that this ring does not have: a watch that
+     * could not join this boot. Kept while there is room, in the order they
+     * were, so one bad boot does not cost a setting. */
+    const int had = sv_check(prev, prev_len);
+    size_t off = SV_HEAD;
+    for (int i = 0; i < had && count < PTW_SAVE_RECORDS; i++) {
+        const uint8_t *id;
+        size_t n;
+        uint8_t flags, period;
+        if (!sv_next(prev, prev_len, &off, &id, &n, &flags, &period)) {
+            break;
+        }
+        if (sv_find(s, id, n) >= 0) {
+            continue;
+        }
+        if (cap - o < n + 3u) {
+            break;
+        }
+        out[o++] = (uint8_t)n;
+        memcpy(out + o, id, n);
+        o += n;
+        out[o++] = flags;
+        out[o++] = period;
+        count++;
+    }
+    out[0] = (uint8_t)PTW_SAVE_VERSION;
+    out[1] = (uint8_t)count;
+    return o;
+}
+
+int ptw_load(ptw_state_st *s, const uint8_t *buf, size_t len)
+{
+    const int count = s ? sv_check(buf, len) : -1;
+    if (count < 0) {
+        return -1;
+    }
+    int8_t want[PTW_MAX_WATCHES];
+    uint8_t period[PTW_MAX_WATCHES];
+    memset(want, -1, sizeof(want));
+    memset(period, SV_LEAVE, sizeof(period));
+    int applied = 0;
+    size_t off = SV_HEAD;
+    for (int i = 0; i < count; i++) {
+        const uint8_t *id;
+        size_t n;
+        uint8_t flags, per;
+        if (!sv_next(buf, len, &off, &id, &n, &flags, &per)) {
+            return -1; /* cannot happen after sv_check */
+        }
+        const int w = sv_find(s, id, n);
+        if (w < 0) {
+            continue;
+        }
+        want[w] = (flags & SV_ARMED) ? 1 : 0;
+        period[w] = (per == SV_LEAVE) ? (uint8_t)PTW_MAX_PERIOD : per;
+        applied++;
+    }
+    sv_apply(s, want, period);
+    return applied;
+}
+
+/* THE RING AS VERSION 2 SAVED IT: sixteen watches, by position. This list
+ * is a record of what each position meant in that firmware and is never to
+ * be edited to match a later ring - that is the whole fault it exists to
+ * undo. */
+#define SV_V2_WATCHES 16u
+static const char *const k_v2_ring[SV_V2_WATCHES] = {
+    "wifi.watch",   "wifi.twin",    "wifi.mirage",   "rf.rival",
+    "net.roster",   "wifi.karma",   "wifi.harvest",  "wifi.ward",
+    "wifi.census",  "ble.vigil",    "wifi.probe",    "wifi.squall",
+    "mic.whisper",  "wifi.sentinel", "wifi.spectrum", "train.footprint",
+};
+
+int ptw_load_v2(ptw_state_st *s, unsigned n, uint16_t armed,
+                const uint8_t *period, size_t n_period)
+{
+    /* An empty bitmap is not a choice: that firmware refused to disarm the
+     * last watch, so it never wrote one. */
+    if (!s || n != SV_V2_WATCHES || armed == 0u) {
+        return -1;
+    }
+    int8_t want[PTW_MAX_WATCHES];
+    uint8_t per[PTW_MAX_WATCHES];
+    memset(want, -1, sizeof(want));
+    memset(per, SV_LEAVE, sizeof(per));
+    int applied = 0;
+    for (unsigned i = 0; i < SV_V2_WATCHES; i++) {
+        const int w = ptw_find(s, k_v2_ring[i]);
+        if (w < 0) {
+            continue;
+        }
+        want[w] = (armed & (1u << i)) ? 1 : 0;
+        if (period && i < n_period && period[i] != SV_LEAVE) {
+            per[w] = period[i];
+        }
+        applied++;
+    }
+    sv_apply(s, want, per);
+    return applied;
 }

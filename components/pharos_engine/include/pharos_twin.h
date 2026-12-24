@@ -55,6 +55,7 @@ typedef enum {
 #define PT_NOTE_ROAMING     (1u << 3) /* consistent group, multiplicity ignored */
 #define PT_NOTE_OPEN_MEMBER (1u << 4) /* one member needs no key at all   */
 #define PT_NOTE_LOCAL_MAC   (1u << 5) /* locally administered address     */
+#define PT_NOTE_STRANGER    (1u << 6) /* not adopted, beside one that was */
 
 /* A site baseline: the BSSIDs that are supposed to be carrying this SSID.
  * Loading one is the single biggest thing an operator can do for accuracy,

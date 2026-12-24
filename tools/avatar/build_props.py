@@ -579,6 +579,17 @@ def p_whisper(m, c):
 # gets the plainest object that says what the check DOES. None is an attack,
 # so none is red: ivory, brass, and the green and gold of a thing at work.
 
+def p_tamper(m, c):
+    """Somebody else's hand in a network: an access point, and a spanner at
+    work on it."""
+    router(m, c, (-0.25, 0.3, -0.45), m.ivory, m.led_red)
+    box("handle", (0.35, -0.4, 0.0), (0.17, 0.09, 1.1), m.steel, c, rot=(0, 30, 0),
+        bevel=0.03)
+    ring("jaw", (0.69, -0.4, 0.6), 0.2, 0.08, m.steel, c, rot=(90, 0, 0))
+    ring("eye", (0.04, -0.4, -0.53), 0.11, 0.05, m.steel, c, rot=(90, 0, 0))
+    group(c, rot=(8, 0, 16), loc=(0, 0, 0.05))
+
+
 def p_spam(m, c):
     """Bluetooth spam: a phone buried in popups, the front one wearing the
     Bluetooth rune."""
@@ -843,6 +854,7 @@ PROPS = {
     "harvest": p_harvest,
     "changed": p_changed,
     "whisper": p_whisper,
+    "tamper": p_tamper,
     "spam": p_spam,
     "census": p_census,
     "ward": p_ward,

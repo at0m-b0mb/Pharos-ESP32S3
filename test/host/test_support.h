@@ -159,6 +159,11 @@ void test_roster(void);
 
 /* Suite defined in test_wps.c */
 void test_wps(void);
+/* Suite defined in test_frame.c */
+void test_frame(void);
+
+/* Suite defined in test_vigil_page.c */
+void test_vigil_page(void);
 
 /* Suite defined in test_rival.c */
 void test_rival(void);
@@ -180,5 +185,8 @@ void test_fix_plumbing(void);
 
 /* Suite defined in test_ward11.c */
 void test_ward11(void);
+
+/* Suite defined in test_tamper.c */
+void test_tamper(void);
 
 #endif /* PHAROS_TEST_SUPPORT_H */

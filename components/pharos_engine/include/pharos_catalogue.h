@@ -108,7 +108,7 @@ typedef enum {
      * evidence that a pump is clean, and anyone told otherwise has been
      * misled. Advertising a capability this device has deliberately
      * refused is worse than a blank space, so there is a blank space. */
-    PCAT_DRONE,     /* aircraft broadcasting Remote ID            */
+    PCAT_DRONE,     /* a drone or its controller, by its maker    */
     PCAT_ATTACK,    /* not a device: something being done to the air */
     PCAT_TOOL,      /* somebody else's pentest hardware           */
     PCAT_LEAK,      /* a device broadcasting the networks it remembers */

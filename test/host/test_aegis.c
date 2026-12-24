@@ -51,8 +51,217 @@ static void test_aegis_never_publishes_certainty(void)
     CHECK(hv.ceiling <= 96, "the honest ceiling was raised to %u", hv.ceiling);
 }
 
+#define MIN_US (60ull * SEC)
+#define HOUR_US (60ull * MIN_US)
+
+/* TWO THINGS, EIGHT HOURS APART, ARE NOT ONE OPERATION, reproduced
+ * 2026-12-22. The score was the worst stage plus nine for every other stage
+ * that had ever been raised, whenever that was: a deauthentication burst at
+ * breakfast and a handshake capture at tea were "several findings at once:
+ * this is an incident". */
+static void test_aegis_fix_apart_is_not_together(void)
+{
+    banner("aegis: findings hours apart are not fused");
+    pa_state_t s;
+    pa_verdict_t v;
+    const uint64_t t0 = 10ull * MIN_US;
+
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_DISRUPT, 75, 96, t0);
+    pa_observe(&s, PA_STAGE_DISRUPT, 10, 96, t0 + MIN_US);
+    pa_observe(&s, PA_STAGE_HARVEST, 80, 96, t0 + 8ull * HOUR_US);
+    pa_evaluate(&s, t0 + 8ull * HOUR_US + SEC, &v);
+    CHECK(v.score == 80 && v.raw_score == 80, "eight hours apart: %u (raw %u)", v.score,
+          v.raw_score);
+    CHECK((v.notes & PA_NOTE_APART) && !(v.notes & (PA_NOTE_SEQUENCE | PA_NOTE_SINGLE)) &&
+              v.n_raised == 2 && v.n_together == 1,
+          "and it says they are separate: notes 0x%02x, %u raised, %u together", v.notes,
+          v.n_raised, v.n_together);
+    CHECK(strstr(v.headline, "Several") == NULL, "not \"%s\"", v.headline);
+
+    /* THE TWINS. Five minutes apart they are one picture. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_DISRUPT, 75, 96, t0);
+    pa_observe(&s, PA_STAGE_HARVEST, 80, 96, t0 + 5ull * MIN_US);
+    pa_evaluate(&s, t0 + 5ull * MIN_US + SEC, &v);
+    CHECK(v.score == 89 && !(v.notes & PA_NOTE_APART) && v.n_together == 2,
+          "five minutes apart: %u (notes 0x%02x, %u together)", v.score, v.notes, v.n_together);
+    CHECK(strstr(v.headline, "Several findings at once") != NULL, "\"%s\"", v.headline);
+
+    /* Either side of the line. */
+    for (unsigned over = 0; over < 2; over++) {
+        const uint64_t gap = PA_TOGETHER_US + (over ? SEC : 0ull) - (over ? 0ull : SEC);
+        pa_reset(&s);
+        pa_observe(&s, PA_STAGE_DISRUPT, 75, 96, t0);
+        pa_observe(&s, PA_STAGE_HARVEST, 80, 96, t0 + gap);
+        pa_evaluate(&s, t0 + gap + SEC, &v);
+        CHECK(v.n_together == (over ? 1u : 2u), "a second %s the line: %u together, %u",
+              over ? "over" : "under", v.n_together, v.score);
+    }
+
+    /* Measured from when the first one STOPPED, not from when it began: a
+     * flood that ran for two hours and a capture five minutes after it. */
+    pa_reset(&s);
+    for (unsigned m = 0; m <= 120; m++) {
+        pa_observe(&s, PA_STAGE_DISRUPT, 75, 96, t0 + (uint64_t)m * MIN_US);
+    }
+    pa_observe(&s, PA_STAGE_DISRUPT, 5, 96, t0 + 121ull * MIN_US);
+    pa_observe(&s, PA_STAGE_HARVEST, 80, 96, t0 + 125ull * MIN_US);
+    pa_evaluate(&s, t0 + 125ull * MIN_US + SEC, &v);
+    CHECK(v.n_together == 2 && v.score == 89, "five minutes after a two-hour flood: %u (%u)",
+          v.n_together, v.score);
+    /* And in the other order of arrival: the worse one first. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_HARVEST, 80, 96, t0);
+    pa_observe(&s, PA_STAGE_DISRUPT, 75, 96, t0 + 5ull * MIN_US);
+    pa_evaluate(&s, t0 + 5ull * MIN_US + SEC, &v);
+    CHECK(v.n_together == 2 && v.score == 89, "the worse one first: %u (%u)", v.n_together,
+          v.score);
+
+    /* Times are handed in by whoever calls, and need not arrive in order:
+     * a stage raised "again" with an earlier stamp still ran from the
+     * earlier one to the later one. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_HARVEST, 80, 96, t0 + 5ull * MIN_US);
+    pa_observe(&s, PA_STAGE_HARVEST, 80, 96, t0);
+    pa_observe(&s, PA_STAGE_DISRUPT, 75, 96, t0 + 18ull * MIN_US);
+    pa_evaluate(&s, t0 + 18ull * MIN_US + SEC, &v);
+    CHECK(v.n_together == 2, "stamps out of order, thirteen minutes from the later one: %u",
+          v.n_together);
+
+    /* THE SEQUENCE is three stages of one operation, not three stages. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_IMPERSONATE, 60, 96, t0);
+    pa_observe(&s, PA_STAGE_DISRUPT, 70, 96, t0 + 2ull * MIN_US);
+    pa_observe(&s, PA_STAGE_HARVEST, 80, 96, t0 + 4ull * MIN_US);
+    pa_evaluate(&s, t0 + 4ull * MIN_US + SEC, &v);
+    CHECK((v.notes & PA_NOTE_SEQUENCE) && v.n_together == 3 && v.raw_score == 100 &&
+              v.score == 96,
+          "three in order in four minutes: %u raw %u (notes 0x%02x)", v.score, v.raw_score,
+          v.notes);
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_IMPERSONATE, 60, 96, t0);
+    pa_observe(&s, PA_STAGE_DISRUPT, 70, 96, t0 + 8ull * HOUR_US);
+    pa_observe(&s, PA_STAGE_HARVEST, 80, 96, t0 + 8ull * HOUR_US + 2ull * MIN_US);
+    pa_evaluate(&s, t0 + 8ull * HOUR_US + 2ull * MIN_US + SEC, &v);
+    CHECK(!(v.notes & PA_NOTE_SEQUENCE) && v.n_together == 2 && v.score == 89,
+          "the first of the three eight hours earlier: %u (notes 0x%02x, %u together)",
+          v.score, v.notes, v.n_together);
+    /* Out of order, together: counted, and not called a sequence. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_HARVEST, 80, 96, t0);
+    pa_observe(&s, PA_STAGE_DISRUPT, 70, 96, t0 + 2ull * MIN_US);
+    pa_observe(&s, PA_STAGE_IMPERSONATE, 60, 96, t0 + 4ull * MIN_US);
+    pa_evaluate(&s, t0 + 4ull * MIN_US + SEC, &v);
+    CHECK(!(v.notes & PA_NOTE_SEQUENCE) && v.n_together == 3 && v.score == 96 &&
+              v.raw_score == 98,
+          "three together, backwards: %u raw %u (notes 0x%02x)", v.score, v.raw_score, v.notes);
+}
+
+/* A QUIET STAGE CAPPED A SOLID ONE, reproduced 2026-12-22. The ceiling was
+ * the lowest of every stage that had reported anything at all, raised or
+ * not: a handshake capture seen at 85 by a receiver standing on the channel
+ * was published as 36, because a detector hopping past had once reported
+ * a 12. */
+static void test_aegis_fix_what_may_cap_what(void)
+{
+    banner("aegis: only what is fused may hold the result down");
+    pa_state_t s;
+    pa_verdict_t v;
+    const uint64_t t0 = 10ull * MIN_US;
+
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_RECON, 12, 36, t0);
+    pa_observe(&s, PA_STAGE_HARVEST, 85, 96, t0 + SEC);
+    pa_evaluate(&s, t0 + 2ull * SEC, &v);
+    CHECK(v.score == 85 && v.ceiling == 96 && (v.notes & PA_NOTE_SINGLE),
+          "a solid finding beside a quiet stage: %u of %u (notes 0x%02x)", v.score, v.ceiling,
+          v.notes);
+    CHECK(strstr(v.headline, "Several") == NULL, "one finding is not several: \"%s\"",
+          v.headline);
+
+    /* A second RAISED stage of the same few minutes, seen thinly, still
+     * bounds the picture it is part of - that rule stands - and the
+     * verdict now says that is what happened... */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_HARVEST, 85, 96, t0);
+    pa_observe(&s, PA_STAGE_IMPERSONATE, 50, 60, t0 + 2ull * MIN_US);
+    pa_evaluate(&s, t0 + 2ull * MIN_US + SEC, &v);
+    CHECK(v.score == 60 && v.ceiling == 60 && v.raw_score == 94 && (v.notes & PA_NOTE_THIN),
+          "a solid finding and a thin one together: %u of %u (raw %u, notes 0x%02x)", v.score,
+          v.ceiling, v.raw_score, v.notes);
+    /* ...but a thin one from eight hours earlier is not part of it. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_IMPERSONATE, 50, 60, t0);
+    pa_observe(&s, PA_STAGE_HARVEST, 85, 96, t0 + 8ull * HOUR_US);
+    pa_evaluate(&s, t0 + 8ull * HOUR_US + SEC, &v);
+    CHECK(v.score == 85 && v.ceiling == 96 && (v.notes & PA_NOTE_APART) &&
+              !(v.notes & PA_NOTE_THIN),
+          "a solid finding and a thin one from this morning: %u of %u (notes 0x%02x)", v.score,
+          v.ceiling, v.notes);
+    /* Seen well, the second adds to the first. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_HARVEST, 85, 96, t0);
+    pa_observe(&s, PA_STAGE_IMPERSONATE, 50, 96, t0 + 2ull * MIN_US);
+    pa_evaluate(&s, t0 + 2ull * MIN_US + SEC, &v);
+    CHECK(v.score == 94 && v.ceiling == 96 && !(v.notes & PA_NOTE_THIN),
+          "a solid finding and another solid one: %u of %u (notes 0x%02x)", v.score, v.ceiling,
+          v.notes);
+    /* The fused conclusion is still only as good as its weakest part: two
+     * thin ones do not add up to a solid one. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_HARVEST, 58, 60, t0);
+    pa_observe(&s, PA_STAGE_IMPERSONATE, 50, 60, t0 + 2ull * MIN_US);
+    pa_evaluate(&s, t0 + 2ull * MIN_US + SEC, &v);
+    CHECK(v.score == 60 && v.ceiling == 60 && v.raw_score == 67,
+          "two thin ones: %u of %u (raw %u)", v.score, v.ceiling, v.raw_score);
+
+    /* A stage that came with no ceiling was given no bound, not a bound of
+     * nothing. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_HARVEST, 80, 0, t0);
+    pa_evaluate(&s, t0 + SEC, &v);
+    CHECK(v.score == 80 && v.ceiling == PA_CEILING_MAX, "a finding with no ceiling given: %u of %u",
+          v.score, v.ceiling);
+
+    /* Nothing raised: the loudest background thing, under its own ceiling. */
+    pa_reset(&s);
+    pa_observe(&s, PA_STAGE_RECON, 12, 36, t0);
+    pa_observe(&s, PA_STAGE_HARVEST, 40, 96, t0 + SEC);
+    pa_evaluate(&s, t0 + 2ull * SEC, &v);
+    CHECK(v.score == 40 && v.ceiling == 96 && v.n_raised == 0,
+          "background only: %u of %u", v.score, v.ceiling);
+
+    /* THE PROPERTY, for every pair that is NOT one picture: what is
+     * published is what the stronger of the two earned by itself, exactly. */
+    unsigned lowered = 0;
+    for (unsigned a = 45; a <= 100; a += 5) {
+        for (unsigned ca = 30; ca <= 100; ca += 10) {
+            for (unsigned b = 45; b <= 100; b += 5) {
+                for (unsigned cb = 30; cb <= 100; cb += 10) {
+                    pa_reset(&s);
+                    pa_observe(&s, PA_STAGE_HARVEST, (uint8_t)a, (uint8_t)ca, t0);
+                    pa_observe(&s, PA_STAGE_DISRUPT, (uint8_t)b, (uint8_t)cb,
+                               t0 + 8ull * HOUR_US);
+                    pa_evaluate(&s, t0 + 8ull * HOUR_US + SEC, &v);
+                    const unsigned wa = a < ca ? a : ca, wb = b < cb ? b : cb;
+                    const unsigned alone = wa > wb ? wa : wb;
+                    const unsigned cap = alone > PA_CEILING_MAX ? PA_CEILING_MAX : alone;
+                    if (v.score != cap) {
+                        lowered++;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(lowered == 0, "a finding from another day changed the result in %u of 9216 pairs",
+          lowered);
+}
+
 void test_aegis(void)
 {
+    test_aegis_fix_apart_is_not_together();
+    test_aegis_fix_what_may_cap_what();
     test_aegis_never_publishes_certainty();
     banner("aegis: correlation without invention");
     pa_state_t s;

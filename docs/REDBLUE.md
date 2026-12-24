@@ -18,7 +18,7 @@ There is a session report writer in the source and a partition reserved for evid
 
 Every team runs the **same engines**. There is no attacker build and defender build. There is one firmware, and the difference is which question you point it at.
 
-Sixteen detectors take turns on one receiver and overhear each other's turns, so a deauthentication flood is heard by Watch whichever detector happens to hold the radio. The ones this document leans on:
+Seventeen detectors take turns on one receiver and overhear each other's turns, so a deauthentication flood is heard by Watch whichever detector happens to hold the radio. The ones this document leans on:
 
 - **Watch** grades deauthentication floods on four kinds of evidence.
 - **Census** grades network posture, A+ to F.

@@ -118,11 +118,16 @@ static void spoofed_deauth(pw_engine_t *e, const ap_t *ap, const uint8_t *dst,
     pw_observe(e, &d, t_us);
 }
 
+/* A client joining: its frames name the NETWORK in address 3, as every
+ * frame to an access point does. frame() writes the sender there, which is
+ * right for what an access point sends and was never right for this. */
 static void rejoin(pw_engine_t *e, ap_t *ap, const uint8_t *client, uint64_t t_us)
 {
     pharos_ev_dot11_t a = frame(PHAROS_ST_AUTH, ap->bssid, client, -55, 0, 7, 0, 0);
+    memcpy(a.a3, ap->bssid, 6);
     pw_observe(e, &a, t_us);
     pharos_ev_dot11_t s = frame(PHAROS_ST_ASSOC_REQ, ap->bssid, client, -55, 0, 8, 0, 0);
+    memcpy(s.a3, ap->bssid, 6);
     pw_observe(e, &s, t_us + 2000ull);
 }
 

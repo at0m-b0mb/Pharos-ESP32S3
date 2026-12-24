@@ -28,19 +28,21 @@ Two rules hold the picture together.
 
 **The receive callback has the only hard time budget.** It runs in the Wi-Fi driver's context, so it copies what a detector could need out of the frame (addresses, type, signal, and from the body: the network name, the security it asks for, WPS, the channel it claims, the sign-in handshake's message number) into one fixed-size event, pushes it to a ring and returns. It never allocates, never takes a lock and never touches the screen. The frame itself is not kept. There is no capture buffer anywhere in the firmware.
 
+**The callback does not read the frame itself.** It hands the bytes to one function, `pfr_read()` in `components/pharos_engine/pharos_frame.c`, and keeps what is the radio's own: what the driver said about the frame (level, channel, whether it arrived broken), the counters, and the ring. The reading is the first code to touch bytes a stranger chose, and it used to be four hundred lines inside the callback, in a file that only builds for the board. It now builds on the laptop like every other engine, with a test for each thing the air has taught it and a place in the fuzzer.
+
 **An engine has one writer.** Every `on_event`, whether the lens holds the radio or is only overhearing, runs on the analytics task. So does the background judging of the listeners. The UI task ticks the one lens that holds the radio and reads everyone else's verdict through a snapshot taken under the lens's own lock.
 
 The other tasks are small: a motion sampler, the speaker, the microphone reader while Whisper has its turn, and LVGL's own drawing task.
 
 ## 2. One radio, many detectors
 
-There is one Wi-Fi receiver and sixteen detectors that want it. Three mechanisms share it out.
+There is one Wi-Fi receiver and seventeen detectors that want it. Three mechanisms share it out.
 
 **Turns.** The watchtower (`pharos_tower.c`, driven from `ui/ui_tower.inc`) gives each armed detector a five-second turn. Some take one every lap and some every second, third or fourth lap. While a detector holds the radio it chooses the channels.
 
 **Overhearing.** A turn used to be the only time a detector heard anything, which left each one deaf for most of every lap. Now a lens sets `wants` to the kinds of frame it cares about, and `pharos_fan_deliver` (`pharos_fan.c`) hands every event to the lens holding the radio and then to every armed lens that asked for that kind. A listening lens is armed once and keeps its engine across turns. Four times a second the analytics task calls its `on_judge`, so its verdict stays current while another lens is on the glass.
 
-**Asking for the radio.** What is overheard on a channel the radio was only passing through is thin. Evidence made of something that did not happen (a join that was never used, a request never answered) is worth nothing unless the receiver stayed to hear the silence. So a detector with a lead may be handed the radio out of turn, and one at alarm may hold it for up to four turns. Requests are limited to one every 15 seconds and three a minute, so a noisy room cannot starve the rotation.
+**Asking for the radio.** What is overheard on a channel the radio was only passing through is thin. Evidence made of something that did not happen (a join that was never used, a request never answered) is worth nothing unless the receiver stayed to hear the silence. So a detector with a lead may be handed the radio out of turn, and one at alarm may hold it for up to four turns. Requests are limited to one every 15 seconds and three a minute, so a noisy room cannot starve the rotation. A hand-over is an interruption: the ring remembers whose turn it broke into and goes back there, so a trickle of triggers cannot keep restarting the rota from one place. A lens that asks to keep the radio may do so for twelve slices (a minute at the default), and after the cap cuts it the ring is owed three slices during which that lens cannot take the radio out of turn; any other lens still can.
 
 Bluetooth has its own radio time. A passive observer listens for 10 ms in every 87 in the background, which measurement on the board showed still leaves the Wi-Fi side hearing nine beacons in ten. A Bluetooth detector's own turn scans at full rate.
 
@@ -54,7 +56,7 @@ Events cross from core 0 to core 1 through single-producer, single-consumer lock
 
 ## 4. Why the engines are pure C
 
-Everything in `components/pharos_engine/` is C11 with no ESP-IDF, no FreeRTOS, no allocation and no floating point: the detectors (`pharos_watch`, `pharos_twin`, `pharos_karma`, `pharos_harvest` and the rest), the things they share (`pharos_dot11`, `pharos_catalogue`, `pharos_skew`, `pharos_attrib`), the findings book (`pharos_sight`), the watchtower's scheduler (`pharos_tower`), the drill generator (`pharos_range`) and the console's command parser.
+Everything in `components/pharos_engine/` is C11 with no ESP-IDF, no FreeRTOS, no allocation and no floating point: the detectors (`pharos_watch`, `pharos_twin`, `pharos_karma`, `pharos_harvest` and the rest), the things they share (`pharos_dot11`, `pharos_frame`, `pharos_catalogue`, `pharos_skew`, `pharos_attrib`), the findings book (`pharos_sight`), the watchtower's scheduler (`pharos_tower`), the drill generator (`pharos_range`) and the console's command parser.
 
 That constraint buys three things:
 
@@ -63,6 +65,8 @@ That constraint buys three things:
 3. **Auditability.** The judgement is separable from the plumbing. You can read exactly how a verdict is formed without wading through driver glue.
 
 The rule for contributors follows: **if a lens contains an `if` that decides whether something is an attack, it is in the wrong file.** Lenses are plumbing; judgement lives in an engine, behind a test.
+
+That rule covers more than the score. A lens also chooses how loud the ring is, which words go on the face, what colour a row is, and when to hold a verdict back, and those are judgements a person acts on. Where a lens had grown them, they move to a `_page` file beside the engine: `pharos_vigil_page.c` holds Vigil's stillness gate, its "you moved lately" baseline, the place window, the guided walk and every word of its page, as functions of plain values that fill the same `pharos_lens_display` and `pharos_lens_row` the lens used to fill by hand. The lens keeps the lock, the clock, the sensors and the radio.
 
 Two honest exceptions, so nobody is surprised by them:
 
@@ -173,6 +177,6 @@ Without `.display` the page has nothing to show and says so. A large engine on t
 - The Twin tests in `test_engines.c`: several radios on one name score zero, because roaming is not an attack.
 - `test_range_hs_grab` and `test_range_pmkid`: each drill, through the real engine, ends in the verdict its lesson claims.
 - `test_report`: a hostile network name cannot forge fields in a report, truncation never overruns, and redaction happens at write.
-- `test/fuzz`: two seeded harnesses. One feeds hostile frames to every parser. The other drives the scoring engines with random event streams, time deliberately out of order, and checks the invariants after every step.
+- `test/fuzz`: three seeded harnesses. One feeds hostile frames to every parser. The second drives six scoring engines with random event streams, time deliberately out of order, and checks the invariants after every step. The third does the same for every other engine that is handed something the device did not choose: frames, the air, its own sensors, what it saved, the names it writes into a report, and lines typed at the cable.
 
 If you change scoring, a failing test comes first. That is not process for its own sake. It is how the honesty model stays true across refactors.

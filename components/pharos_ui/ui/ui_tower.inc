@@ -92,6 +92,10 @@ static bool tower_still_hot(uint64_t now)
 
 static unsigned attack_quiet_s(int wi, uint64_t now)
 {
+    if (wi >= 0 && (unsigned)wi < s_tower.n && !s_tower.w[wi].hostile_us) {
+        /* No frame clock: quiet since its reading came back down. */
+        return (unsigned)(ptw_calm_for(&s_tower, (unsigned)wi, now) / 1000000ull);
+    }
     if (wi < 0 || (unsigned)wi >= s_tower.n || !s_tower.w[wi].hostile_us) {
         return 0;
     }
@@ -107,6 +111,11 @@ static ptw_state_t tower_state_of(const struct pharos_lens_display *d)
 {
     if (!d) {
         return PTW_QUIET;
+    }
+    /* A lens that cannot hear has no opinion - not a quiet one, and not a
+     * finding. See pharos_lens_display::deaf. */
+    if (d->deaf) {
+        return PTW_UNKNOWN;
     }
     /* A lens whose score is not a threat scale states its own ring severity;
      * see pharos_lens_display::alert. Only the lenses whose score genuinely
@@ -159,8 +168,8 @@ static void tower_arm_all(void)
      * and is missed if you are elsewhere; a STANDING FACT changes over minutes
      * and is none the worse for being checked every other lap. Adding more
      * surveys now costs the event detectors nothing. */
-    /* `on` is whether it ships ARMED. All sixteen are available and one tap
-     * away in the Ring lens; NINE are on to begin with (count the `true`s
+    /* `on` is whether it ships ARMED. All seventeen are available and one tap
+     * away in the Ring lens; TEN are on to begin with (count the `true`s
      * below - this comment has been wrong about the number three times).
      *
      * The history, because the reasoning still holds even though the number
@@ -213,6 +222,9 @@ static void tower_arm_all(void)
          * fourth lap; it takes the radio out of turn when it has something
          * to judge. */
         { "wifi.harvest", 4, true  }, /* handshake and PMKID collection    */
+        /* Listens under every other watch and needs one frame or a few, so
+         * its own turn (to camp where something was heard) is rare. */
+        { "wifi.tamper",  4, true  }, /* forged frames at any network      */
         { "wifi.ward",    1, false }, /* one network, guarded specifically */
 
         /* Standing facts: every other lap is plenty. */
@@ -355,26 +367,45 @@ static void tower_sync_listeners(void)
     }
 }
 
+/* Two scratch blocks for a save, from PSRAM: they are needed for a moment a
+ * few times in the device's life and internal RAM has none to spare. */
+static uint8_t *ring_scratch(void)
+{
+    return heap_caps_malloc(PTW_SAVE_MAX, MALLOC_CAP_SPIRAM);
+}
+
 static void ring_save(void)
 {
     nvs_handle_t h;
     if (nvs_open("pharos", NVS_READWRITE, &h) != ESP_OK) {
         return;
     }
-    uint16_t armed = 0;
-    uint8_t period[PTW_MAX_WATCHES];
-    memset(period, 1, sizeof(period));
-    for (unsigned i = 0; i < s_tower.n && i < 16u; i++) {
-        if (s_tower.w[i].armed) {
-            armed |= (uint16_t)(1u << i);
+    uint8_t *prev = ring_scratch();
+    uint8_t *out = ring_scratch();
+    if (prev && out) {
+        /* The save being replaced: names in it that are not on the ring
+         * this boot are carried into the new one. */
+        size_t plen = PTW_SAVE_MAX;
+        if (nvs_get_blob(h, RING_NVS_KEY, prev, &plen) != ESP_OK) {
+            plen = 0;
         }
-        period[i] = s_tower.w[i].period ? s_tower.w[i].period : 1u;
+        const size_t len = ptw_save(&s_tower, prev, plen, out, PTW_SAVE_MAX);
+        if (len && nvs_set_blob(h, RING_NVS_KEY, out, len) == ESP_OK) {
+            /* Saved by name: the position-keyed save has nothing left to
+             * say, and two saves would be two answers. */
+            nvs_erase_key(h, "ring_ver");
+            nvs_erase_key(h, "ring_n");
+            nvs_erase_key(h, "ring_on");
+            nvs_erase_key(h, "ring_per");
+            nvs_commit(h);
+        } else {
+            ESP_LOGW(TAG, "ring: not saved");
+        }
+    } else {
+        ESP_LOGW(TAG, "ring: not saved (no memory)");
     }
-    nvs_set_u8(h, "ring_ver", RING_NVS_VERSION);
-    nvs_set_u8(h, "ring_n", (uint8_t)s_tower.n);
-    nvs_set_u16(h, "ring_on", armed);
-    nvs_set_blob(h, "ring_per", period, sizeof(period));
-    nvs_commit(h);
+    heap_caps_free(prev);
+    heap_caps_free(out);
     nvs_close(h);
 }
 
@@ -384,36 +415,45 @@ static void ring_load(void)
     if (nvs_open("pharos", NVS_READONLY, &h) != ESP_OK) {
         return;
     }
-    uint8_t ver = 0, n = 0;
-    uint16_t armed = 0;
-    const esp_err_t vr = nvs_get_u8(h, "ring_ver", &ver);
-    ESP_LOGI(TAG, "ring: stored version %u (want %u), %s", (unsigned)ver,
-             (unsigned)RING_NVS_VERSION,
-             (vr == ESP_OK) ? "present" : "absent");
-    if (vr != ESP_OK || ver != RING_NVS_VERSION ||
-        nvs_get_u8(h, "ring_n", &n) != ESP_OK || n != (uint8_t)s_tower.n ||
-        nvs_get_u16(h, "ring_on", &armed) != ESP_OK) {
-        /* A ring of a different shape than the one saved: the positions no
-         * longer mean the same watches, so the saved choice is discarded
-         * rather than applied to the wrong ones. */
-        nvs_close(h);
-        return;
+    int took = -1;
+    const char *how = "by name";
+    uint8_t *buf = ring_scratch();
+    size_t len = PTW_SAVE_MAX;
+    if (buf && nvs_get_blob(h, RING_NVS_KEY, buf, &len) == ESP_OK) {
+        took = ptw_load(&s_tower, buf, len);
     }
-    uint8_t period[PTW_MAX_WATCHES];
-    size_t len = sizeof(period);
-    if (nvs_get_blob(h, "ring_per", period, &len) == ESP_OK &&
-        len == sizeof(period)) {
-        for (unsigned i = 0; i < s_tower.n; i++) {
-            ptw_set_period(&s_tower, i, period[i]);
+    heap_caps_free(buf);
+    if (took < 0) {
+        /* No save by name. An older firmware may have left one by position:
+         * each position is read as the watch that stood there THEN, so the
+         * owner's choice survives the ring having grown since. It is
+         * rewritten by name the next time the ring is saved. */
+        uint8_t ver = 0, n = 0;
+        uint16_t armed = 0;
+        uint8_t period[PTW_MAX_WATCHES];
+        size_t plen = sizeof(period);
+        if (nvs_get_u8(h, "ring_ver", &ver) == ESP_OK && ver == RING_NVS_V2 &&
+            nvs_get_u8(h, "ring_n", &n) == ESP_OK &&
+            nvs_get_u16(h, "ring_on", &armed) == ESP_OK) {
+            if (nvs_get_blob(h, "ring_per", period, &plen) != ESP_OK) {
+                plen = 0;
+            }
+            took = ptw_load_v2(&s_tower, n, armed, period, plen);
+            how = "from the older save";
         }
     }
-    for (unsigned i = 0; i < s_tower.n && i < 16u; i++) {
-        /* set_armed refuses to empty the ring, so a corrupt all-zero bitmap
-         * cannot leave the device watching nothing. */
-        ptw_set_armed(&s_tower, i, (armed & (1u << i)) != 0u);
-    }
     nvs_close(h);
-    ESP_LOGI(TAG, "watchtower: restored ring (%ums a lap)",
+    unsigned on = 0;
+    for (unsigned i = 0; i < s_tower.n; i++) {
+        on += s_tower.w[i].armed ? 1u : 0u;
+    }
+    if (took < 0) {
+        ESP_LOGI(TAG, "ring: no saved choice, %u of %u armed as shipped", on,
+                 s_tower.n);
+        return;
+    }
+    ESP_LOGI(TAG, "ring: restored %s, %d of %u watches had a saved choice, "
+                  "%u armed (%ums a lap)", how, took, s_tower.n, on,
              (unsigned)ptw_lap_ms(&s_tower));
 }
 
@@ -470,10 +510,32 @@ void pharos_ui_ring_set_running(bool on)
     ESP_LOGI(TAG, "watchtower %s", on ? "running" : "paused");
 }
 
+/* Is a background watch asking for the radio right now, under a ring that
+ * is not turning? Asked four times a second, so a second covers it. */
+static bool lead_waiting(uint64_t now)
+{
+    return s_lead_waiting_us && now >= s_lead_waiting_us &&
+           now - s_lead_waiting_us < 1000000ull;
+}
+
+/* THE RING PAGE'S TOP ROW. It used to call pharos_ui_ring_set_running, and
+ * could not work: the Ring page is a page, opening it by hand had already
+ * stopped the rotation, so the row always read PAUSED - and pressing it
+ * started the rotation, which put the next watch's face on the glass in
+ * place of the page being read. The row now sets the CHOICE and leaves the
+ * ring where an open page holds it; ring_wanted() applies the choice on the
+ * way out. */
+void pharos_ui_ring_choose(bool watch)
+{
+    s_ring_paused_by_hand = !watch;
+    ESP_LOGI(TAG, "watchtower: the owner chose %s", watch ? "to watch" : "to pause");
+}
+
 void pharos_ui_ring_reset(void)
 {
     nvs_handle_t h;
     if (nvs_open("pharos", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_key(h, RING_NVS_KEY);
         nvs_erase_key(h, "ring_ver");
         nvs_erase_key(h, "ring_n");
         nvs_erase_key(h, "ring_on");
@@ -564,6 +626,26 @@ void pharos_ui_tower_dump(char *buf, size_t cap)
                               fresh[f], (unsigned)age_s, (unsigned)w->visits,
                               latched);
     }
+    /* THE RIM, as the home page was last told to draw it: each question and
+     * a letter for every armed check's tick, in the order they stand on its
+     * arc. q quiet, n noted, F finding, A alarm, w waiting its turn, d could
+     * not hear; a star after the one that had the radio. */
+    if (s_home_tick_n) {
+        static const char k_tick[] = "qnFAwd";
+        k = ui_append(buf, cap, k, "  rim:");
+        int was = -1;
+        for (unsigned i = 0; i < s_home_tick_n && i < PHAROS_HUD_TICK_MAX; i++) {
+            const uint8_t g = s_home_tick_group[i], t = s_home_tick_state[i];
+            if ((int)g != was) {
+                k = ui_append(buf, cap, k, "%s %s", was < 0 ? "" : " |",
+                              ph_group_light((ph_group_t)g));
+                was = (int)g;
+            }
+            k = ui_append(buf, cap, k, " %c%s", t < sizeof k_tick - 1u ? k_tick[t] : '?',
+                          ((int)i == s_home_tick_live) ? "*" : "");
+        }
+        k = ui_append(buf, cap, k, "\n");
+    }
     /* SAY SO IF IT DID NOT ALL FIT, rather than ending mid-watch and letting
      * the reader assume that was the last one. */
     if (k >= cap - 1u && cap > 24u) {
@@ -619,10 +701,10 @@ static void tower_rotate(void)
              * rather than an event in progress - and a standing fact will
              * still be there next lap. An ALARM might not be. A lens that
              * counts hostile frames may ask to keep the radio while they
-             * keep coming (Watch does); that hold is not capped, because
-             * walking away from an attack in progress is the one thing the
-             * ring must never do, and it ends by itself when the frames
-             * stop. */
+             * keep coming (Watch does). That hold is long, because walking
+             * away from an attack in progress is the one thing the ring
+             * must not do - and it is capped, because whoever sends the
+             * frames decides when they stop (PTW_MAX_LENS_HOLD_SLICES). */
             s_tower.lens_hold = d.hold;
             hold = (st >= PTW_ALARM) || d.hold;
         } else {
@@ -676,7 +758,10 @@ static void tower_rotate(void)
                 }
                 /* It wants the radio: evidence is arriving and only time on
                  * the channel can confirm it. */
-                if (d.hold && !wants_radio) {
+                /* ...unless its hold was just cut: then it is resting, the
+                 * ring is owed its turns, and its asking must not shut out
+                 * another watch that is asking too. */
+                if (d.hold && !wants_radio && !ptw_resting(&s_tower, l->id, now)) {
                     wants_radio = l;
                     wants_channel = d.subject_channel;
                 }
@@ -688,6 +773,9 @@ static void tower_rotate(void)
      * operator opened by hand still feeds the latch and the frame clock -
      * but a paused ring is not turned. */
     if (!s_tower_on) {
+        if (wants_radio) {
+            s_lead_waiting_us = now; /* asked, and nobody to answer */
+        }
         return;
     }
 

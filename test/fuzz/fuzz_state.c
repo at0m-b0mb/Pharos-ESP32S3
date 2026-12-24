@@ -39,6 +39,7 @@
 #include "pharos_harvest.h"
 #include "pharos_twin.h"
 #include "pharos_vigil.h"
+#include "pharos_vigil_page.h"
 
 static unsigned g_checks;
 static unsigned g_fails;
@@ -65,6 +66,15 @@ static struct {
     unsigned harvest_billed;   /* a listened-to stream billed a silence           */
     unsigned harvest_asked;    /* a turn was asked for                            */
     unsigned harvest_full;     /* the table filled                                */
+    unsigned page_held;        /* a FOLLOWING verdict was held back by stillness  */
+    unsigned walk_nothing;     /* a walk ended with nothing seen                  */
+    unsigned walk_followed;    /* ...with a follower                              */
+    unsigned walk_too_still;   /* ...too short to tell                            */
+    unsigned walk_short_seen;  /* ...too short, and a follower was seen anyway    */
+    unsigned walk_alarm;       /* a live FOLLOWING took the face from the walk    */
+    unsigned ring_full;        /* the step ring wrapped                           */
+    unsigned window_place;     /* a swept window was handed to the engine         */
+    unsigned window_camped;    /* a camped one was                                */
 } g_hit;
 
 #define CHECK(cond, ...)                                                       \
@@ -636,6 +646,362 @@ static void drive_vigil(void)
     }
 }
 
+/* ---- Vigil's page: what its lens used to decide for itself -------------
+ *
+ * pharos_vigil_page.c takes plain values, so it is driven with verdicts no
+ * engine has to be coaxed into producing: every band, with and without
+ * movement, on a clock that is not polite. What is checked is what the
+ * device may never do whatever it is handed: hide a live alarm behind a
+ * countdown, be quieter than the room, call a still person followed, forget
+ * a follower because the walk was short, or measure "lately" over more than
+ * half an hour. */
+
+static bool text_ends(const char *s, size_t cap) { return memchr(s, '\0', cap) != NULL; }
+
+static pv_verdict_t gen_page_verdict(void)
+{
+    pv_verdict_t v;
+    memset(&v, 0, sizeof(v));
+    v.band = (pv_band_t)rnd_below(PV_BAND_COUNT);
+    v.ceiling = (uint8_t)rnd_below(101);
+    v.score = (uint8_t)rnd_below((v.ceiling > 99u ? 99u : (unsigned)v.ceiling) + 1u);
+    v.raw_score = v.score;
+    v.n_tags = (uint8_t)rnd_below(PV_MAX_TAGS + 1u);
+    v.n_following = (uint8_t)rnd_below((unsigned)v.n_tags + 1u);
+    v.n_owner_near = (uint8_t)rnd_below(3);
+    v.n_locales = (uint8_t)rnd_below(PV_MAX_LOCALES + 1u);
+    v.notes = (uint8_t)rnd();
+    v.brief = rnd_below(3) == 0;
+    v.headline = rnd_below(8) ? "a tracker has stayed with you" : NULL;
+    return v;
+}
+
+static void check_page_face(const pv_check_t *c, const pv_verdict_t *live, uint64_t now,
+                            uint32_t steps)
+{
+    struct pharos_lens_display o;
+    memset(&o, 0xA5, sizeof(o));
+    const bool own = pv_check_face(c, live, now, steps, &o);
+    const unsigned loud = pv_alert_of(live->band);
+
+    /* THE WALK MAY NEVER HIDE A LIVE ALARM. */
+    if (live->band >= PV_BAND_FOLLOWING) {
+        CHECK(!own, "the walk took the face from a live FOLLOWING");
+        if (c->until_us) { g_hit.walk_alarm++; }
+    } else {
+        CHECK(own == (c->until_us != 0u || c->result != PV_CHECK_NONE),
+              "the walk %s the face with until=%llu result=%u", own ? "took" : "left",
+              (unsigned long long)c->until_us, c->result);
+    }
+    if (own) {
+        CHECK(text_ends(o.big, sizeof(o.big)) && text_ends(o.band, sizeof(o.band)) &&
+                  text_ends(o.advice, sizeof(o.advice)),
+              "a walk face ran off the end of its text");
+        CHECK(!o.has_score, "a walk face carries a score");
+        CHECK(o.has_alert && o.alert <= 3u, "a walk face with alert %u", o.alert);
+        /* Never quieter than the room. */
+        CHECK(o.alert >= loud, "the walk said %u in a room at %u", o.alert, loud);
+        if (!c->until_us && c->result == PV_CHECK_FOLLOWED) {
+            CHECK(o.alert == 3u, "a follower found, at alert %u", o.alert);
+        }
+        if (!c->until_us && c->result == PV_CHECK_NOTHING) {
+            /* Nothing seen is never louder than the room either, and never
+             * worded as an all-clear without its limit. */
+            CHECK(o.alert == loud, "nothing seen, at alert %u in a room at %u", o.alert, loud);
+            CHECK(strstr(o.advice, "longer walk") != NULL, "nothing seen, limit not said");
+        }
+    } else {
+        pv_face(live, &o);
+        CHECK(text_ends(o.big, sizeof(o.big)) && text_ends(o.band, sizeof(o.band)) &&
+                  text_ends(o.detail, sizeof(o.detail)) && text_ends(o.advice, sizeof(o.advice)),
+              "the live face ran off the end of its text");
+        CHECK(o.has_score && o.score == live->score && o.ceiling == live->ceiling,
+              "the live face changed the number: %u/%u from %u/%u", o.score, o.ceiling,
+              live->score, live->ceiling);
+        check_honest(o.score, live->raw_score, o.ceiling, "vigil's face");
+        CHECK(o.has_alert && o.alert == loud, "the live face at alert %u for band %d", o.alert,
+              (int)live->band);
+    }
+    const char *word = pv_check_action(c);
+    CHECK((strcmp(word, "STOP CHECK") == 0) == (c->until_us != 0u), "the button says %s", word);
+}
+
+static void drive_vigil_page(void)
+{
+    /* -- the stillness gate, and what is filed to the front page -- */
+    for (unsigned i = 0; i < 4u; i++) {
+        pv_verdict_t v = gen_page_verdict();
+        const pv_verdict_t was = v;
+        const bool travelled = rnd_below(2) != 0;
+        const bool held = pv_hold_still(&v, travelled);
+        CHECK(held == (was.band >= PV_BAND_FOLLOWING && !travelled), "held=%d for band %d moved=%d",
+              held, (int)was.band, travelled);
+        if (held) {
+            g_hit.page_held++;
+            CHECK(v.band < PV_BAND_FOLLOWING, "held, and still FOLLOWING");
+            CHECK(v.ceiling <= was.ceiling && v.ceiling <= PV_STILL_CEILING,
+                  "held, ceiling %u from %u", v.ceiling, was.ceiling);
+            CHECK(v.score <= was.score && v.score <= v.ceiling, "held, score %u/%u from %u",
+                  v.score, v.ceiling, was.score);
+            CHECK(v.headline != NULL, "held, and no reason given");
+        } else {
+            CHECK(memcmp(&v, &was, sizeof(v)) == 0, "a verdict that stands was changed");
+        }
+        pv_tag_t t;
+        memset(&t, 0, sizeof(t));
+        t.in_use = true;
+        t.n_locales = (uint8_t)rnd_below(5);
+        t.owner_near = rnd_below(4) == 0;
+        const bool filed = pv_tag_filed_following(&v, &t, travelled);
+        /* A still person's front page never says "following you", and nor
+         * does anybody's for a tag heard in one place or beside its owner. */
+        CHECK(!filed || (travelled && v.band >= PV_BAND_FOLLOWING && t.n_locales >= 2u &&
+                         !t.owner_near),
+              "filed as following: moved=%d band=%d places=%u owner=%d", travelled, (int)v.band,
+              t.n_locales, t.owner_near);
+        CHECK(!(held && filed), "held back on the page and filed on the front page");
+        /* The lens asks this of the verdict as the engine gave it, before
+         * the gate: the answer may not depend on the gate having run. */
+        CHECK(!pv_tag_filed_following(&was, &t, false),
+              "a still person's tag filed as following, band %d", (int)was.band);
+    }
+
+    /* -- the guided walk -- */
+    {
+        pv_check_t c;
+        memset(&c, 0, sizeof(c));
+        uint64_t t = 1000000ull + (uint64_t)rnd_below(1000000);
+        uint32_t steps = rnd_below(5000);
+        unsigned model_seen = 0;
+        const unsigned ops = 20u + rnd_below(60);
+        const unsigned pace = rnd_below(3); /* how briskly this person walks */
+        for (unsigned i = 0; i < ops; i++) {
+            const unsigned op = rnd_below(10);
+            if (op == 0) {
+                const bool was_walking = c.until_us != 0u;
+                const bool began = pv_check_tap(&c, t, steps);
+                CHECK(began == !was_walking, "a tap %s", began ? "began over a walk" : "began nothing");
+                if (began) {
+                    model_seen = 0;
+                    CHECK(c.until_us > t && c.until_us - t == PV_CHECK_US, "the walk is not 3 min");
+                }
+            } else if (op <= 5) {
+                pv_verdict_t v = gen_page_verdict();
+                const pv_verdict_t ungated = v;
+                const bool travelled = rnd_below(3) != 0;
+                const bool held = pv_hold_still(&v, travelled);
+                if (rnd_below(3) == 0) {
+                    /* Handed the verdict as it was before the gate: what was
+                     * held back still may not count. */
+                    v = ungated;
+                }
+                if (c.until_us && !held &&
+                    (v.band >= PV_BAND_FOLLOWING || (v.brief && travelled)) &&
+                    v.n_following > model_seen) {
+                    model_seen = v.n_following;
+                }
+                pv_check_observe(&c, &v, held, travelled);
+                if (c.until_us) {
+                    CHECK(c.seen == model_seen, "the walk has seen %u, should be %u",
+                          (unsigned)c.seen, model_seen);
+                }
+            } else {
+                t = rnd_below(12) ? t + (uint64_t)rnd_below(40000000) : hostile_time(t);
+                steps = rnd_below(30) ? steps + rnd_below(pace * 25u + 1u) : rnd_below(50);
+                const bool was_walking = c.until_us != 0u;
+                const bool ended = pv_check_tick(&c, t, steps);
+                CHECK(!ended || was_walking, "a walk ended that was not under way");
+                if (ended) {
+                    CHECK(c.found == model_seen, "the walk found %u, saw %u", (unsigned)c.found,
+                          model_seen);
+                    /* A SHORT WALK DOES NOT UNSEE A FOLLOWER. */
+                    CHECK((c.result == PV_CHECK_FOLLOWED) == (c.found > 0u),
+                          "found %u and answered %u", (unsigned)c.found, c.result);
+                    if (c.result == PV_CHECK_NOTHING) {
+                        CHECK(c.steps >= PV_CHECK_MIN_STEPS, "nothing seen on %u steps",
+                              (unsigned)c.steps);
+                        g_hit.walk_nothing++;
+                    } else if (c.result == PV_CHECK_TOO_STILL) {
+                        CHECK(c.steps < PV_CHECK_MIN_STEPS, "too still on %u steps",
+                              (unsigned)c.steps);
+                        g_hit.walk_too_still++;
+                    } else {
+                        g_hit.walk_followed++;
+                        if (c.steps < PV_CHECK_MIN_STEPS) { g_hit.walk_short_seen++; }
+                    }
+                }
+            }
+            /* A walk under way has no answer yet, and an answer is one of
+             * the three. */
+            CHECK(!c.until_us || c.result == PV_CHECK_NONE, "walking with answer %u", c.result);
+            CHECK(c.result <= PV_CHECK_TOO_STILL, "answer %u", c.result);
+            const pv_verdict_t live = gen_page_verdict();
+            check_page_face(&c, &live, t, steps);
+        }
+    }
+
+    /* -- "you moved lately" -- */
+    {
+        pv_steps_t r;
+        uint64_t t = (uint64_t)rnd_below(100000000);
+        uint32_t steps = rnd_below(100000);
+        pv_steps_reset(&r, t, steps);
+        const unsigned notes = 10u + rnd_below(150);
+        const bool polite = rnd_below(4) != 0; /* most clocks only go forward */
+        for (unsigned i = 0; i < notes; i++) {
+            t = polite ? t + (uint64_t)rnd_below(120000000) : hostile_time(t);
+            steps += rnd_below(60);
+            const uint32_t mark = pv_steps_note(&r, t, steps);
+            CHECK(mark == r.mark, "the baseline returned is not the one kept");
+            CHECK(r.n >= 1u && r.n <= PV_STEPS_SAMPLES && r.head < PV_STEPS_SAMPLES,
+                  "ring n=%u head=%u", r.n, r.head);
+            if (r.n == PV_STEPS_SAMPLES) { g_hit.ring_full++; }
+            /* The baseline is a count that was really noted, no more than
+             * half an hour ago, and the oldest such. */
+            bool have = false, is_oldest = false;
+            uint64_t oldest = 0;
+            for (unsigned k = 0; k < r.n; k++) {
+                if (t >= r.t_us[k] && t - r.t_us[k] <= PV_STEPS_WINDOW_US &&
+                    (!have || r.t_us[k] < oldest)) {
+                    oldest = r.t_us[k];
+                    have = true;
+                }
+            }
+            for (unsigned k = 0; k < r.n; k++) {
+                if (have && r.t_us[k] == oldest && r.steps[k] == mark) { is_oldest = true; }
+            }
+            CHECK(have, "no sample inside the half hour");
+            CHECK(!have || is_oldest, "the baseline %u is not the oldest count in the half hour",
+                  (unsigned)mark);
+            if (polite) {
+                CHECK(mark <= steps, "a baseline ahead of the count");
+            }
+        }
+    }
+
+    /* -- a place, listened to for long enough -- */
+    {
+        static pv_state_t st;
+        pv_reset(&st);
+        pv_window_t w;
+        pv_window_reset(&w);
+        uint64_t t = 1000000ull;
+        unsigned heard = 0, places = 0;
+        const bool camper = rnd_below(3) == 0;
+        const unsigned turns = 100u + rnd_below(200);
+        for (unsigned i = 0; i < turns; i++) {
+            for (unsigned k = rnd_below(4); k > 0u; k--) {
+                uint8_t ap[6];
+                for (unsigned b = 0; b < 6u; b++) { ap[b] = (uint8_t)rnd(); }
+                pv_window_hear(&w, ap);
+                heard++;
+            }
+            unsigned bits = 0;
+            for (unsigned k = 0; k < PV_SIG_WORDS; k++) {
+                for (uint32_t x = w.sig[k]; x; x &= x - 1u) { bits++; }
+            }
+            CHECK(bits <= heard, "%u transmitters in a picture of %u heard", bits, heard);
+            const uint32_t dt = rnd_below(1200);
+            const uint16_t visited = (camper && rnd_below(8)) ? (uint16_t)(1u << (1u + rnd_below(13)))
+                                                              : (uint16_t)rnd();
+            const uint32_t ms_was = w.ms, swept_was = w.swept_ms;
+            t += (uint64_t)dt * 1000ull;
+            const bool closed = pv_window_step(&w, &st, dt, visited, t);
+            if (closed) {
+                const uint32_t all = ms_was + dt;
+                unsigned ch = 0;
+                for (uint16_t x = visited; x; x &= (uint16_t)(x - 1u)) { ch++; }
+                const uint32_t swept = swept_was + (ch >= (unsigned)PV_SWEEP_CHANNELS ? dt : 0u);
+                CHECK(all >= PV_WINDOW_MS, "a window closed after %u ms", (unsigned)all);
+                if (swept * 2u >= all) { g_hit.window_place++; places++; } else { g_hit.window_camped++; }
+                CHECK(w.ms == 0u && w.swept_ms == 0u, "a closed window kept its clock");
+                for (unsigned k = 0; k < PV_SIG_WORDS; k++) {
+                    CHECK(w.sig[k] == 0u, "a closed window kept its picture");
+                }
+                heard = 0;
+            } else {
+                CHECK(w.ms == ms_was + dt && w.ms < PV_WINDOW_MS, "an open window at %u ms",
+                      (unsigned)w.ms);
+            }
+            CHECK(w.swept_ms <= w.ms, "swept %u ms of %u", (unsigned)w.swept_ms, (unsigned)w.ms);
+        }
+        pv_verdict_t v;
+        pv_evaluate(&st, t, &v);
+        check_honest(v.score, v.raw_score, v.ceiling, "vigil after windows");
+        /* Places are only ever made of swept windows: a receiver that
+         * camped throughout has been nowhere. */
+        if (places == 0u) {
+            CHECK(v.n_locales == 0u, "%u places from camped windows", v.n_locales);
+        }
+    }
+
+    /* -- the rows -- */
+    {
+        pv_verdict_t v = gen_page_verdict();
+        const bool have = rnd_below(6) != 0;
+        const pv_page_t p = {
+            .v = have ? &v : NULL,
+            .motion_present = rnd_below(4) != 0,
+            .motion = (pm_state_t)rnd_below(PM_STATE_COUNT),
+            .steps_since = (uint32_t)rnd(),
+            .held = rnd_below(3) == 0,
+        };
+        const unsigned want_filled =
+            2u + (p.held ? 1u : 0u) +
+            (have ? 4u + (v.n_owner_near ? 1u : 0u) + ((v.notes & PV_NOTE_FLIPPER) ? 1u : 0u) +
+                        ((v.notes & PV_NOTE_SERIAL) ? 1u : 0u)
+                  : 0u);
+        unsigned filled = 0, tags = 0;
+        for (unsigned i = 0; i < 48u; i++) {
+            struct pharos_lens_row r;
+            memset(&r, 0xA5, sizeof(r));
+            unsigned tag = 9999;
+            const pv_row_kind_t k = pv_page_row(&p, i, &r, &tag);
+            if (k == PV_ROW_FILLED) {
+                CHECK(tags == 0u && i == filled, "a summary row after the devices began");
+                filled++;
+                CHECK(text_ends(r.left, sizeof(r.left)) && text_ends(r.right, sizeof(r.right)) &&
+                          r.left[0] != '\0' && r.right[0] != '\0',
+                      "row %u ran off its text or said nothing", i);
+                CHECK((unsigned)r.tone <= (unsigned)PHAROS_TONE_LIMIT, "row %u tone %d", i,
+                      (int)r.tone);
+            } else if (k == PV_ROW_TAG) {
+                CHECK(have, "a device row with no verdict to read");
+                CHECK(tag == tags && i == filled + tags, "row %u is device %u, should be %u", i, tag,
+                      tags);
+                tags++;
+            } else {
+                CHECK(!have && i >= filled, "the page ended at row %u with a verdict in hand", i);
+            }
+        }
+        CHECK(filled == want_filled, "%u summary rows, should be %u", filled, want_filled);
+
+        pv_tag_t t;
+        memset(&t, 0, sizeof(t));
+        t.in_use = true;
+        t.kind = (pv_kind_t)rnd_below(PV_KIND_COUNT);
+        for (unsigned b = 0; b < 6u; b++) { t.addr[b] = (uint8_t)rnd(); }
+        t.n_locales = (uint8_t)rnd_below(PV_MAX_LOCALES + 1u);
+        t.owner_near = rnd_below(4) == 0;
+        t.last_us = rnd();
+        const uint64_t now = rnd_below(2) ? t.last_us + (uint64_t)rnd_below(4000000000u) * 4ull
+                                          : rnd();
+        struct pharos_lens_row r;
+        memset(&r, 0xA5, sizeof(r));
+        pv_tag_row(&t, (uint32_t)rnd(), now, &r);
+        CHECK(text_ends(r.left, sizeof(r.left)) && text_ends(r.right, sizeof(r.right)) &&
+                  r.left[0] != '\0' && r.right[0] != '\0',
+              "a device row ran off its text or said nothing");
+        /* Red is kept for the tags that count: here now, in two places or
+         * more, and not saying their owner is beside them. */
+        CHECK((r.tone == PHAROS_TONE_BAD) ==
+                  (!pv_tag_lapsed(&t, now) && t.n_locales >= 2u && !t.owner_near),
+              "a device row's colour: tone %d places %u owner %d lapsed %d", (int)r.tone,
+              t.n_locales, t.owner_near, pv_tag_lapsed(&t, now));
+    }
+}
+
+
 /* HARVEST, FROM A HOSTILE AIR AND A HOSTILE CLOCK.
  *
  * Harvest listens all the time now, which means it keeps state for hours
@@ -824,6 +1190,7 @@ int main(int argc, char **argv)
         drive_flood();
         drive_vigil();
         drive_harvest();
+        drive_vigil_page();
     }
 
     check_grade_monotonicity();
@@ -851,6 +1218,12 @@ int main(int argc, char **argv)
            "harvest-asked=%u harvest-full=%u\n",
            g_hit.harvest_deaf, g_hit.harvest_unknown, g_hit.harvest_billed,
            g_hit.harvest_asked, g_hit.harvest_full);
+    printf("  states reached: page-held=%u walk-nothing=%u walk-followed=%u "
+           "walk-too-still=%u walk-short-but-seen=%u walk-under-alarm=%u\n",
+           g_hit.page_held, g_hit.walk_nothing, g_hit.walk_followed, g_hit.walk_too_still,
+           g_hit.walk_short_seen, g_hit.walk_alarm);
+    printf("  states reached: step-ring-full=%u window-place=%u window-camped=%u\n",
+           g_hit.ring_full, g_hit.window_place, g_hit.window_camped);
     /* harvest-billed is what makes harvest-deaf mean something: the same
      * generator, listened to, DOES produce billed silences - so their
      * absence in the deaf streams is the rule holding, not the generator
@@ -859,7 +1232,10 @@ int main(int argc, char **argv)
         g_hit.flood_short_window == 0u || g_hit.flood_thin_dwell == 0u ||
         g_hit.vigil_no_move == 0u || g_hit.harvest_deaf == 0u ||
         g_hit.harvest_unknown == 0u || g_hit.harvest_billed == 0u ||
-        g_hit.harvest_asked == 0u || g_hit.harvest_full == 0u) {
+        g_hit.harvest_asked == 0u || g_hit.harvest_full == 0u ||
+        g_hit.page_held == 0u || g_hit.walk_nothing == 0u || g_hit.walk_followed == 0u ||
+        g_hit.walk_too_still == 0u || g_hit.walk_short_seen == 0u || g_hit.walk_alarm == 0u ||
+        g_hit.ring_full == 0u || g_hit.window_place == 0u || g_hit.window_camped == 0u) {
         printf("  WARNING: a guarded invariant was never exercised\n");
         return 1;
     }

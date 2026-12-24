@@ -36,6 +36,10 @@ static uint64_t drill_tail_us(void)
         return 130000000ull;
     case PR_SCENARIO_PAIR_SPAM:
         return 60000000ull;
+    case PR_SCENARIO_TAMPER:
+        /* Tamper says a count for a minute after its last frame
+         * (PTM_FORGET_S); ten more for the lens to notice it has gone. */
+        return 70000000ull;
     case PR_SCENARIO_BEACON_FLOOD:
         /* Mirage halves what it has counted every twelve seconds, and the
          * drill's seven hundred names take until 111 s after the last one
@@ -46,6 +50,18 @@ static uint64_t drill_tail_us(void)
     default:
         return 20000000ull;
     }
+}
+
+/* Is every network the playing drill attacks called DRILL-NET? True for the
+ * scenarios drill_tick renames and the two handshake ones the engine names
+ * itself; false for the flood of invented names and the radio answering to
+ * any, which are about names and keep theirs. Only then can an attack that
+ * names some other network be known to be the room's (ph_drill_owns). */
+static bool drill_names_its_nets(void)
+{
+    const unsigned sc = (unsigned)s_drill.cfg.scenario;
+    return sc < PR_SCENARIO_LESSONS || sc == (unsigned)PR_SCENARIO_HS_GRAB ||
+           sc == (unsigned)PR_SCENARIO_PMKID || sc == (unsigned)PR_SCENARIO_TAMPER;
 }
 
 /* A finding belongs to the drill if it was noted while frames were being
@@ -238,6 +254,12 @@ static void drill_clear_now(void)
     bool any = false;
     for (unsigned i = 0; i < s_sight.n && i < PSG_MAX; i++) {
         if (s_item_drill[i]) {
+            /* Only the check that raised it is acknowledged on the ring. It
+             * used to be every check, and a real finding latched on another
+             * one during the drill lost its mark with the rehearsal's. */
+            if (s_item_src[i]) {
+                ptw_acknowledge_one(&s_tower, s_item_src[i]);
+            }
             /* OFF THE LISTS, NOT ONLY OFF THE FRONT PAGE. Acknowledging
              * them left a rehearsal's attack in WHAT I FOUND with the
              * drill's mark gone: "POSSIBLE ATTACK, fake networks flooding,
@@ -247,9 +269,6 @@ static void drill_clear_now(void)
             s_item_drill[i] = false;
             any = true;
         }
-    }
-    if (any) {
-        ptw_acknowledge(&s_tower);
     }
     /* A drill's card still on the glass goes with it - and so does the page
      * behind the card, which was left up: a swipe back from it opened the

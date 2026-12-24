@@ -87,6 +87,45 @@ typedef enum {
 #define PK_NOTE_UNHEARD    (1u << 5) /* responder's beacons never decoded  */
 #define PK_NOTE_PARADE     (1u << 6) /* one address announced several names */
 
+/* THE HIDDEN HALF OF A NETWORK.
+ *
+ * An access point with its name switched off sends beacons that withhold
+ * it and answers when a client asks for the network by name. To this
+ * engine that was "answers for a name it never announces", "right after
+ * being asked", and - where another radio of the same network does show
+ * the name - "a name somebody else announces": 68, SUSPICIOUS, for a
+ * setting on a router.
+ *
+ * A hidden network has one name. So ONE name answered by a radio whose
+ * beacons withhold theirs is that network's name: not announcing it and
+ * answering when asked are no evidence, and this note is set. Answering
+ * for a name another radio announces is still counted, by itself, which
+ * leaves it under the finding line. Two names or more from such a radio
+ * are judged as any other radio's would be.
+ *
+ * The cost: a bait radio that gives each name its own address AND a
+ * nameless beacon is that many hidden networks. */
+#define PK_NOTE_HIDDEN     (1u << 7)
+
+/* ONE ADDRESS FOR EVERY NAME.
+ *
+ * Every radio is graded by itself, so a bait that answers each name it is
+ * asked for from a different address was six radios that had each answered
+ * once: nothing.
+ *
+ * What gives it away is what it cannot do for all of them: announce. This
+ * many radios or more ON ONE CHANNEL, none ever heard beaconing, each
+ * answering right after being asked for a name that no radio here
+ * announces - that many different names between them - are judged as the
+ * one radio they most likely are (pk_verdict_t.lone_radios says how many).
+ *
+ * Not counted: a radio heard beaconing anything (it is an access point);
+ * answers to a scan that named nothing (every access point gives those);
+ * names somebody here announces (a home's satellites answer for its name);
+ * and the same name from several addresses (printers and televisions all
+ * answer to "DIRECT-"). */
+#define PK_LONE_RADIOS 3
+
 /* ONE ADDRESS, SEVERAL NAMES.
  *
  * "It beacons the name, so it is honest" was the whole defence, and the
@@ -124,6 +163,7 @@ typedef struct {
     uint8_t n_ssids;
     uint16_t responses;
     uint16_t beacons;
+    uint16_t hidden_beacons; /* of those, the ones withholding the name */
     int8_t rssi;
     uint8_t channel;
     bool overflow;
@@ -169,6 +209,10 @@ typedef struct {
     /* Different names the suspect's one address beaconed, when that is
      * PK_PARADE_NAMES or more; otherwise 0. */
     uint8_t paraded;
+    /* Not 0 when the verdict is about several radios taken as one (see
+     * PK_LONE_RADIOS): how many. `suspect` is then the loudest of them and
+     * the three counts above are of names between them. */
+    uint8_t lone_radios;
 } pk_verdict_t;
 
 void pk_reset(pk_engine_t *e);

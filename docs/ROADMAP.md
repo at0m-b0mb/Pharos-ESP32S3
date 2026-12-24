@@ -16,7 +16,7 @@ This page is written from the source, not from the plan. [CHANGELOG.md](../CHANG
 |---|---|
 | Transmit fence | Four mechanisms. The source is audited on every commit and the linked image is audited in CI (`tools/check_tx_fence.sh build/pharos.elf`). |
 | Radio | 2.4 GHz promiscuous receive. The receive callback reads the header and the elements a detector needs (name, security, WPS, channel, the sign-in handshake's message number) into one fixed-size event. A passive Bluetooth Low Energy observer runs in the background for 10 ms in every 87. Both are measured on the board; the figures are in `pharos_radio.h`. |
-| The watchtower | Sixteen detectors take five-second turns on the one receiver. Nine are armed at first boot. The choice and each detector's cadence are saved. |
+| The watchtower | Seventeen detectors take five-second turns on the one receiver. Ten are armed at first boot. The choice and each detector's cadence are saved. |
 | Always-on listening | Every frame is handed to each armed detector that asked for that kind of frame, whichever one holds the radio, and those detectors are judged four times a second. A detector that overhears something may ask for the radio out of turn, on a budget. |
 | Detectors | Watch, Twin, Mirage, Karma, Harvest, Rival, Roster, Census, Vigil, Ward, Probe, Squall, Whisper, Sentinel, Spectrum and Footprint on the ring; Locate, Aegis, Survey, System and Ring as pages. |
 | The front page | The keeper, **What I found**, three levels of warning, one rule for what may interrupt, and an attack that is named, held and declared over. |
@@ -25,7 +25,7 @@ This page is written from the source, not from the plan. [CHANGELOG.md](../CHANG
 | The round screen | LVGL 9 on the 466 px AMOLED, set in Inter: touch (tap zones, four swipes, hold for home), a splash, pages that change in the dark and fade up, a screen saver, themes, rotation. |
 | The board | Battery level and charging from the AXP2101, stillness and steps from the QMI8658, chimes on the speaker, 18-21 kHz band levels from the microphone. |
 | Serial console | A receive-only REPL over USB: status, lens control, `drill`, `air`, `devices`, `screen dump` and the rest. |
-| Tests | The host suite (`make -C test/host` prints the count), two seeded fuzz harnesses under ASan and UBSan, and a CI firmware build on two ESP-IDF versions. |
+| Tests | The host suite (`make -C test/host` prints the count), three seeded fuzz harnesses under ASan and UBSan, and a CI firmware build on two ESP-IDF versions. |
 
 Everything in this table is in v4.8.1. [CHANGELOG.md](../CHANGELOG.md) says which release brought each part.
 
@@ -46,7 +46,7 @@ Each of these has code and tests. None of them does anything on the device today
 | The Spectrum waterfall | `lens_spectrum.c` | The history is recorded. The page shows channel load as rows. |
 | Orientation | `pharos_bsp_orientation` | A stub. Stillness and steps work; wrist-raise does not exist. |
 | Capability tokens beyond the radio | `pharos_caps.h` | Receive, channel control and Bluetooth scan are refused to a lens that did not declare them. The microphone, motion, speaker, storage and battery tokens are declared and checked nowhere, and there is no card that shows them. |
-| Drones | the `DRONE` card and tally | A Remote ID decoder is being written and is not in the firmware. Nothing can raise a drone finding. |
+| Drones | the `DRONE` card and tally, filled by a drone maker's registered Wi-Fi address block (three makers) | A Remote ID decoder is being written and is not in the firmware: no serial number, height or pilot position, and a drone that is not on Wi-Fi raises nothing. |
 
 One known thin spot that is connected: Probe's device fingerprint is built from the frame header (flags and rate), not from the order of the frame's elements, so it corroborates a link between two addresses and cannot make one alone.
 

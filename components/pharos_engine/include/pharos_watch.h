@@ -103,6 +103,22 @@ extern "C" {
 #define PW_MAX_SOURCES   12
 #define PW_WINDOW_SLOTS  16 /* one second each: the window caps at 16 s    */
 
+/* NETWORKS A DISCONNECT HAS NAMED LATELY keep their row in the table.
+ *
+ * The table holds PW_MAX_AP networks and gives up the one heard longest
+ * ago. A beacon flood - four hundred invented networks a second - made that
+ * the real one a tenth of a second after each of its beacons, and with the
+ * row went what it had said about protection and every counter violation
+ * counted on it: the proof against a deauthentication attack, removed by
+ * running a second tool beside it. The same happens slowly in any street
+ * with more than 32 networks in range.
+ *
+ * The last PW_MAX_NAMED addresses named by a disconnect, within the window,
+ * are passed over when a row has to go. Eight, so that naming networks
+ * cannot be used to pin the whole table either. */
+#define PW_MAX_NAMED      8
+#define PW_MAX_BACK      64 /* rejoin frames that followed a disconnect    */
+
 /* Evidence families. */
 #define PW_FAM_RATE      (1u << 0)
 #define PW_FAM_SHAPE     (1u << 1)
@@ -117,6 +133,25 @@ extern "C" {
 #define PW_CAP_SHORT_WINDOW      45 /* a blink is not a rate                */
 #define PW_CEILING_MAX           96 /* nothing this device hears earns more */
 #define PW_CEILING_HARD_EVIDENCE 88 /* what a proven contradiction is worth */
+
+/* PROVEN, AND WORKING.
+ *
+ * The families are added up, and two of the four measure volume: how many
+ * frames, in what bursts, at how many victims. The attack that needs no
+ * volume - one forged disconnect a second at one client, which is all it
+ * takes to keep a camera off its network - scores nothing in either, and
+ * what is left could not reach the alarm however plain it was.
+ *
+ * So when a forgery is proven by a contradiction (PW_NOTE_HARD) AND the
+ * clients it named were seen coming back (PW_FAM_AFTERMATH), the verdict is
+ * at least this, whatever the rate. It is still held by the ceiling, and
+ * not given inside the first two seconds of listening. Proven with nobody
+ * seen coming back is NOT this: a forgery that is not shown to work stays
+ * where the families put it. */
+#define PW_FLOOR_PROVEN_WORKING  76
+
+/* How long after a disconnect a client's rejoin is its aftermath. */
+#define PW_BACK_WITHIN_US 3000000ull
 
 typedef enum {
     PW_BAND_QUIET = 0,   /*  0-19  nothing above the ordinary    */
@@ -353,17 +388,29 @@ typedef struct {
     uint32_t sec;
     uint32_t disconnects;
     uint32_t rejoins; /* auth + assoc_req + reassoc_req */
-    /* ...of which, how many arrived after this second's most recent
-     * disconnect. A rejoin can only be the aftermath of a burst it came
-     * after, and inside one second the counts alone cannot say which came
-     * first. */
-    uint32_t rejoins_since;
 } pw_slot_t;
+
+typedef struct {
+    uint8_t addr[6];
+    uint64_t last_us; /* 0 = empty */
+} pw_named_t;
+
+/* A rejoin frame from a client that had just been told to go, or in whose
+ * name a goodbye had just been sent: and which address the disconnect came
+ * from, so the aftermath is counted for the network it belongs to. */
+typedef struct {
+    uint64_t t_us;
+    uint8_t told_by[6];
+} pw_back_t;
 
 typedef struct {
     pw_ap_t aps[PW_MAX_AP];
     pw_hit_t hits[PW_MAX_HITS];
     pw_slot_t slots[PW_WINDOW_SLOTS];
+    pw_named_t named[PW_MAX_NAMED];
+    pw_back_t back[PW_MAX_BACK];
+    uint8_t back_head;  /* next write slot            */
+    uint8_t back_count; /* <= PW_MAX_BACK             */
 
     uint16_t hit_head;  /* next write slot            */
     uint16_t hit_count; /* <= PW_MAX_HITS             */

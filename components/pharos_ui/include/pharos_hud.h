@@ -146,6 +146,8 @@ void pharos_hud_set_home_cb(pharos_hud_home_cb_t cb);
  * have to depend on the engine's. Tapping a dot activates that watch: see
  * pharos_hud_home_hit(). */
 #define PHAROS_HUD_HOME_MAX 16
+/* PH_TICK_MAX, held equal to it where both are in sight (pharos_hud.c). */
+#define PHAROS_HUD_TICK_MAX 20
 struct pharos_hud_home {
     unsigned n;
     const char *label[PHAROS_HUD_HOME_MAX];
@@ -175,6 +177,21 @@ struct pharos_hud_home {
      * it out yourself", for callers that do not care. */
     int16_t label_w;
     int active;          /* which watch holds the radio, or -1     */
+
+    /* ---- THE TICKS: ONE PER ARMED CHECK, ON ITS QUESTION'S ARC ----
+     *
+     * The four entries above are the four questions and their names. These
+     * are the checks behind them, in ring order: every check of the first
+     * question, then of the second, and so on. `tick_group` is which
+     * question (a ph_group_t), `tick_state` what the check itself says (a
+     * ph_tick_t, from ph_tick_of), `tick_fade` how old that is (a
+     * ptw_freshness_t). `tick_live` is the one holding the radio, or -1:
+     * the beam points at it. Carried as plain bytes, as above. */
+    unsigned ticks;
+    uint8_t tick_group[PHAROS_HUD_TICK_MAX];
+    uint8_t tick_state[PHAROS_HUD_TICK_MAX];
+    uint8_t tick_fade[PHAROS_HUD_TICK_MAX];
+    int tick_live;
     const char *headline;/* "all quiet", "ALERT", ...              */
     /* The keeper's face, from ph_mood_of()/ph_mood_frame(). Never chosen
      * here: see pharos_halo.h for why the face is derived, not picked. */
@@ -436,7 +453,18 @@ void pharos_hud_splash(const char *version, bool fence_clean);
 #define PHAROS_HUD_FX_GLANCE 0x08u /* the keeper looking where it went    */
 #define PHAROS_HUD_FX_FLOAT  0x10u /* the keeper's slow float             */
 #define PHAROS_HUD_FX_DIP    0x20u /* pages changing in the dark          */
+#define PHAROS_HUD_FX_GLIDE  0x40u /* a page's heading settling in        */
+#define PHAROS_HUD_FX_ARCS   0x80u /* the home rim's four arcs             */
+#define PHAROS_HUD_FX_TICKS  0x100u /* the home rim's ticks                */
 void pharos_hud_fx_off(uint32_t mask);
+
+/* Which way the page change about to be painted went: below zero is back
+ * (out of a page, or to the place before), above zero is on (into a page,
+ * or to the place after), zero is nowhere. The next page painted lets its
+ * heading settle in from that side (ph_glide_at) and the note is used up.
+ * Touches no widget, so it needs no display lock. An alert that puts itself
+ * in front says nothing here, and cuts in. */
+void pharos_hud_travel(int dir);
 /* The hold ring, to look at: a height (ph_hold_head), or below
  * zero to play it through. The caller holds the display lock. */
 void pharos_hud_hold_show(int v);

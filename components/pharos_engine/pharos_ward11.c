@@ -17,6 +17,34 @@ void pw11_reset(pw11_engine_t *e)
     memset(e, 0, sizeof(*e));
 }
 
+/* ---- counts that forget: see PW11_FORGET_S ----------------------------- */
+
+static bool still_news(uint64_t last_us, uint64_t now_us)
+{
+    return last_us != 0 &&
+           (now_us < last_us || (now_us - last_us) < (uint64_t)PW11_FORGET_S * 1000000ull);
+}
+
+/* One more of something: the first of a new count if the last one is no
+ * longer news. */
+static void count_one(uint16_t *count, uint64_t *last_us, uint64_t t_us)
+{
+    if (!still_news(*last_us, t_us)) {
+        *count = 0;
+    }
+    if (*count < UINT16_MAX) {
+        (*count)++;
+    }
+    *last_us = t_us ? t_us : 1u;
+}
+
+static void add_sat(uint16_t *v)
+{
+    if (*v < UINT16_MAX) {
+        (*v)++;
+    }
+}
+
 /* ---- AP table ---------------------------------------------------------- */
 
 static pw11_ap_t *ap_find(pw11_engine_t *e, const uint8_t bssid[6])
@@ -76,7 +104,7 @@ static void ap_learn(pw11_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us
                        ~(f->rsn_flags & RSN_STRENGTH_MASK);
         if (lost) {
             if (ap->downgrades < UINT16_MAX) ap->downgrades++;
-            if (e->downgrade_total < UINT16_MAX) e->downgrade_total++;
+            count_one(&e->downgrade_total, &e->downgrade_us, t_us);
             memcpy(e->downgrade_bssid, f->a3, 6);
             e->last_anomaly_us = t_us;
         }
@@ -96,33 +124,36 @@ static pw11_auth_slot_t *auth_slot(pw11_engine_t *e, uint32_t sec)
     return s;
 }
 
-static bool auth_src_known(pw11_engine_t *e, const uint8_t addr[6], uint32_t sec)
+/* The row for one sender of authentication frames, and whether it is new
+ * to the window: never seen, or last seen longer ago than the window is. */
+static pw11_auth_src_t *auth_src(pw11_engine_t *e, const uint8_t addr[6], uint32_t sec,
+                                 bool *is_new)
 {
+    pw11_auth_src_t *oldest = &e->auth_srcs[0];
     for (unsigned i = 0; i < PW11_MAX_AUTH_SRCS; i++) {
-        if (e->auth_srcs[i].in_use && mac_eq(e->auth_srcs[i].addr, addr)) {
-            e->auth_srcs[i].sec = sec;
-            return true;
+        pw11_auth_src_t *a = &e->auth_srcs[i];
+        if (a->in_use && mac_eq(a->addr, addr)) {
+            *is_new = sec < a->sec || (sec - a->sec) >= PW11_AUTH_WINDOW_S;
+            if (*is_new) {
+                a->sae = false;
+            }
+            a->sec = sec;
+            return a;
+        }
+        if (!a->in_use) {
+            if (oldest->in_use) {
+                oldest = a;
+            }
+        } else if (oldest->in_use && a->sec < oldest->sec) {
+            oldest = a;
         }
     }
-    return false;
-}
-
-static void auth_src_add(pw11_engine_t *e, const uint8_t addr[6], uint32_t sec)
-{
-    pw11_auth_src_t *oldest = NULL;
-    for (unsigned i = 0; i < PW11_MAX_AUTH_SRCS; i++) {
-        if (!e->auth_srcs[i].in_use) {
-            oldest = &e->auth_srcs[i];
-            break;
-        }
-        if (!oldest || e->auth_srcs[i].sec < oldest->sec) {
-            oldest = &e->auth_srcs[i];
-        }
-    }
-    if (!oldest) return;
+    memset(oldest, 0, sizeof(*oldest));
     memcpy(oldest->addr, addr, 6);
     oldest->sec = sec;
     oldest->in_use = true;
+    *is_new = true;
+    return oldest;
 }
 
 /* ---- observe ----------------------------------------------------------- */
@@ -140,7 +171,7 @@ void pw11_observe(pw11_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
 
     /* CSA — in beacon, probe response, or action frame. */
     if (f->sec_flags & PHAROS_SEC_F_CSA) {
-        e->csa_total++;
+        add_sat(&e->csa_total);
         bool bad = false;
 
         if (f->csa_channel == 0 || f->csa_channel > 233u) {
@@ -149,112 +180,156 @@ void pw11_observe(pw11_engine_t *e, const pharos_ev_dot11_t *f, uint64_t t_us)
 
         if (f->subtype == PHAROS_ST_BEACON ||
             f->subtype == PHAROS_ST_PROBE_RESP) {
-            pw11_ap_t *ap = ap_find(e, f->a3);
+            /* A BEACON IS NEVER ENCRYPTED, on any network: that it is
+             * "unprotected on a network that requires protection" is true
+             * of every beacon such a network sends, switch or no switch. */
+            const pw11_ap_t *ap = ap_find(e, f->a3);
             if (!ap || ap->beacons < 2) {
                 bad = true;
             }
-            if (ap && (ap->rsn_flags & PHAROS_RSN_F_MFP_REQUIRED) &&
-                !(f->flags & PHAROS_DOT11_F_PROTECTED)) {
-                bad = true;
-            }
         } else if (f->subtype == PHAROS_ST_ACTION) {
-            if (!ap_find(e, f->a2)) {
+            /* AS AN ACTION FRAME it is what an access point also sends, so
+             * arriving that way is not by itself wrong. It is wrong from an
+             * address that has not been heard beaconing; and on a network
+             * that requires protected management frames, where this frame
+             * is one of the protected kind: encrypted to one client, or
+             * carrying the integrity element when sent to everybody.
+             *
+             * This used to end "bad = true", whatever the lines above it
+             * had found. */
+            const pw11_ap_t *ap = ap_find(e, f->a2);
+            if (!ap || ap->beacons < 2) {
+                bad = true;
+            } else if ((ap->rsn_high & PHAROS_RSN_F_MFP_REQUIRED) &&
+                       !(f->flags & (PHAROS_DOT11_F_PROTECTED | PHAROS_DOT11_F_MFP_SEEN))) {
                 bad = true;
             }
-            bad = true;
         }
 
         if (bad) {
-            e->csa_bad++;
+            count_one(&e->csa_bad, &e->csa_bad_us, t_us);
             e->last_anomaly_us = t_us;
         }
     }
 
     /* Malformed IE chain. */
     if (f->sec_flags & PHAROS_SEC_F_IE_BAD) {
-        e->malformed_total++;
+        count_one(&e->malformed_total, &e->malformed_us, t_us);
         e->last_anomaly_us = t_us;
     }
 
     /* Authentication frames — flood and SAE commit tracking. */
+    /* ONLY WHAT IS SENT TO THE NETWORK, AND EACH FRAME AS ONE THING.
+     *
+     * The access point answers every authentication, so its own address was
+     * a "source" and its own commits were counted against it: three phones
+     * joining a WPA3 network came to four sources and six commits, and lit
+     * both families. And a commit IS an authentication frame, so one flood
+     * of them was two families of evidence for one thing happening.
+     *
+     * So: frames from the network's own address are not counted, and a WPA3
+     * commit counts as a commit and not as an authentication as well.
+     *
+     * The confirm that follows it carries no flag of its own and IS counted
+     * as an authentication frame - from a sender that is already known, so
+     * it adds nothing to the count of senders, and twenty of them are
+     * twenty frames. Leaving out "whatever else a sender of a commit sends"
+     * would have been an excuse the sender writes for itself: one commit,
+     * then the flood. */
     if (f->subtype == PHAROS_ST_AUTH) {
-        e->auth_total++;
-        const uint32_t sec = sec_of(t_us);
-        pw11_auth_slot_t *s = auth_slot(e, sec);
-        s->auths++;
-
-        if (!auth_src_known(e, f->a2, sec)) {
-            auth_src_add(e, f->a2, sec);
-            s->distinct_sources++;
-        }
-
-        if (f->sec_flags & PHAROS_SEC_F_SAE_COMMIT) {
-            e->sae_total++;
-            s->sae_commits++;
+        add_sat(&e->auth_total);
+        if (!mac_eq(f->a2, f->a3)) {
+            const uint32_t sec = sec_of(t_us);
+            pw11_auth_slot_t *s = auth_slot(e, sec);
+            bool is_new = false;
+            pw11_auth_src_t *src = auth_src(e, f->a2, sec, &is_new);
+            if (f->sec_flags & PHAROS_SEC_F_SAE_COMMIT) {
+                add_sat(&e->sae_total);
+                add_sat(&s->sae_commits);
+                if (!src->sae) {
+                    src->sae = true;
+                    add_sat(&s->sae_sources);
+                }
+            } else {
+                add_sat(&s->auths);
+                if (is_new) {
+                    add_sat(&s->distinct_sources);
+                }
+            }
         }
     }
 }
 
 /* ---- evaluate ---------------------------------------------------------- */
 
-static uint8_t score_csa(const pw11_engine_t *e)
+static uint8_t score_csa(uint16_t bad)
 {
-    if (e->csa_bad == 0) return 0;
-    if (e->csa_bad >= 5) return 50;
-    if (e->csa_bad >= 2) return 40;
+    if (bad == 0) return 0;
+    if (bad >= 5) return 50;
+    if (bad >= 2) return 40;
     return 30;
 }
 
-static uint8_t score_malformed(const pw11_engine_t *e)
+static uint8_t score_malformed(uint16_t malformed)
 {
-    if (e->malformed_total == 0) return 0;
-    if (e->malformed_total >= 5) return 50;
-    if (e->malformed_total >= 2) return 40;
+    if (malformed == 0) return 0;
+    if (malformed >= 5) return 50;
+    if (malformed >= 2) return 40;
     return 30;
 }
 
+/* A FLOOD IS MANY SENDERS, OR MANY FRAMES. Different addresses is how the
+ * tools that invent a client per frame look; three addresses sending three
+ * hundred a second is the same attack from a tool that does not bother, and
+ * counted by its senders it scored nothing. Fewer than eight senders in
+ * five seconds is people arriving. */
 static uint8_t score_auth(const pw11_engine_t *e, uint64_t now_us,
-                          uint16_t *out_burst, uint8_t target[6])
+                          uint16_t *out_burst)
 {
     const uint32_t now_sec = sec_of(now_us);
-    uint16_t distinct = 0;
+    uint32_t distinct = 0, frames = 0;
     for (unsigned i = 0; i < PW11_AUTH_WINDOW_S; i++) {
         const pw11_auth_slot_t *s = &e->auth_slots[i];
         if (s->sec != 0 && now_sec - s->sec < PW11_AUTH_WINDOW_S) {
             distinct += s->distinct_sources;
+            frames += s->auths;
         }
     }
-    *out_burst = distinct;
-    (void)target;
-    if (distinct < 4) return 0;
-    if (distinct < 8) return 15;
-    if (distinct < 16) return 35;
-    return 55;
+    *out_burst = (uint16_t)(distinct > UINT16_MAX ? UINT16_MAX : distinct);
+    const uint8_t by_senders = distinct < 8 ? 0 : distinct < 16 ? 15 : distinct < 32 ? 35 : 55;
+    const uint8_t by_frames = frames < 150 ? 0 : frames < 500 ? 35 : 55;
+    return by_senders > by_frames ? by_senders : by_frames;
 }
 
+/* GUESSING, OR CLOGGING. A join needs one commit, two when the access point
+ * asks for it again with a token, so three a sender is allowed for; what is
+ * left over is somebody trying passwords. And sheer number, whoever sends
+ * them, is the flood that makes the access point do the expensive half of
+ * the exchange for nobody. */
 static uint8_t score_sae(const pw11_engine_t *e, uint64_t now_us,
                          uint16_t *out_commits)
 {
     const uint32_t now_sec = sec_of(now_us);
-    uint16_t total = 0;
+    uint32_t total = 0, senders = 0;
     for (unsigned i = 0; i < PW11_AUTH_WINDOW_S; i++) {
         const pw11_auth_slot_t *s = &e->auth_slots[i];
         if (s->sec != 0 && now_sec - s->sec < PW11_AUTH_WINDOW_S) {
             total += s->sae_commits;
+            senders += s->sae_sources;
         }
     }
-    *out_commits = total;
-    if (total < 6) return 0;
-    if (total < 16) return 20;
-    if (total < 31) return 40;
-    return 55;
+    *out_commits = (uint16_t)(total > UINT16_MAX ? UINT16_MAX : total);
+    const uint32_t over = total > 3u * senders ? total - 3u * senders : 0u;
+    const uint8_t by_guesses = over < 6 ? 0 : over < 16 ? 20 : over < 31 ? 40 : 55;
+    const uint8_t by_number = total < 16 ? 0 : total < 48 ? 20 : total < 128 ? 40 : 55;
+    return by_guesses > by_number ? by_guesses : by_number;
 }
 
-static uint8_t score_downgrade(const pw11_engine_t *e)
+static uint8_t score_downgrade(uint16_t downgrades)
 {
-    if (e->downgrade_total == 0) return 0;
-    if (e->downgrade_total >= 5) return 55;
-    if (e->downgrade_total >= 2) return 45;
+    if (downgrades == 0) return 0;
+    if (downgrades >= 5) return 55;
+    if (downgrades >= 2) return 45;
     return 35;
 }
 
@@ -286,15 +361,16 @@ void pw11_evaluate(const pw11_engine_t *e, uint64_t now_us,
     if (!e || !out) return;
     memset(out, 0, sizeof(*out));
 
-    out->c_csa = score_csa(e);
-    out->c_malformed = score_malformed(e);
-    out->c_auth = score_auth(e, now_us, &out->auth_burst, out->auth_target);
-    out->c_sae = score_sae(e, now_us, &out->sae_commits);
-    out->c_downgrade = score_downgrade(e);
+    /* What is no longer news is not said: see PW11_FORGET_S. */
+    out->csa_count = still_news(e->csa_bad_us, now_us) ? e->csa_bad : 0;
+    out->malformed_count = still_news(e->malformed_us, now_us) ? e->malformed_total : 0;
+    out->downgrade_count = still_news(e->downgrade_us, now_us) ? e->downgrade_total : 0;
 
-    out->csa_count = e->csa_bad;
-    out->malformed_count = e->malformed_total;
-    out->downgrade_count = e->downgrade_total;
+    out->c_csa = score_csa(out->csa_count);
+    out->c_malformed = score_malformed(out->malformed_count);
+    out->c_auth = score_auth(e, now_us, &out->auth_burst);
+    out->c_sae = score_sae(e, now_us, &out->sae_commits);
+    out->c_downgrade = score_downgrade(out->downgrade_count);
     memcpy(out->downgrade_src, e->downgrade_bssid, 6);
     out->last_anomaly_us = e->last_anomaly_us;
 

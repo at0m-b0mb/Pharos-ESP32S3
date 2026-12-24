@@ -72,7 +72,25 @@ typedef enum {
     PAC_BAND_COUNT,
 } pac_band_t;
 
-#define PAC_SLOTS 32 /* ~one per observation window; the persistence history */
+#define PAC_SLOTS 32 /* one per observation window: the last third of a second */
+
+/* "KEEPS COMING BACK" IS A CLAIM ABOUT SECONDS.
+ *
+ * Persistence used to be the share of the last PAC_SLOTS windows that had
+ * the tone in them, and PAC_SLOTS windows is 320 ms. One chirp a third of
+ * a second long was therefore a tone present in every window anybody
+ * remembered - 80, BEACON LIKELY - and so was a door sensor, a camera
+ * focusing, a key on a glass table.
+ *
+ * So the engine also keeps one bit per quarter second for the last eight
+ * seconds: was the tone there for a third of it or more? The PERSISTENT
+ * family is earned by PAC_AGAIN_EPOCHS of those, first to last at least
+ * PAC_AGAIN_SPAN apart - a tone that has been here, on and off, across two
+ * seconds. One second of tone is one event. Three seconds is a condition,
+ * and so is a fifth of a second of it every second. */
+#define PAC_EPOCH_MS      250u
+#define PAC_AGAIN_EPOCHS    4u
+#define PAC_AGAIN_SPAN      8u /* quarter seconds */
 
 /* THE BOTTOM OF THE METER IS NOT A READING.
  *
@@ -112,6 +130,22 @@ typedef enum {
 #define PAC_NOTE_SHORT           (1u << 2) /* not enough windows yet           */
 #define PAC_NOTE_LOUD_ROOM       (1u << 3) /* audible band is high; harmonics  */
 
+/* A TONE THAT NEVER CHANGES IS NOT SAYING ANYTHING.
+ *
+ * A power supply, a monitor and a rodent deterrent each make a tone up here
+ * that is simply on. A beacon carries an identifier, so it has structure: it
+ * comes and goes. Until tones already sounding were heard at all (see
+ * pac_engine_t.floor) the steady ones were invisible by accident; heard,
+ * every one of them would be "BEACON LIKELY" in every room that has a
+ * screen in it.
+ *
+ * So a persistent tone that filled every quarter second between its first
+ * and its last, but for PAC_STEADY_SLACK of them (its starting and its
+ * stopping), carries this note and stops at 59: TONE PRESENT. The cost is
+ * written down: a beacon that is one unbroken tone reads as equipment. */
+#define PAC_NOTE_STEADY          (1u << 4)
+#define PAC_STEADY_SLACK 2u
+
 typedef struct {
     uint8_t score;
     uint8_t ceiling;
@@ -127,7 +161,11 @@ typedef struct {
     pac_band_t strongest;    /* strongest ULTRASONIC band                  */
     uint8_t windows;         /* how many observation windows contributed   */
     uint8_t hits;            /* of those, how many had the tone present    */
-    uint8_t duty_pct;        /* hits as a percentage - the persistence     */
+    uint8_t duty_pct;        /* hits as a percentage, of those windows     */
+    /* Quarter seconds, of the last 32, in which the tone was there; and
+     * how many lie between the first and the last of them, inclusive. */
+    uint8_t epochs_hit;
+    uint8_t span_epochs;
 } pac_verdict_t;
 
 typedef struct {
@@ -139,7 +177,26 @@ typedef struct {
      * entire history this engine keeps, and it is four bits per 20 ms. */
     uint32_t seen[PAC_BAND_COUNT];
     uint8_t windows;
-    uint8_t floor[PAC_BAND_COUNT]; /* slow noise floor, per band */
+    /* Slow noise floor, per band.
+     *
+     * THE TONE THAT WAS ALREADY THERE. The engine starts afresh each time
+     * it is given the microphone, and the first window it hears is taken as
+     * the room. A beacon already sounding became the floor it was measured
+     * against and never stood above itself: 0, QUIET, for as long as it went
+     * on - and the ring gives this lens five seconds at a time, so a steady
+     * beacon was seen only if it happened to start inside one of them.
+     *
+     * And the opposite: the power in one 10 ms bin of ordinary noise dips to
+     * nothing now and then. A band whose FIRST window did was given silence
+     * for a floor, and for the seconds it took to come back every ordinary
+     * window stood 30 dB "above" it: of 200 starts in a room with no tone,
+     * 6 showed TONE PRESENT.
+     *
+     * A room lifts the four ultrasonic probes together. So on the first
+     * window each of them starts from the SECOND LOUDEST of the four: one
+     * band with a tone in it does not set its own floor, and one band that
+     * dipped does not either. */
+    uint8_t floor[PAC_BAND_COUNT];
     uint8_t floor_hold[PAC_BAND_COUNT]; /* windows since the floor last fell */
     /* The level judged, averaged over the last ~8 windows: a tone persists
      * from one 10 ms window to the next and noise does not, and single
@@ -162,6 +219,15 @@ typedef struct {
      * microphone dead on that basis would be a worse lie than any verdict. */
     uint8_t audible_best;
     bool floor_valid;
+
+    /* One bit per past quarter second per band: see PAC_EPOCH_MS. And one
+     * for whether the tone filled it: see PAC_NOTE_STEADY. */
+    uint32_t epoch_seen[PAC_BAND_COUNT];
+    uint32_t epoch_full[PAC_BAND_COUNT];
+    uint16_t epoch_hits[PAC_BAND_COUNT]; /* windows of this one with it present */
+    uint16_t epoch_windows;              /* windows of this one so far          */
+    uint32_t epoch_samples;
+    uint8_t epochs;                      /* completed, up to 32                 */
 } pac_engine_t;
 
 void pac_reset(pac_engine_t *e);

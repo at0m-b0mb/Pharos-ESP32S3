@@ -177,6 +177,11 @@ static void cmd_mirage(const pc_ops_t *ops, int argc, char **argv, pc_out_t *out
     (void)argc; (void)argv;
     run_scan(ops, "wifi.mirage", 0, NULL, out);
 }
+static void cmd_tamper(const pc_ops_t *ops, int argc, char **argv, pc_out_t *out)
+{
+    (void)argc; (void)argv;
+    run_scan(ops, "wifi.tamper", 0, NULL, out);
+}
 static void cmd_probe(const pc_ops_t *ops, int argc, char **argv, pc_out_t *out)
 {
     (void)argc; (void)argv;
@@ -406,6 +411,7 @@ static const pc_cmd_t k_cmds[] = {
     { "twin",     "twin",                            "evil-twin / rogue-AP detector",          PC_CAT_SCAN,     0, 0, cmd_twin },
     { "karma",    "karma",                           "KARMA/MANA responder detector",          PC_CAT_SCAN,     0, 0, cmd_karma },
     { "mirage",   "mirage",                          "beacon / SSID-spam flood detector",      PC_CAT_SCAN,     0, 0, cmd_mirage },
+    { "tamper",   "tamper",                          "forged frames at any network",          PC_CAT_SCAN,     0, 0, cmd_tamper },
     { "probe",    "probe",                           "what devices leak in probe requests",    PC_CAT_SCAN,     0, 0, cmd_probe },
     { "sentinel", "sentinel [adopt]",                "what changed since your site baseline",  PC_CAT_SCAN,     0, 1, cmd_sentinel },
     { "harvest",  "harvest [camp <ch>|survey]",      "catch handshake/PMKID collection",       PC_CAT_SCAN,     0, 2, cmd_harvest },

@@ -290,3 +290,26 @@ uint16_t pair_share_permil(uint32_t part_ms, uint32_t whole_ms)
     const uint64_t p = ((uint64_t)part_ms * 1000ull) / whole_ms;
     return (uint16_t)(p > 1000ull ? 1000ull : p);
 }
+
+pair_ears_t pair_ears(bool on, uint32_t off_ms, uint32_t unheard_ms,
+                      uint32_t refused_run)
+{
+    if (!on) {
+        return off_ms >= PAIR_EARS_OFF_MS ? PAIR_EARS_OFF : PAIR_EARS_HEARING;
+    }
+    if (refused_run >= PAIR_EARS_STUCK_HOPS) {
+        return PAIR_EARS_OFF;
+    }
+    return unheard_ms >= PAIR_EARS_SILENT_MS ? PAIR_EARS_SILENT : PAIR_EARS_HEARING;
+}
+
+bool pair_revive_due(uint32_t unheard_ms, uint32_t tried_at_ms)
+{
+    if (unheard_ms < PAIR_REVIVE_MS) {
+        return false;
+    }
+    if (tried_at_ms == 0u || tried_at_ms > unheard_ms) {
+        return true; /* not tried in THIS silence */
+    }
+    return unheard_ms - tried_at_ms >= PAIR_REVIVE_AGAIN_MS;
+}

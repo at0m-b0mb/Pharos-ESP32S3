@@ -188,6 +188,33 @@ typedef enum {
                                       * been with you in two places or more;
                                       * listed, and not counted as following */
 
+/* HOW LONG A TAG MAY BE SILENT BEFORE IT IS NO LONGER "WITH YOU".
+ *
+ * Two hours. A tag beside its owner has been measured going quiet for up
+ * to an hour at a time and coming back for minutes, so an hour of silence
+ * is a tag being a tag and must change nothing; twice that is gone. Past
+ * it the tag is counted in `n_lapsed`, scores nothing, and gives up its row
+ * to something that is here. Heard again, it is back with its places.
+ *
+ * Wall time, because this board has no other. If Bluetooth itself was off
+ * for two hours the tag lapses too: nothing can be said about it either
+ * way, and "following you" is not nothing. */
+#define PV_TAG_LAPSE_US (120ull * 60ull * 1000000ull)
+
+/* HOW LONG A TAG MUST HAVE BEEN HEARD BEFORE IT CAN BE CALLED FOLLOWING.
+ *
+ * Ten minutes, first hearing to last. Three places can be had in a hundred
+ * seconds - one street, or one building seen from three sides - and the top
+ * band interrupts somebody to tell them they are being followed. Others
+ * who publish a rule for this ask for longer: fifteen minutes over three
+ * stops is the shortest, thirty and sixty are usual. Ten is this project's
+ * own: three places at five minutes each has always been FOLLOWING here,
+ * each place must be confirmed twice, and the motion sensor must agree
+ * that somebody moved. Until then it is the band below, PV_NOTE_SHORT says
+ * why, and `brief` in the verdict says time is all that is missing - which
+ * is what a deliberate three-minute walk needs to know. */
+#define PV_FOLLOW_MIN_US (10ull * 60ull * 1000000ull)
+
 /* A FLIPPER AND A SERIAL BRIDGE ARE NOTED, NOT TABLED.
  *
  * Both are worth knowing about and neither is an item tracker. In the tag
@@ -356,6 +383,11 @@ typedef struct {
     uint8_t n_owner_near;  /* ... in 2+ locales, saying their owner
                             * is beside them: not in n_following */
     uint8_t n_locales;     /* distinct places so far            */
+    uint8_t n_lapsed;      /* tags not heard for PV_TAG_LAPSE_US: not
+                            * counted in any of the above        */
+    /* Three places and more, and held below FOLLOWING only by how short a
+     * time the tag has been heard: see PV_FOLLOW_MIN_US. */
+    bool brief;
 
     uint8_t worst_addr[6];
     pv_kind_t worst_kind;
@@ -452,6 +484,11 @@ bool pv_tag_at(const pv_state_t *s, unsigned index, uint64_t now_us,
  * n_following, the order of the list, and what a caller may file as
  * "following you". */
 bool pv_tag_is_follower(const pv_tag_t *t);
+
+/* Has this tag gone - not heard for PV_TAG_LAPSE_US? Such a tag is still in
+ * the list, with what was known about it; it is not counted, not scored and
+ * not to be shown or filed as present. */
+bool pv_tag_lapsed(const pv_tag_t *t, uint64_t now_us);
 
 const char *pv_kind_name(pv_kind_t k);
 const char *pv_band_name(pv_band_t b);

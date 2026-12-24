@@ -391,6 +391,18 @@ static unsigned places_as_evidence(const pv_tag_t *t)
     return (t->owner_near && t->n_locales > 1u) ? 1u : t->n_locales;
 }
 
+/* Not heard for PV_TAG_LAPSE_US: gone, as far as the present tense goes. */
+bool pv_tag_lapsed(const pv_tag_t *t, uint64_t now_us)
+{
+    return t && now_us > t->last_us && (now_us - t->last_us) > PV_TAG_LAPSE_US;
+}
+
+/* ...and what is gone protects no row from what is here. */
+static unsigned places_to_keep(const pv_tag_t *t, uint64_t now_us)
+{
+    return pv_tag_lapsed(t, now_us) ? 0u : places_as_evidence(t);
+}
+
 /* ---- locales ---------------------------------------------------------- */
 
 /* How different are two landscape signatures, per mille? The signature is a
@@ -697,8 +709,8 @@ void pv_observe_adv(pv_state_t *s, const uint8_t addr[6], uint8_t addr_type,
                  * minutes was evicted by the 33rd stranger in a crowded
                  * cafe: the tag known longest is the one most worth
                  * keeping, silent or not. */
-                const unsigned cp = places_as_evidence(c);
-                const unsigned wp = places_as_evidence(w);
+                const unsigned cp = places_to_keep(c, t_us);
+                const unsigned wp = places_to_keep(w, t_us);
                 if (cp < wp ||
                     (cp == wp &&
                      (c->first_us > w->first_us ||
@@ -709,8 +721,13 @@ void pv_observe_adv(pv_state_t *s, const uint8_t addr[6], uint8_t addr_type,
             /* Still reported: more trackers than the table can hold is a fact
              * about the room, and the operator should know the list is a
              * sample rather than a census. */
-            s->full = true;
-            if (!found || places_as_evidence(&s->tags[worst]) >= 2u) {
+            if (found && pv_tag_lapsed(&s->tags[worst], t_us)) {
+                /* Its row was free already: nothing present is going
+                 * unrecorded, so the list is still the whole room. */
+            } else {
+                s->full = true;
+            }
+            if (!found || places_to_keep(&s->tags[worst], t_us) >= 2u) {
                 /* Everything here is already evidence. Refusing to record a
                  * new arrival is the lesser harm; overwriting a device that
                  * has followed you across two places is not. */
@@ -857,9 +874,27 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
     }
 
     uint32_t best = 0;
+    uint64_t best_span_us = 0;
+    bool lapsed_follower = false;
     for (unsigned i = 0; i < s->n; i++) {
         const pv_tag_t *t = &s->tags[i];
         if (!t->in_use || is_known(s, t->addr)) {
+            continue;
+        }
+        /* A TAG THAT HAS GONE IS NOT FOLLOWING YOU NOW.
+         *
+         * Nothing here used to ask when a tag was last heard. Carried
+         * across three places in the morning and left behind at noon, it
+         * was "a tag followed you across several places" at ten at night:
+         * the top band, in the present tense, about something ten hours
+         * gone. It is counted apart and scores nothing. What happened is
+         * not taken back - see the headline - and a tag heard again is
+         * back with everything that was known about it. */
+        if (pv_tag_lapsed(t, now_us)) {
+            if (out->n_lapsed < 0xFFu) {
+                out->n_lapsed++;
+            }
+            lapsed_follower = lapsed_follower || pv_tag_is_follower(t);
             continue;
         }
         out->n_tags++;
@@ -897,6 +932,7 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
 
         if (sc > best) {
             best = sc;
+            best_span_us = (t->last_us > t->first_us) ? (t->last_us - t->first_us) : 0;
             memcpy(out->worst_addr, t->addr, 6);
             out->worst_kind = t->kind;
             out->worst_locales = t->n_locales;
@@ -917,11 +953,36 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
     if (out->n_following && out->worst_locales < 3 && score > 69) {
         score = 69;
     }
+    /* ON A DESK, ONE CHANGE IN THE SURROUNDINGS IS NOT A JOURNEY.
+     *
+     * The motion sensor saying nobody moved already holds back FOLLOWING.
+     * It did not hold back the band below: half the networks in range
+     * dropping out together reads as a second place, and two places scored
+     * "A tracker stayed with you: keep watching" for somebody who had not
+     * stood up, about the neighbour's keys. One such change is exactly what
+     * a still room does; it is counted as not having moved.
+     *
+     * Two are not. A smooth car is a journey this sensor can miss, and
+     * three places are more than one coincidence: they are still said,
+     * below the alarm, as before. */
+    if (s->moved_known && !s->moved && out->worst_locales < 3 && score > 44) {
+        score = 44;
+        out->notes |= PV_NOTE_ONE_PLACE;
+    }
 
     score = clamp_u32(score, 0, 100);
     out->raw_score = (uint8_t)score;
     if (score > out->ceiling) {
         score = out->ceiling;
+    }
+    /* FOLLOWING TAKES LONGER THAN A STREET. See PV_FOLLOW_MIN_US. A ceiling
+     * like the others: what was seen is all still reported, and `brief`
+     * says time is the only thing missing. */
+    if (score >= 70u && best_span_us < PV_FOLLOW_MIN_US) {
+        score = 69;
+        out->ceiling = 69;
+        out->brief = true;
+        out->notes |= PV_NOTE_SHORT;
     }
     out->score = (uint8_t)score;
     out->band = band_of(out->score);
@@ -942,6 +1003,11 @@ void pv_evaluate(const pv_state_t *s, uint64_t now_us, pv_verdict_t *out)
                             ? "Nothing following yet, but you have not moved"
                             : "No tracker has followed you between places so far";
         break;
+    }
+    /* Nothing with you now, and something was: said as what it is. Never
+     * over a band that has something present to report. */
+    if (lapsed_follower && out->band <= PV_BAND_SEEN && !out->n_following) {
+        out->headline = "A tag that travelled with you has gone quiet";
     }
 }
 

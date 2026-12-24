@@ -20,6 +20,7 @@ idf_component_register(
         "pharos_console.c"
         "pharos_dot11.c"
         "pharos_flood.c"
+        "pharos_frame.c"
         "pharos_harvest.c"
         "pharos_karma.c"
         "pharos_locate.c"
@@ -39,7 +40,9 @@ idf_component_register(
         "pharos_squall.c"
         "pharos_twin.c"
         "pharos_vigil.c"
+        "pharos_vigil_page.c"
         "pharos_ward11.c"
+        "pharos_tamper.c"
         "pharos_watch.c"
     INCLUDE_DIRS "include"
     REQUIRES pharos_core

@@ -155,9 +155,8 @@ static void census_event(const pharos_event_t *ev)
     if (!s_lock || xSemaphoreTake(s_lock, 1) != pdTRUE) {
         return;
     }
-    if (f->tsf) {
-        psk_observe(&s_skew, f->a3, f->tsf, ev->t_us);
-    }
+    /* Beacons only: see psk_observe_frame(). */
+    psk_observe_frame(&s_skew, f, ev->t_us);
     if (f->type == PHAROS_FT_MGMT &&
         (f->subtype == PHAROS_ST_BEACON || f->subtype == PHAROS_ST_PROBE_RESP)) {
         const unsigned i = pc_table_admit(s_aps, s_last_us, &s_n_aps, CENSUS_MAX_AP,
@@ -961,6 +960,12 @@ static bool k_twin_display(struct pharos_lens_display *o)
         snprintf(o->advice, sizeof(o->advice), "%s",
                  "One radio with this name asks for less security than the "
                  "others. Do not join it while I listen longer.");
+    } else if (v.band == PT_BAND_TWIN_LIKELY && !(v.families & PT_FAM_POSTURE)) {
+        /* ...and the top band's sentence says it asks for LESS. A stranger
+         * called on the baseline asks for the same; say what is true. */
+        snprintf(o->advice, sizeof(o->advice), "%s",
+                 "One radio with this name is not one you adopted, and does "
+                 "not match the ones you did. Do not join it. Preserve the log.");
     } else {
         snprintf(o->advice, sizeof(o->advice), "%s", pt_band_advice(v.band));
     }

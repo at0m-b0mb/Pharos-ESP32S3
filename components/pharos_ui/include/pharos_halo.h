@@ -197,6 +197,7 @@ typedef enum {
     PH_PROP_HARVEST,  /* a padlock and its key being lifted              */
     PH_PROP_CHANGED,  /* an access point with a warning triangle         */
     PH_PROP_WHISPER,  /* a speaker and a tone nobody hears               */
+    PH_PROP_TAMPER,   /* forged frames at a network: an AP and a spanner */
     PH_PROP_SPAM,     /* Bluetooth spam: a phone buried in popups        */
     /* One per check that finds no one thing - a grade, a guard, a list, a
      * load, a direction - so its page has a picture too (see k_checks).
@@ -234,8 +235,31 @@ const char *ph_attack_advice(ph_prop_t kind);
  * has confirmed what was overheard. `src` is the watch that filed it. */
 bool ph_attack_interrupts(int conf, const char *src);
 
+/* A PRESS THAT ARRIVES WITH THE ALERT IS NOT FOR THE ALERT. True while the
+ * card has been up for less than PH_ALERT_GUARD_US: the caller drops any
+ * press it holds. */
+#define PH_ALERT_GUARD_US 700000ull
+bool ph_alert_swallows(uint64_t now_us, uint64_t alert_at_us);
+
+/* Which page of a card's text is showing `elapsed_ms` after the card went
+ * up. The pages used to turn on a clock running since boot, so a card could
+ * open on its second page or turn after half a second. */
+unsigned ph_card_page(uint32_t elapsed_ms, uint32_t page_ms, unsigned pages);
+
 /* What the card says once an attack has stopped. */
 const char *ph_attack_stopped(const char *src);
+
+/* THE CHECKS WHOSE ALARM IS AN ATTACK, AND THE PLAIN WORDS FOR EACH. NULL
+ * for a check that is not one (it finds devices, grades a place or draws a
+ * picture) and for anything that is not a check. Every check in the table
+ * answers one way or the other; the host suite holds it to that. */
+const char *ph_attack_say(const char *watch_id);
+
+/* WHICH CHIME A LIVE FACE EARNS: 0 none, 1 background (also none), 2 notice,
+ * 3 suspect, 4 alarm - the argument of pharos_audio_alert_for_band(). From
+ * the lens's own severity when its score is not a threat scale, from the
+ * score only when it is. */
+uint8_t ph_chime_band(const struct pharos_lens_display *d);
 
 /* THE ATTACK'S NAME, WITH ITS VICTIM. "Deauth: Home-WiFi ch6" when the
  * watch knows the network under attack, "Deauth: unnamed net ch6" when it
@@ -270,6 +294,43 @@ typedef struct {
 /* NULL for a lens that is a tool rather than a check (settings, the ring
  * editor, the trainers): those keep their own name and summary. */
 const ph_check_t *ph_check_of(const char *lens_id);
+
+/* ---- FOUR QUESTIONS, NOT SIXTEEN DOTS ---------------------------------
+ *
+ * A person asks four things of this device: is someone attacking the Wi-Fi,
+ * is something following me, is hacking gear nearby, how safe is this place.
+ * Every check answers exactly one of them (wifi.locate answers none: it is a
+ * tool you walk with). The front page shows one named light per question,
+ * lit by the worst of the checks behind it, and the family page a light
+ * opens lists those same checks - one table for both, so they cannot drift.
+ *
+ * Nothing is merged underneath. Each check keeps its own evidence, ceiling
+ * and tests, and a finding still names the check that raised it. This is
+ * only what the glass shows. */
+typedef enum {
+    PH_GROUP_ATTACK = 0, /* is someone attacking the Wi-Fi   */
+    PH_GROUP_FOLLOW,     /* is something following me        */
+    PH_GROUP_TOOLS,      /* is hacking gear nearby           */
+    PH_GROUP_PLACE,      /* how safe is this place           */
+    PH_GROUP_N,
+} ph_group_t;
+#define PH_GROUP_NONE 0xFFu
+/* What is behind a question, NULL-terminated, in the order its page lists
+ * them. Checks, and for THIS PLACE the report page. NULL past the last. */
+const char *const *ph_group_members(ph_group_t g);
+extern const char *const ph_group_attack[];
+extern const char *const ph_group_follow[];
+extern const char *const ph_group_tools[];
+extern const char *const ph_group_place[];
+/* Which question a lens is behind, or PH_GROUP_NONE. */
+uint8_t ph_group_of(const char *lens_id);
+/* The light's name on the ring: at most seven letters, which is what the
+ * ring holds (PD_RING_NAME_MAX). The page a light opens has its own title
+ * and caption, on the row of places in ui_state.inc. */
+const char *ph_group_light(ph_group_t g);
+/* The worse of two dot states (0 quiet, 1 noted, 2 finding, 3 alarm, 4 not
+ * listened yet, which is the least). Anything else counts as 4. */
+uint8_t ph_light_fold(uint8_t have, uint8_t add);
 unsigned ph_check_count(void);
 const ph_check_t *ph_check_at(unsigned i);
 
@@ -461,6 +522,62 @@ uint32_t ph_face_colour(ph_face_t f, const struct pharos_lens_display *d,
  * of the face, with the lamp turning among them. */
 #define PH_DOT_START  260
 #define PH_DOT_SWEEP  200
+
+/* ---- which way a page change went, and how its heading settles --------
+ *
+ * Every page change looked the same: the light goes out, the page is drawn
+ * in the dark, the light comes back. Going down into a page and coming back
+ * out of it were one blink, and nothing on the glass said which had just
+ * happened.
+ *
+ * The page cannot slide - a full frame is a tenth of a second of drawing -
+ * so its HEADING does, a short way, as the light comes up: from the left
+ * when you came back (the way a swipe right pushes things), from the right
+ * when you went deeper or on to the next place. Two or three labels on a
+ * black ground, which is a few milliseconds a frame.
+ *
+ * ph_travel() is which way: -1 back, +1 on, 0 nowhere. `before` and `after`
+ * are how deep the pages are below the home page; `along` is the direction
+ * of a move between two pages of the same depth (the row of places), or 0.
+ * ph_glide_at() is the heading's offset in pixels `t_ms` after the light
+ * starts to come back: PH_GLIDE_PX to begin with, on the side it comes
+ * from, easing out to exactly nothing at PH_GLIDE_MS and never past it. */
+#define PH_GLIDE_PX       18
+#define PH_GLIDE_MS       240u
+/* How long the heading waits, offset, on a page that arrives in the dark:
+ * about the time the dark lasts, so the movement is seen and not spent
+ * before the light is back. */
+#define PH_GLIDE_DARK_MS  90u
+int ph_travel(int before, int after, int along);
+int16_t ph_glide_at(int dir, uint32_t t_ms);
+
+/* ---- where the four question lights sit, and their names --------------
+ *
+ * The ring carries the four questions now (ph_group_t), each with its name
+ * written inside it, and four named lights are not spread like sixteen bare
+ * dots. Spread evenly, the end pair sat level with the verdict word and
+ * ATTACK and PLACE were written through the ends of "WORTH A LOOK"
+ * (photographed, 2026-12-22); pulled into a half circle, the middle pair's
+ * names sat where the keeper throws its arms when it cheers (measured over
+ * all 138 frames: the picture reaches 57 px either side of the middle up
+ * there, the whole width of its box).
+ *
+ * So they sit in two pairs, one on each shoulder of the keeper, at fixed
+ * bearings: nine and three o'clock, and fifty degrees either side of the
+ * top. A light never moves, whatever is armed - a question is always in the
+ * same place.
+ *
+ * A name is centred on its light's own bearing, PH_LIGHT_NAME_R out. One
+ * radius for all four. It is fixed by what a name must clear - its own
+ * light at the size of a listening one, the keeper's whole box, the verdict
+ * word, the edge of the glass - and test_halo.c asserts every one of those
+ * at the width the type scale allows a name, which is wider than it draws. */
+#define PH_LIGHT_DEG_0  270
+#define PH_LIGHT_DEG_1  310
+#define PH_LIGHT_DEG_2  410
+#define PH_LIGHT_DEG_3  450
+#define PH_LIGHT_NAME_R 126
+void ph_light_name_at(unsigned i, unsigned n, int16_t *dx, int16_t *dy);
 
 /* Is this bearing inside the gauge's opening? */
 bool ph_in_notch(float deg);
@@ -676,6 +793,94 @@ uint8_t ph_beam_opa(unsigned from, unsigned to, uint32_t t_ms);
  * Never under three degrees, or the brightest span vanishes mid-sweep. */
 uint8_t ph_beam_width(uint8_t full_deg, unsigned from, unsigned to,
                       uint32_t t_ms);
+
+/* ---- THE HOME RIM: FOUR ARCS, AND A TICK FOR EVERY ARMED CHECK ---------
+ *
+ * Four lights on a bare rim said four things and left the rest of the glass
+ * empty. The rim is the gauge's own track now, cut into one arc per
+ * question, and every armed check has a tick on its question's arc:
+ *
+ *   - a tick takes its OWN check's reading. One check that noted something
+ *     is one amber tick among green ones, not a whole amber light;
+ *   - the tick of the check that has the radio now is the long one, and the
+ *     beam points at it (ph_beam_between);
+ *   - a check that had its turn and could not hear is PH_TICK_DEAF, drawn
+ *     as a stub. It is never the colour of "looked and found nothing";
+ *   - pressing an arc opens its question (ph_arc_hit).
+ *
+ * Nothing is merged and nothing new is heard: this is only what is drawn.
+ *
+ * WHERE: an arc IS the gauge's track as a lens page draws it (PH_RING_R,
+ * PH_RING_W), and a tick is a lit bar across it. Every fitted line on the
+ * glass is already kept off that track (ph_box_clears_gauge), so neither
+ * can be written through. The arcs keep three degrees off the notch, which
+ * is the clock's.
+ *
+ * HOW HEAVY: the first drawing had a 4 px line and 5 px ticks, and rendered
+ * at the panel's size they were hairs - fifteen of them said less than the
+ * four dots they replaced. The arc is the track's full width and a tick is
+ * seven across, ten with the radio.
+ *
+ * Bearings are degrees clockwise from 12 o'clock and RUN ON past 360, from
+ * PH_ARC_LO_DEG over the top to PH_ARC_HI_DEG, so that going from any tick
+ * to any other never crosses the bottom of the glass. */
+#define PH_ARC_LO_DEG    228
+#define PH_ARC_HI_DEG    492
+/* Eight, so each arc is a whole sixty degrees: the panel draws an arc's
+ * ends on whole degrees, and a half would make the left unlike the right. */
+#define PH_ARC_GAP_DEG   8
+#define PH_ARC_W         PH_RING_W
+#define PH_TICK_R0       (PH_RING_R - PH_RING_W / 2)
+#define PH_TICK_R1       (PH_RING_R + PH_RING_W / 2)
+/* The tick with the radio reaches this far out and no further: the charge
+ * arc runs over the top of the glass from radius 220 (pharos_hud.c holds
+ * the two apart at build time). */
+#define PH_TICK_LIVE_R1  218
+#define PH_TICK_W        7
+#define PH_TICK_LIVE_W   10
+/* Every check the ring can hold has a tick: none is left off the rim. */
+#define PH_TICK_MAX      20
+/* A press this far in from the ticks still means the arc; a fingertip is
+ * wider than a tick is long. Further in is the page's own. */
+#define PH_ARC_HIT_R0    (PH_TICK_R0 - 16)
+
+typedef enum {
+    PH_TICK_QUIET = 0, /* looked, found nothing              */
+    PH_TICK_NOTED,     /* something worth knowing            */
+    PH_TICK_FINDING,   /* one real finding                   */
+    PH_TICK_ALARM,     /* act on this                        */
+    PH_TICK_WAITING,   /* armed, has not had its turn yet    */
+    PH_TICK_DEAF,      /* had its turn and could not hear    */
+    PH_TICK_N,
+} ph_tick_t;
+
+/* The piece of rim question g owns. lo < hi, both in PH_ARC_LO..HI_DEG.
+ * A question that is not one of the four gets lo == hi == 0. */
+void ph_arc_span(ph_group_t g, float *lo, float *hi);
+/* The bearing of tick k of n on question g's arc: n even cells, a tick in
+ * the middle of each. n == 0 or k >= n is answered as the nearest real tick
+ * (the arc's middle, the last tick) rather than a bearing off the arc. */
+float ph_tick_deg(ph_group_t g, unsigned k, unsigned n);
+/* What one check's tick says. `reported` is whether it has given a reading
+ * at all, `deaf` whether that reading was "I cannot hear", `level` the
+ * page's own 0..3 (quiet, noted, finding, alarm). A level that is none of
+ * those is no reading: it is never drawn as quiet. */
+uint8_t ph_tick_of(bool reported, bool deaf, uint8_t level);
+/* What a tick adds to its question's light (ph_light_fold): its level, or 4
+ * for one with no opinion - waiting and deaf alike. */
+uint8_t ph_tick_light(uint8_t tick);
+/* The ink of one tick: from radius r0 out to r1, w wide, round ends
+ * included. `grown` is how far the check holding the radio has grown into
+ * its long shape, 0 (at rest) to 255. A deaf check is a stub. */
+void ph_tick_bar(uint8_t tick, uint8_t grown, int16_t *r0, int16_t *r1,
+                 uint8_t *w);
+/* Which question a press at (dx, dy) from the middle of the glass is on,
+ * or -1. On the arc or outside it, to the edge of the glass; half a gap
+ * past an arc's end still counts, the notch never does. */
+int ph_arc_hit(int16_t dx, int16_t dy);
+/* The beam on its way from one bearing to another, eased, t_ms into the
+ * sweep. ph_beam_deg() is this between two dots. */
+float ph_beam_between(float from_deg, float to_deg, uint32_t t_ms);
 
 /* THE PING: a ring that leaves the listening watch's dot and fades.
  *
@@ -1102,6 +1307,14 @@ const char *ph_mood_name(ph_mood_t m);
 /* The widest a said line may be. Below the side dots the glass is wide, but
  * the beam sweeps the rim there; see test_the_keeper_fits_the_room. */
 #define PH_HOME_SAY_W   250
+/* THE LINES THAT SAY "TAP ME" ARE A PLACE TO TAP. The centre zone stops at
+ * +95 and the bottom strip starts at +134; the two lines under the verdict
+ * sit at +82 and +106, so "tap me to clear it" was drawn across a band where
+ * a tap did nothing in the middle and changed page at either end. This zone
+ * covers both lines and is the same press as the centre. */
+#define PH_HOME_SAY_ZONE_Y 100
+#define PH_HOME_SAY_ZONE_H  60
+#define PH_HOME_SAY_ZONE_W (PH_HOME_SAY_W + 10)
 
 /* THE DRAWER CARD: a 5/8-size picture high, then name, two lines of what
  * it does, its family and place in the list, and START at dy 130. */
@@ -1353,7 +1566,16 @@ void ph_pair_fit(int16_t column, const int16_t label_w[2],
  *
  * `was_drills` is the entry's mark before this note; `fresh` is true when
  * this note created the entry. */
-bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack);
+/*   an attack on ANOTHER the room's. `other_net` is true when the attack
+ *   network             names a network that is not one of the drill's
+ *                       (ph_attack_names_other_net) and the drill playing
+ *                       is one whose networks are all called DRILL-NET. */
+bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack,
+                   bool other_net);
+/* Does an attack's entry name a victim network that is not a drill's?
+ * "Deauth: Home-WiFi ch6" does; the drill's own, an unnamed network, and an
+ * attack with no victim in its name do not. */
+bool ph_attack_names_other_net(const char *name);
 
 /* THE CARD: the keeper high, then kind, name, when, and up to four lines
  * of what to do (wrapped at 26 characters, 24 px apart), then a hint. */

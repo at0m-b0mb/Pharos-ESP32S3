@@ -65,6 +65,12 @@ struct pharos_lens_display {
     uint8_t raw_score;/* what the evidence earned BEFORE the caps   */
     uint8_t ceiling;  /* the most this observation could have earned*/
     bool has_score;   /* false when the headline is not a score     */
+    /* THIS IS NOT A READING: THE LENS CANNOT HEAR. Set by
+     * pharos_lens_radio_down(). The face is drawn in the colour of something
+     * to notice; the ring files it as "no opinion", never as a finding - a
+     * receiver that would not restart used to reach the ring as an elevated
+     * state, which the front page reads as an attack under way. */
+    bool deaf;
 
     /* WHY it thinks so, drawn as labelled pips rather than as anonymous dots.
      * Bit i of `families` lights pip i; fam_label[i] names it and must point

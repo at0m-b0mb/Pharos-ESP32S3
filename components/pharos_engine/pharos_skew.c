@@ -73,8 +73,8 @@ static const psk_ap_t *find_const(const psk_engine_t *e, const uint8_t bssid[6])
 /* Slope of (tsf - local) against local, in parts per million.
  *
  * Uses the OLDEST and NEWEST buckets rather than a least-squares fit over all
- * of them. That is not laziness: each bucket already holds the minimum of its
- * second, so the endpoints are the two most reliable numbers available, and a
+ * of them. That is not laziness: each bucket already holds the least delayed
+ * sample of its seconds, so the endpoints are the two most reliable numbers available, and a
  * regression would pull them back toward the jittery middle. The span is what
  * buys the resolution, so the two furthest-apart points are exactly the ones
  * worth using.
@@ -118,7 +118,7 @@ static bool fit_ppm_ex(const psk_ap_t *a, int32_t *ppm, uint64_t *span_us,
         return false;
     }
 
-    const int64_t d_off = a->min_off[newest] - a->min_off[oldest];
+    const int64_t d_off = a->best_off[newest] - a->best_off[oldest];
     /* ppm = drift / elapsed * 1e6. Span is at least twenty seconds so this
      * cannot divide by zero.
      *
@@ -210,7 +210,7 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
             }
         }
         if (newest >= 0) {
-            const int64_t jump = off - a->min_off[newest];
+            const int64_t jump = off - a->best_off[newest];
             if (jump > PSK_JUMP_US || jump < -PSK_JUMP_US) {
                 /* A router rebooting jumps its clock too, so the jump alone
                  * accuses nobody: the samples start over, the baseline rate
@@ -229,7 +229,7 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
                     a->two_clocks = true;
                     a->returns = 2u;
                 }
-                a->left_off = a->min_off[newest];
+                a->left_off = a->best_off[newest];
                 a->left_us = local_us;
                 a->have_left = true;
                 memset(a->slot_used, 0, sizeof(a->slot_used));
@@ -239,18 +239,19 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
         }
     }
 
-    /* A new bucket takes the slot over; within one bucket the smallest offset
-     * wins. See the note in the header on why the minimum. */
+    /* A new bucket takes the slot over; within one bucket the LEAST DELAYED
+     * sample wins, which is the largest offset. See the header: "which end
+     * that is". */
     const uint64_t held = a->slot_local[idx] / (1000000ull * PSK_BUCKET_S);
     if (!a->slot_used[idx] || held != bucket) {
         a->slot_used[idx] = true;
         a->slot_local[idx] = local_us;
-        a->min_off[idx] = off;
+        a->best_off[idx] = off;
         if (a->slot_n < PSK_SLOTS) {
             a->slot_n++;
         }
-    } else if (off < a->min_off[idx]) {
-        a->min_off[idx] = off;
+    } else if (off > a->best_off[idx]) {
+        a->best_off[idx] = off;
         a->slot_local[idx] = local_us;
     }
 
@@ -298,6 +299,14 @@ void psk_observe(psk_engine_t *e, const uint8_t bssid[6], uint64_t tsf,
         a->change_from = a->base_ppm;
         a->change_to = a->cand_to;
     }
+}
+
+void psk_observe_frame(psk_engine_t *e, const pharos_ev_dot11_t *f, uint64_t local_us)
+{
+    if (!e || !f || f->type != PHAROS_FT_MGMT || f->subtype != PHAROS_ST_BEACON) {
+        return;
+    }
+    psk_observe(e, f->a3, f->tsf, local_us);
 }
 
 void psk_evaluate(const psk_engine_t *e, const uint8_t bssid[6],

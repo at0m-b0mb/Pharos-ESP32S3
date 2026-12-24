@@ -59,6 +59,20 @@ extern "C" {
 #define PW11_MAX_AUTH_SRCS 32
 #define PW11_AUTH_WINDOW_S  5
 
+/* WHAT IS NO LONGER NEWS IS NOT SAID.
+ *
+ * Bad channel switches, malformed frames and downgrades were counted from
+ * the moment a network was adopted and never came down: one corrupted frame
+ * was thirty points for as long as the guard stood. Each count now belongs
+ * to a run that ends this many seconds after its last frame; the next one
+ * after that is the first of a new count.
+ *
+ * A downgrade is a condition and not an event, and this suits it: it is
+ * said for as long as weaker beacons keep arriving, and stops a minute
+ * after they do. An owner who really did lower their own network's security
+ * releases the guard and adopts it again. */
+#define PW11_FORGET_S      60
+
 /* Evidence families. */
 #define PW11_FAM_CSA       (1u << 0)
 #define PW11_FAM_MALFORMED (1u << 1)
@@ -128,14 +142,16 @@ typedef struct {
     uint8_t addr[6];
     uint32_t sec;
     bool in_use;
+    bool sae;      /* sent a WPA3 commit in this window */
 } pw11_auth_src_t;
 
 /* Per-second auth counts for the window. */
 typedef struct {
     uint32_t sec;
-    uint16_t auths;
-    uint16_t sae_commits;
-    uint8_t distinct_sources;
+    uint16_t auths;            /* to the network, WPA3 commits left out   */
+    uint16_t sae_commits;      /* WPA3 commits to the network             */
+    uint16_t distinct_sources; /* senders of the first, new to the window */
+    uint16_t sae_sources;      /* senders of the second                   */
 } pw11_auth_slot_t;
 
 typedef struct {
@@ -150,6 +166,9 @@ typedef struct {
     uint16_t sae_total;
     uint16_t downgrade_total;
     uint8_t  downgrade_bssid[6];
+    uint64_t csa_bad_us;    /* when each count last grew: PW11_FORGET_S */
+    uint64_t malformed_us;
+    uint64_t downgrade_us;
 
     uint64_t first_us;
     uint64_t last_us;

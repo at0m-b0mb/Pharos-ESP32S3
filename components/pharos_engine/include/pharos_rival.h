@@ -288,8 +288,9 @@ typedef enum {
  * that holds on a turn can fail in the background.
  *
  * What it costs is said plainly: in the background a slow flood is called
- * within about twenty seconds instead of four, and is let go about as much
- * later. The lens tells the engine how much it is hearing (prv_hearing); an
+ * within about twenty seconds instead of four. It used to be let go about
+ * as much later as well, and that was a fault of its own: see
+ * PRV_LET_GO_US. The lens tells the engine how much it is hearing (prv_hearing); an
  * engine that is never told runs on the wall clock exactly as before.
  *
  * The clock never runs slower than PRV_HEAR_MIN: below that the windows
@@ -357,6 +358,121 @@ typedef enum {
  * one wait, on a clock of its own: a crowd that wears hints out has not
  * made a real lead wait a second longer. */
 #define PRV_HINT_ADDRS      4
+
+/* ---- LETTING GO ON THE WORLD'S CLOCK -----------------------------------
+ *
+ * Heard time is the right clock for COLLECTING evidence and the wrong one
+ * for noticing that it has stopped. Four seconds of evidence overheard
+ * through a quarter of a scan is seventeen on the wall, and it is as long
+ * again in draining: found by the owner on the device, 2026-12-23, spam that
+ * had stopped went on being IN USE for most of a minute, with the ring's
+ * clock of hostile advertisements still being wound, and a second run
+ * started inside that minute was the first one, still going on, already
+ * told. Played at a desk: a pause under ten seconds never announced, twenty
+ * seconds one time in four, forty-five and over always.
+ *
+ * An attack does not stop being heard a little. Its advertisements are of a
+ * kind no settled room sends - an address nobody has heard before, or one
+ * address changing what it claims to be: a TELL, the same two acts a hint is
+ * made of - and through a tenth of the air a tool that sends twenty a second
+ * is still heard twice a second. So while the engine is only overhearing, a
+ * finding that tells have been feeding is over once PRV_LET_GO_US of
+ * LISTENING has passed without two of them. The windows are emptied then, as
+ * a turn empties them: what they hold is an echo, and an echo with one
+ * stranger added to it must not be a lead.
+ *
+ * LISTENING, not the wall: the clock prv_listen() advances, which stops
+ * while nothing is scanning. A gap in hearing is not an ending (the radio
+ * was elsewhere); silence heard with the scan open is.
+ *
+ * What it leaves alone, said plainly:
+ *   - A finding on the lens's own turn, in effect: its windows are already
+ *     wall time and have emptied before eight seconds are up.
+ *   - One address hammering one payload (PRV_SPAM_PAIR_RATE). It draws no
+ *     new address and changes nothing, so it has no tell; it is let go as
+ *     before, by the windows.
+ *   - A concourse, where strangers arrive all the time: tells never stop,
+ *     so nothing is let go early. Not worse than it was.
+ *   - An engine never told that it is listening. Nothing changes for it.
+ *
+ * Eight seconds: a tool heard twice a second leaves a gap that long about
+ * once in ten million; one heard once a second, once in three thousand. */
+#define PRV_LET_GO_US 8000000ull /* listening time, which is wall time */
+
+/* ---- A LEAD THE ROOM HAS NOT WORN OUT ----------------------------------
+ *
+ * A lead that a look does not bear out makes the next one wait, and that is
+ * what keeps a crowd from costing a look every few seconds. But it made
+ * EVERY lead wait, and a crowd raises leads all day: in a concourse eight
+ * minutes old the wait had grown to minutes, real spam raised a lead inside
+ * it and waited with the rest. Twenty seconds of it at twenty prompts a
+ * second was called 4 times in 12; forty seconds, 7 in 12, twenty-one
+ * seconds in.
+ *
+ * The two leads were not alike. The crowd's had three accessory models in
+ * its window, the three it had had all morning. The spam's had sixteen. No
+ * other count told them apart - addresses, new ones a second, how many sat
+ * at one signal level all overlap, because people walking through are
+ * address churn by every count there is - but what a room is WEARING is a
+ * fact about the room, steady from minute to minute, and a tool that
+ * rotates its payload cannot help adding to it.
+ *
+ * So the engine keeps what the room wears: the most pairing models its
+ * windows showed in the last window it overheard, or on the last look
+ * that found nothing, whichever is the later. A lead with PRV_KEEN_MODELS
+ * more than what the room wears is KEEN, and a keen lead does not wait for
+ * the crowd's lead to be forgiven.
+ *
+ * It is still only a lead. It asks; the turn judges, as ever.
+ *
+ * What the room wears is learned from two places and not from a third:
+ *   - windows nobody had cause to doubt: a judgement that was not keen;
+ *   - a look that found nothing: what its own windows showed is the room,
+ *     seen properly, with nothing wrong in it;
+ *   - NOT from a keen lead that is free to ask. If the look it is sent
+ *     after comes too late, what it showed must not become the room: the
+ *     next run would be no news, and start, stop, start again is where all
+ *     of this began.
+ *
+ * And it has a wait of its own, for the crowd that really is varied, or
+ * has just arrived: a keen look that finds nothing makes the next keen
+ * lead wait PRV_KEEN_GAP_US, doubling. Inside that wait what the windows
+ * show IS learned, since a look has just said it is only the room; so a
+ * varied crowd costs a look or two and is then known.
+ *
+ * The first wait is shorter than a window of the room on purpose. A window
+ * is PRV_SPAM_WINDOW_US of HEARD time, seventeen seconds on the wall at a
+ * quarter of a scan, and one begins again at the end of every look: so a
+ * keen lead still there after fifteen seconds gets its second look before
+ * what it shows can be taken for the room. A missed run followed by the
+ * real one is caught by that; a varied crowd pays for it once.
+ *
+ * Tried and taken out, because no room that could be built showed any
+ * difference: holding the room's windows shut for a while after an attack
+ * is let go, so that its remains are not learned (in 216 runs of start,
+ * stop, start in three crowds the second run was announced exactly as
+ * often with it as without); and remembering the last four windows of the
+ * room, not the last one (crowds of 3 to 24 kinds of accessory, and every
+ * kind of spam in them: the same looks and the same calls, run for run);
+ * and forgetting the room on prv_new_room(). A window closes seventeen
+ * seconds after arriving anywhere, which is forgetting enough; and until
+ * it does, somebody who walks INTO an attack is better served by what the
+ * last room wore than by nothing.
+ *
+ * Tried and put back, because a room did show the difference: leaving a
+ * look that found nothing out of what the room wears. A crowd that turns
+ * varied then costs two looks, not one, and on a passing train, where a
+ * look is sometimes wrong (an older fault), three times the false alarms.
+ *
+ * What it does not do, said plainly:
+ *   - Spam that repeats ONE model from many addresses adds one model to
+ *     the room, and names with no pairing payload add none. Neither is
+ *     keen; both wait as before.
+ *   - A room wearing thirteen kinds or more leaves no space above it: the
+ *     table holds sixteen. Nothing is keen there.
+ *   - A quiet room has no wait to skip. Nothing changes in it. */
+#define PRV_KEEN_MODELS      3
+#define PRV_KEEN_GAP_US 15000000ull /* after a keen look that found nothing */
 #define PRV_HINT_WINDOW_US  5000000ull /* wall time */
 #define PRV_HINT_GAP_US   180000000ull /* after a wrong one; doubles */
 #define PRV_HINT_SLOTS     12
@@ -554,6 +670,21 @@ typedef enum {
  * honest trade: with address randomisation a passive listener CANNOT count
  * them, and reporting "Flipper Zero, 24 addresses" is far less wrong than
  * reporting twenty-four Flippers. */
+/* HOW MANY UNITS OF ONE KIND CAN TAKE TURNS BEFORE IT READS AS ROTATION.
+ *
+ * Over Bluetooth a kind is one row, and `addresses` counts every address
+ * not among the last few heard. The last few were four, kept in a ring
+ * that forgot in the wrong order: five people with the same tool on one
+ * table pushed each other out of it in turn, and five fixed addresses were
+ * counted as a new address on almost every advertisement - 378 in thirty
+ * seconds. Twelve, and the one heard longest ago is the one forgotten, so
+ * a unit that keeps speaking keeps its place.
+ *
+ * Past twelve units of one kind in range at once the count runs high
+ * again. A rotation is not affected either way: an address used once is
+ * counted once whatever the size of this. */
+#define PRV_RECENT 12u
+
 typedef struct {
     uint8_t addr[6];   /* the most-heard address for this kind */
     prv_kind_t kind;
@@ -561,9 +692,10 @@ typedef struct {
     int8_t best_rssi;
     uint32_t sightings;
     uint16_t addresses; /* distinct addresses this kind was heard from */
-    /* The last few addresses, so two fixed-address units of one kind
-     * alternating in the air do not count as a rotation on every frame. */
-    uint8_t recent[4][6];
+    /* The last few addresses (as hashes, most recent first), so several
+     * fixed-address units of one kind taking turns in the air do not count
+     * as a rotation on every frame. See PRV_RECENT. */
+    uint32_t recent_h[PRV_RECENT];
     uint8_t recent_n;
     uint64_t first_us, last_us;
     uint64_t last_listen_us; /* the listen clock when last heard */
@@ -703,11 +835,33 @@ typedef struct {
     uint64_t pair_floor_us;
     uint64_t active_us; /* wall clock: see prv_verdict_t::active_us */
 
+    /* See PRV_LET_GO_US. The last two tells on the LISTEN clock, newest
+     * first, and the newest on the wall; tell_n saturates at two. tell_fed:
+     * the finding now standing was seen with tells arriving. */
+    uint64_t tell_listen_us[2];
+    uint64_t tell_wall_us;
+    uint8_t tell_n;
+    bool tell_fed;
+
     /* See PRV_HINT_ADDRS. All on the wall clock. */
     uint64_t hint_t[PRV_HINT_SLOTS];
     int8_t hint_rssi[PRV_HINT_SLOTS];
     uint8_t hint_i;
     bool turn_hinted;     /* this turn was asked for by a hint only   */
+    /* See PRV_KEEN_MODELS. What the room wears: the most pairing models
+     * in the last window closed, and in the window still open. */
+    uint8_t room_wears;
+    /* Nothing is keen until a first window has closed. A keen look wasted
+     * in the first seconds is paid for ten minutes later: the wait it
+     * earns doubles, and is not forgiven sooner than that. */
+    bool room_known;
+    uint8_t turn_models;  /* the most this look's own windows have shown */
+    uint8_t room_now;
+    bool room_open;       /* a window is open, begun at room_h_us        */
+    uint64_t room_h_us;   /* hearing clock: when the open window began   */
+    uint64_t keen_us;     /* when a keen lead last asked                 */
+    uint64_t keen_gap_us; /* ...and how long the next one waits          */
+    bool turn_keen;       /* this turn was asked for by a keen lead      */
     uint64_t hint_us;     /* when a hint was last in view             */
     uint64_t hint_gap_us; /* how long after a turn before the next    */
 
@@ -763,10 +917,12 @@ typedef struct {
     /* Of pair_models, the ones whose sender did what no accessory does:
      * the number the diversity test is made on. See PRV_SPAM_MODELS. */
     uint8_t pair_fakes;
-    /* When the windows last showed a tool being USED, on the wall clock; 0
-     * for never. A lead does not count: only what a turn has called, and
-     * what is overheard of it since. The ring ends an attack by this going
-     * quiet, and only an attack that has ended can begin again. */
+    /* When a tool was last heard being USED, on the wall clock; 0 for
+     * never. A lead does not count: only what a turn has called, and what is
+     * overheard of it since. The ring ends an attack by this going quiet,
+     * and only an attack that has ended can begin again - so it is when the
+     * last advertisement of the attack was HEARD where that is known (see
+     * PRV_LET_GO_US), and not the last moment the windows still held it. */
     uint64_t active_us;
 } prv_verdict_t;
 

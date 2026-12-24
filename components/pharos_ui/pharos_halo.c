@@ -409,6 +409,7 @@ ph_prop_t ph_prop_of(unsigned cat, const char *name)
          * noted before the change is still an entry. */
         if (has_word(name, "tracking tone", "Whisper") ||
             has_word(name, "inaudible", "Inaudible")) return PH_PROP_WHISPER;
+        if (has_word(name, "tampered", "Tamper"))   return PH_PROP_TAMPER;
         if (has_word(name, "Bluetooth", "bluetooth")) return PH_PROP_SPAM;
         if (has_word(name, "radio", "Radio"))       return PH_PROP_TOOLBOX;
         return PH_PROP_ATTACK;
@@ -898,11 +899,57 @@ static float dot_deg(unsigned i, unsigned n)
      * which is where the lower row of counters is. See PH_DOT_SWEEP - they
      * span 200 degrees centred on the top now, which leaves the whole lower
      * third of the rim to the content that lives there. */
+    /* THE FOUR QUESTIONS HAVE PLACES OF THEIR OWN: two on each shoulder
+     * of the keeper, where their names clear it and the verdict word. See
+     * PH_LIGHT_DEG_0 in pharos_halo.h. Every other count keeps the even
+     * spread below, which is what a ring of bare dots wants. */
+    if (n == (unsigned)PH_GROUP_N) {
+        static const float k_light_deg[PH_GROUP_N] = {
+            (float)PH_LIGHT_DEG_0, (float)PH_LIGHT_DEG_1,
+            (float)PH_LIGHT_DEG_2, (float)PH_LIGHT_DEG_3 };
+        return k_light_deg[i < (unsigned)PH_GROUP_N ? i : 0u];
+    }
     if (n <= 1) {
         return (float)PH_DOT_START + (float)PH_DOT_SWEEP / 2.0f; /* top */
     }
     return (float)PH_DOT_START +
            (float)PH_DOT_SWEEP * (float)i / (float)(n - 1);
+}
+
+int ph_travel(int before, int after, int along)
+{
+    if (after < before) {
+        return -1;
+    }
+    if (after > before) {
+        return 1;
+    }
+    return along < 0 ? -1 : along > 0 ? 1 : 0;
+}
+
+int16_t ph_glide_at(int dir, uint32_t t_ms)
+{
+    if (dir == 0 || t_ms >= PH_GLIDE_MS) {
+        return 0;
+    }
+    /* Ease out, cubic: (1 - t)^3 of the distance is still to go. Fast
+     * while the light is low, slow as it settles. Whole numbers only. */
+    const int32_t left = (int32_t)(PH_GLIDE_MS - t_ms) * 1000 / (int32_t)PH_GLIDE_MS;
+    const int32_t k = left * left / 1000 * left / 1000; /* 0..1000 */
+    const int32_t px = ((int32_t)PH_GLIDE_PX * k + 500) / 1000;
+    /* Back comes from the left, on comes from the right. */
+    return (int16_t)(dir < 0 ? -px : px);
+}
+
+void ph_light_name_at(unsigned i, unsigned n, int16_t *dx, int16_t *dy)
+{
+    const pr_point_t p = pr_polar(PH_LIGHT_NAME_R, dot_deg(i < n ? i : 0u, n));
+    if (dx) {
+        *dx = (int16_t)(p.x - PR_CX);
+    }
+    if (dy) {
+        *dy = (int16_t)(p.y - PR_CY);
+    }
 }
 
 float ph_beam_deg(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
@@ -916,18 +963,8 @@ float ph_beam_deg(unsigned from, unsigned to, unsigned n, uint32_t t_ms)
     if (to >= n) {
         to = 0;
     }
-    const float a = dot_deg(from, n), b = dot_deg(to, n);
-    if (from == to || t_ms >= PH_BEAM_SWEEP_MS) {
-        return b;
-    }
-    /* Ease in-out over the sweep, in fixed point - this runs every UI tick
-     * and the device has no FPU worth spending here. The curve is the
-     * standard smoothstep 3t^2 - 2t^3, which starts and ends at zero
-     * velocity: the beam leaves one watch and arrives at the next without a
-     * visible jerk at either end. */
-    const int32_t t = (int32_t)t_ms * 1000 / (int32_t)PH_BEAM_SWEEP_MS;
-    const int32_t e = (3 * t * t / 1000 - 2 * t * t / 1000 * t / 1000);
-    return a + (b - a) * (float)e / 1000.0f;
+    /* One easing for the ring of dots and for the rim of ticks. */
+    return ph_beam_between(dot_deg(from, n), dot_deg(to, n), t_ms);
 }
 
 uint8_t ph_beam_opa(unsigned from, unsigned to, uint32_t t_ms)
@@ -1644,7 +1681,7 @@ const char *ph_todo_for(int cat)
     case PCAT_ATTACK:  return "stay off Wi-Fi here";
     case PCAT_TRACKER: return "check bags and coat";
     case PCAT_CAMERA:  return "you may be recorded";
-    case PCAT_DRONE:   return "a drone is overhead";
+    case PCAT_DRONE:   return "a drone may be near";
     case PCAT_TOOL:    return "keep your phone locked";
     case PCAT_LEAK:    return "a phone is oversharing";
     default:           return "worth a closer look";
@@ -1979,10 +2016,32 @@ void ph_pair_fit(int16_t column, const int16_t label_w[2],
     out->label_w = (int16_t)lw;
 }
 
-bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack)
+bool ph_attack_names_other_net(const char *name)
+{
+    if (!name) {
+        return false;
+    }
+    const char *victim = NULL;
+    if (strncmp(name, "Deauth: ", 8) == 0) {
+        victim = name + 8;
+    } else if (strncmp(name, "Twin: ", 6) == 0) {
+        victim = name + 6;
+    }
+    if (!victim || !victim[0]) {
+        return false;
+    }
+    return strncmp(victim, "DRILL-NET", 9) != 0 &&
+           strncmp(victim, "unnamed net", 11) != 0;
+}
+
+bool ph_drill_owns(bool in_drill, bool was_drills, bool fresh, bool attack,
+                   bool other_net)
 {
     if (!in_drill) {
         return false;
+    }
+    if (attack && other_net) {
+        return false; /* somebody's real network: never the drill's */
     }
     if (attack || fresh) {
         return true;
@@ -2020,8 +2079,10 @@ const char *ph_explain_for(int cat)
         return "A surveillance camera or sensor is fixed to this place. "
                "Assume you are recorded.";
     case PCAT_DRONE:
-        return "A drone is broadcasting Remote ID nearby. It may be "
-               "filming; its pilot is close.";
+        /* Found by the maker of its radio (pharos_catalogue.c): it may
+         * be the aircraft or the controller, in the air or in a bag. */
+        return "A radio from a drone maker is near: the drone or its "
+               "controller. It may film, and its pilot is close.";
     case PCAT_TOOL:
         return "Someone nearby carries hacking gear. Lock your phone, and "
                "turn Bluetooth off if unsure.";
@@ -2120,6 +2181,9 @@ const char *ph_attack_advice(ph_prop_t kind)
     case PH_PROP_WHISPER:
         return "A tone you cannot hear is playing, the kind used to track "
                "phones. Close apps using the mic.";
+    case PH_PROP_TAMPER:
+        return "Someone is sending forged frames at a network here. If it "
+               "is yours, use a cable or mobile data.";
     case PH_PROP_SPAM:
         return "Phones here are being sent fake Bluetooth popups. Turn "
                "Bluetooth off and accept nothing.";
@@ -2152,6 +2216,9 @@ static const ph_check_t k_checks[] = {
     { "wifi.harvest", "Password grab",
       "I look for someone collecting Wi-Fi sign-ins to crack them later.",
       PH_PROP_HARVEST },
+    { "wifi.tamper", "Network tampering",
+      "I look for forged and broken frames aimed at any network near you.",
+      PH_PROP_TAMPER },
     { "wifi.sentinel", "What changed here",
       "I compare this place with the last time you swept it.",
       PH_PROP_CHANGED },
@@ -2183,6 +2250,197 @@ static const ph_check_t k_checks[] = {
       "Walk with me toward a flagged radio: hotter, colder, here.",
       PH_PROP_LOCATE },
 };
+
+const char *const ph_group_attack[] = {
+    "wifi.watch", "wifi.twin", "wifi.karma", "wifi.mirage", "wifi.harvest",
+    "wifi.tamper", "wifi.ward", "wifi.squall", NULL };
+const char *const ph_group_follow[] = { "ble.vigil", "mic.whisper", NULL };
+const char *const ph_group_tools[] = { "rf.rival", NULL };
+const char *const ph_group_place[] = {
+    "wifi.census", "wifi.sentinel", "net.roster", "wifi.probe",
+    "wifi.spectrum", "sys.survey", NULL };
+
+static const struct {
+    const char *const *members;
+    const char *light;
+} k_groups[PH_GROUP_N] = {
+    [PH_GROUP_ATTACK] = { ph_group_attack, "ATTACK" },
+    [PH_GROUP_FOLLOW] = { ph_group_follow, "FOLLOW" },
+    [PH_GROUP_TOOLS]  = { ph_group_tools,  "TOOLS" },
+    [PH_GROUP_PLACE]  = { ph_group_place,  "PLACE" },
+};
+
+const char *const *ph_group_members(ph_group_t g)
+{
+    return (unsigned)g < PH_GROUP_N ? k_groups[g].members : NULL;
+}
+
+uint8_t ph_group_of(const char *lens_id)
+{
+    if (!lens_id) {
+        return PH_GROUP_NONE;
+    }
+    for (unsigned g = 0; g < PH_GROUP_N; g++) {
+        for (unsigned k = 0; k_groups[g].members[k]; k++) {
+            if (strcmp(k_groups[g].members[k], lens_id) == 0) {
+                return (uint8_t)g;
+            }
+        }
+    }
+    return PH_GROUP_NONE;
+}
+
+const char *ph_group_light(ph_group_t g)
+{
+    return (unsigned)g < PH_GROUP_N ? k_groups[g].light : "";
+}
+
+uint8_t ph_light_fold(uint8_t have, uint8_t add)
+{
+    /* 4 (not listened yet) is the least; then 0, 1, 2, 3. */
+    const int a = have > 4u ? -1 : have == 4u ? -1 : (int)have;
+    const int b = add > 4u ? -1 : add == 4u ? -1 : (int)add;
+    const int w = a > b ? a : b;
+    return w < 0 ? 4u : (uint8_t)w;
+}
+
+/* ---- the home rim: four arcs, a tick for every armed check ------------ */
+
+void ph_arc_span(ph_group_t g, float *lo, float *hi)
+{
+    float a = 0.0f, b = 0.0f;
+    if ((unsigned)g < (unsigned)PH_GROUP_N) {
+        /* Four equal arcs between the two edges kept off the notch, with a
+         * gap between neighbours. Worked from the two ends, so the left
+         * half is the mirror of the right whatever the constants become. */
+        const float len = ((float)(PH_ARC_HI_DEG - PH_ARC_LO_DEG) -
+                           (float)PH_ARC_GAP_DEG * (float)(PH_GROUP_N - 1)) /
+                          (float)PH_GROUP_N;
+        a = (float)PH_ARC_LO_DEG + (len + (float)PH_ARC_GAP_DEG) * (float)g;
+        b = a + len;
+    }
+    if (lo) {
+        *lo = a;
+    }
+    if (hi) {
+        *hi = b;
+    }
+}
+
+float ph_tick_deg(ph_group_t g, unsigned k, unsigned n)
+{
+    if ((unsigned)g >= (unsigned)PH_GROUP_N) {
+        return 360.0f; /* the top: on the rim, and nobody's clock */
+    }
+    float lo, hi;
+    ph_arc_span(g, &lo, &hi);
+    if (n == 0u) {
+        n = 1u;
+    }
+    if (k >= n) {
+        k = n - 1u;
+    }
+    /* n cells, a tick in the middle of each: the first and last stand half
+     * a cell in from the arc's ends, so two arcs' ticks never meet across
+     * the gap between them. */
+    return lo + (hi - lo) * ((float)k + 0.5f) / (float)n;
+}
+
+uint8_t ph_tick_of(bool reported, bool deaf, uint8_t level)
+{
+    if (!reported) {
+        return PH_TICK_WAITING;
+    }
+    /* DEAF IS ASKED BEFORE THE LEVEL, AND THAT ORDER IS THE RULE.
+     *
+     * A check that could not hear is filed by the ring as "no opinion", and
+     * every reader that turns the ring's states into the page's four levels
+     * turns "no opinion" into nought - the level of looked-and-found-
+     * nothing. So the level that arrives with a deaf check is not to be
+     * believed, and is not looked at. */
+    if (deaf) {
+        return PH_TICK_DEAF;
+    }
+    if (level > (uint8_t)PH_TICK_ALARM) {
+        return PH_TICK_WAITING; /* not a level: no reading, never quiet */
+    }
+    return level;
+}
+
+uint8_t ph_tick_light(uint8_t tick)
+{
+    return tick <= (uint8_t)PH_TICK_ALARM ? tick : 4u;
+}
+
+void ph_tick_bar(uint8_t tick, uint8_t grown, int16_t *r0, int16_t *r1,
+                 uint8_t *w)
+{
+    const bool stub = (tick == (uint8_t)PH_TICK_DEAF);
+    /* A deaf check is half a tick, and grows half as far with the radio:
+     * it is never as long as one that is hearing. */
+    const int rest = stub ? (PH_TICK_R0 + (PH_TICK_R1 - PH_TICK_R0) / 2) : PH_TICK_R1;
+    const int reach = stub ? (PH_TICK_LIVE_R1 - PH_TICK_R1) / 2
+                           : (PH_TICK_LIVE_R1 - PH_TICK_R1);
+    const int end = rest + reach * (int)grown / 255;
+    int wide = PH_TICK_W + (PH_TICK_LIVE_W - PH_TICK_W) * (int)grown / 255;
+    /* NEVER WIDER THAN IT IS LONG. A round-ended line reaches half its
+     * width past each of its points, so a bar as wide as it is long has no
+     * line left to draw between them - and one wider would be drawn past
+     * its own inner end, toward the words. The stub is the one that would. */
+    if (wide > end - PH_TICK_R0 - 1) {
+        wide = end - PH_TICK_R0 - 1;
+    }
+    if (r0) {
+        *r0 = (int16_t)PH_TICK_R0; /* inward is where the words are */
+    }
+    if (r1) {
+        *r1 = (int16_t)end;
+    }
+    if (w) {
+        *w = (uint8_t)wide;
+    }
+}
+
+int ph_arc_hit(int16_t dx, int16_t dy)
+{
+    const float r = sqrtf((float)dx * (float)dx + (float)dy * (float)dy);
+    if (r < (float)PH_ARC_HIT_R0) {
+        return -1;
+    }
+    /* Clockwise from 12 o'clock, then run on past 360 the way the arcs do:
+     * everything left of straight down is the far side of the top. */
+    float b = atan2f((float)dx, -(float)dy) * 57.29578f;
+    if (ph_in_notch(b)) {
+        return -1; /* the clock's, however near an arc's end */
+    }
+    if (b < 180.0f) {
+        b += 360.0f;
+    }
+    const float slop = (float)PH_ARC_GAP_DEG / 2.0f;
+    for (unsigned g = 0; g < (unsigned)PH_GROUP_N; g++) {
+        float lo, hi;
+        ph_arc_span((ph_group_t)g, &lo, &hi);
+        if (b >= lo - slop && b < hi + slop) {
+            return (int)g;
+        }
+    }
+    return -1;
+}
+
+float ph_beam_between(float from_deg, float to_deg, uint32_t t_ms)
+{
+    if (from_deg == to_deg || t_ms >= PH_BEAM_SWEEP_MS) {
+        return to_deg;
+    }
+    /* Ease in-out over the sweep, in fixed point - this runs every UI tick
+     * and the device has no FPU worth spending here. The curve is the
+     * standard smoothstep 3t^2 - 2t^3, which starts and ends at zero
+     * velocity: the beam leaves one watch and arrives at the next without a
+     * visible jerk at either end. */
+    const int32_t t = (int32_t)t_ms * 1000 / (int32_t)PH_BEAM_SWEEP_MS;
+    const int32_t e = (3 * t * t / 1000 - 2 * t * t / 1000 * t / 1000);
+    return from_deg + (to_deg - from_deg) * (float)e / 1000.0f;
+}
 
 unsigned ph_check_count(void)
 {
@@ -2546,9 +2804,89 @@ bool ph_attack_interrupts(int conf, const char *src)
 
 const char *ph_attack_stopped(const char *src)
 {
+    /* In the attack's own terms: three of them are not about a network. */
+    if (src && strcmp(src, "mic.whisper") == 0) {
+        return "The tone has stopped. It may come back. Tap me to clear.";
+    }
+    if (src && strcmp(src, "wifi.squall") == 0) {
+        return "The jamming has stopped. It may come back. Tap me to clear.";
+    }
+    if (src && strcmp(src, "wifi.sentinel") == 0) {
+        return "This place is back to what I learned. Tap me to clear.";
+    }
     return is_bluetooth_spam(src)
         ? "The attack has stopped. It may come back, so keep Bluetooth "
           "off a while. Tap me to clear."
         : "The attack has stopped. It may come back, so stay "
           "off this network a while. Tap me to clear.";
+}
+
+bool ph_alert_swallows(uint64_t now_us, uint64_t alert_at_us)
+{
+    return alert_at_us && now_us >= alert_at_us &&
+           now_us - alert_at_us < PH_ALERT_GUARD_US;
+}
+
+unsigned ph_card_page(uint32_t elapsed_ms, uint32_t page_ms, unsigned pages)
+{
+    if (pages < 2u || !page_ms) {
+        return 0;
+    }
+    return (unsigned)((elapsed_ms / page_ms) % pages);
+}
+
+const char *ph_attack_say(const char *watch_id)
+{
+    static const struct { const char *id; const char *say; } k_attack[] = {
+        { "wifi.watch",    "someone is deauthing" },
+        { "wifi.mirage",   "fake networks flooding" },
+        { "wifi.karma",    "a radio answering all" },
+        { "wifi.twin",     "an evil twin" },
+        { "wifi.squall",   "the band is jammed" },
+        { "wifi.harvest",  "handshakes being taken" },
+        /* Forged or broken frames at one network, whichever network. */
+        { "wifi.tamper",   "a network tampered with" },
+        { "wifi.sentinel", "this site has changed" },
+        { "rf.rival",      "Bluetooth spam" },
+        { "mic.whisper",   "a silent tracking tone" },
+        /* The one network you asked to be guarded. It was missing, so its
+         * alarm never left the ring. */
+        { "wifi.ward",     "attack on your network" },
+    };
+    if (!watch_id) {
+        return NULL;
+    }
+    for (unsigned i = 0; i < sizeof(k_attack) / sizeof(k_attack[0]); i++) {
+        if (strcmp(watch_id, k_attack[i].id) == 0) {
+            return k_attack[i].say;
+        }
+    }
+    return NULL;
+}
+
+uint8_t ph_chime_band(const struct pharos_lens_display *d)
+{
+    if (!d || d->deaf) {
+        return 0;
+    }
+    if (d->has_alert) {
+        /* The lens's own ring severity: noted is not a sound, elevated is
+         * the two rising notes, alarm is the alarm. */
+        switch (d->alert) {
+        case 3:  return 4;
+        case 2:  return 3;
+        case 1:  return 1;
+        default: return 0;
+        }
+    }
+    if (!d->has_score) {
+        return 0;
+    }
+    /* The thresholds the face colours by, so what is heard and what is
+     * seen cannot disagree. */
+    if (d->score >= 75) return 4;
+    if (d->score >= 60) return 3;
+    if (d->score >= 40) return 2;
+    if (d->score >= 20) return 1;
+    return 0;
 }

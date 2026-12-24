@@ -313,8 +313,144 @@ static void test_skew_a_synchronised_clone_is_still_caught(void)
     CHECK(v.changed, "a second crystal under the same clock is still found");
 }
 
+/* What reception through a busy receiver looks like: every frame is stamped
+ * late, by a little most of the time and by milliseconds now and then
+ * (another task had the processor). Never early. */
+static uint32_t skew_rng(uint32_t *s)
+{
+    *s ^= *s << 13;
+    *s ^= *s >> 17;
+    *s ^= *s << 5;
+    return *s;
+}
+
+static uint64_t feed_busy(psk_engine_t *e, const uint8_t bssid[6], uint64_t t0, unsigned secs,
+                          int ppm, uint64_t *tsf_io, uint32_t *rng)
+{
+    uint64_t local = t0;
+    uint64_t tsf = *tsf_io;
+    for (unsigned s = 0; s < secs; s++) {
+        for (unsigned k = 0; k < 10u; k++) {
+            uint64_t late = 150u + skew_rng(rng) % 200u;
+            if (skew_rng(rng) % 100u < 4u) {
+                late += 1000u + skew_rng(rng) % 5000u;
+            }
+            psk_observe(e, bssid, tsf, local + late);
+            local += 100000ull;
+            tsf += 100000ull + (uint64_t)(100000ll * ppm / 1000000);
+        }
+    }
+    *tsf_io = tsf;
+    return local;
+}
+
+/* THE WRONG END OF THE BUCKET, found reading the engine 2026-12-23. The
+ * header argues for keeping the sample that was delayed LEAST. The offset
+ * is (their clock) minus (ours), and a late stamp makes ours larger - so
+ * the least delayed sample is the LARGEST offset, and the engine kept the
+ * smallest: the most delayed frame in every bucket. One stall of a few
+ * milliseconds at either end of the window is a hundred parts per million
+ * that no crystal produced. */
+static void test_skew_fix_the_least_delayed_sample(void)
+{
+    banner("skew: a busy receiver does not change anybody's crystal");
+    psk_engine_t e;
+    uint8_t ap[6];
+    mk(ap, 0x21);
+    unsigned accused = 0, wild = 0, read = 0;
+    for (uint32_t seed = 1; seed <= 20; seed++) {
+        uint32_t rng = seed * 2654435761u;
+        uint64_t tsf = 5000000ull, t = 10 * SEC;
+        psk_reset(&e);
+        for (unsigned minute = 0; minute < 20; minute++) {
+            t = feed_busy(&e, ap, t, 60, 12, &tsf, &rng);
+            psk_verdict_t v;
+            psk_evaluate(&e, ap, &v);
+            if (v.have_skew) {
+                read++;
+                if (v.ppm < 12 - 6 || v.ppm > 12 + 6) {
+                    wild++;
+                }
+            }
+        }
+        psk_verdict_t v;
+        psk_evaluate(&e, ap, &v);
+        accused += (v.changed || v.two_clocks) ? 1u : 0u;
+    }
+    CHECK(accused == 0, "one steady crystal, twenty minutes, twenty times: accused in %u",
+          accused);
+    CHECK(read >= 380 && wild == 0, "and of %u readings, %u were more than 6 ppm out", read,
+          wild);
+
+    /* THE TWIN: through the same receiver, a different radio is still a
+     * different radio. */
+    unsigned caught = 0;
+    for (uint32_t seed = 1; seed <= 20; seed++) {
+        uint32_t rng = seed * 2654435761u;
+        uint64_t tsf = 5000000ull, other = 900000000ull;
+        psk_reset(&e);
+        uint64_t t = feed_busy(&e, ap, 10 * SEC, 300, 12, &tsf, &rng);
+        (void)feed_busy(&e, ap, t + SEC, 300, 70, &other, &rng);
+        psk_verdict_t v;
+        psk_evaluate(&e, ap, &v);
+        caught += v.changed ? 1u : 0u;
+    }
+    CHECK(caught == 20, "a swapped radio through a busy receiver: caught in %u of 20", caught);
+}
+
+/* ONLY A BEACON IS A CLOCK READING, seen by a reviewer 2026-12-22. The lens
+ * handed over every frame that carries a timestamp, and a probe response
+ * carries one too - stamped, on a great many access points, when the reply
+ * was queued and not when it left. A reply that waited 400 ms is a second
+ * timeline behind the same address, and two of those in a minute was "two
+ * at once" in red against a router doing nothing wrong. */
+static void test_skew_fix_only_beacons_are_measured(void)
+{
+    banner("skew: a probe response is not a clock reading");
+    psk_engine_t e;
+    psk_reset(&e);
+    pharos_ev_dot11_t f;
+    memset(&f, 0, sizeof(f));
+    mk(f.a3, 0x22);
+    f.type = PHAROS_FT_MGMT;
+    uint64_t tsf = 5000000ull, local = 10 * SEC;
+    for (unsigned s = 0; s < 240; s++) {
+        for (unsigned k = 0; k < 10u; k++) {
+            f.subtype = PHAROS_ST_BEACON;
+            f.tsf = tsf;
+            psk_observe_frame(&e, &f, local + 200u);
+            if (k == 5u && s % 5u == 0u) {
+                f.subtype = PHAROS_ST_PROBE_RESP;
+                f.tsf = tsf - 400000ull;
+                psk_observe_frame(&e, &f, local + 3000u);
+            }
+            local += 100000ull;
+            tsf += 100000ull + 1ull; /* ten parts per million fast */
+        }
+    }
+    psk_verdict_t v;
+    psk_evaluate(&e, f.a3, &v);
+    CHECK(!v.two_clocks && !v.changed, "a router answering probes: %s",
+          v.two_clocks ? "two clocks at once" : v.changed ? "changed" : "steady");
+    CHECK(v.have_skew && v.ppm >= 8 && v.ppm <= 12, "and its crystal is measured: %s %d ppm",
+          v.have_skew ? "read" : "not read", (int)v.ppm);
+    /* Nothing but probe responses is nothing to measure. */
+    psk_reset(&e);
+    f.subtype = PHAROS_ST_PROBE_RESP;
+    for (unsigned s = 0; s < 120; s++) {
+        f.tsf = 5000000ull + (uint64_t)s * SEC;
+        psk_observe_frame(&e, &f, 10 * SEC + (uint64_t)s * SEC);
+    }
+    psk_evaluate(&e, f.a3, &v);
+    CHECK(!v.have_skew && !v.measuring && v.samples == 0, "probe responses alone were measured");
+    psk_observe_frame(&e, NULL, SEC);
+    psk_observe_frame(NULL, &f, SEC);
+}
+
 void test_skew(void)
 {
+    test_skew_fix_the_least_delayed_sample();
+    test_skew_fix_only_beacons_are_measured();
     test_skew_survives_a_hostile_tsf();
     test_skew_measures_a_crystal();
     test_skew_refuses_a_short_baseline();

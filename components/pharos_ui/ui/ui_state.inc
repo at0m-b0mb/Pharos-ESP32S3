@@ -85,6 +85,9 @@ static bool s_tower_on;
 /* The operator paused the ring from its own labelled row: that choice stands
  * until they undo it, unlike a check merely left open (see the idle block). */
 static bool s_ring_paused_by_hand;
+/* When a background watch last asked for the radio and a paused ring could
+ * not give it (ptw_left_open_lead), or 0. */
+static uint64_t s_lead_waiting_us;
 static const char *s_tower_pending; /* lens the rotation wants next */
 static unsigned s_home_sel;         /* which dot the side zones point at */
 static int s_home_tap = -1;         /* a dot touched on the glass, or -1 */
@@ -234,6 +237,14 @@ static void dur_str(unsigned s, char *b, size_t cap);
  * two are not the same once anything has been switched off. */
 static uint8_t s_home_map[PHAROS_HUD_HOME_MAX];
 static unsigned s_home_map_n;
+/* The rim as the home page was last handed it: each armed check's question
+ * and what its tick said, and which one had the radio. Kept so the console
+ * can say what the glass was told to draw (the `tower` command), which is
+ * the only way to check the rim without a photograph. */
+static uint8_t s_home_tick_group[PHAROS_HUD_TICK_MAX];
+static uint8_t s_home_tick_state[PHAROS_HUD_TICK_MAX];
+static unsigned s_home_tick_n;
+static int s_home_tick_live = -1;
 /* What a tap on the keeper does is what its second line says it does: the
  * paint that writes the line decides, and the tap reads the decision. */
 static bool s_home_clears;
@@ -282,27 +293,32 @@ typedef struct {
     const char *const *members; /* a family, NULL-terminated   */
 } ui_mode_t;
 
-static const char *const k_fam_attacked[] = {
-    "wifi.watch", "wifi.twin", "wifi.karma", "wifi.mirage", "wifi.harvest",
-    "wifi.squall", NULL };
-static const char *const k_fam_followed[] = {
-    "ble.vigil", "rf.rival", "mic.whisper", NULL };
-static const char *const k_fam_place[] = {
-    "wifi.census", "wifi.sentinel", "wifi.ward", "net.roster", "wifi.probe",
-    "wifi.spectrum", "sys.survey", NULL };
+/* THE FOUR QUESTIONS ARE pharos_halo.c'S (ph_group_members): the front
+ * page's four lights and these four pages read one table, so a light and the
+ * page it opens cannot list different checks. Place 1 + g is question g.
+ *
+ * What is NOT a question lives in MORE: the settings (the Ring's arming is a
+ * row of System now, and the session's grade a row of the report under THIS
+ * PLACE), walking to a transmitter, and grading your own tools. FIND IT was
+ * a place of its own and opened by hand on arrival, which stopped the ring
+ * for as long as somebody rested on it. */
 static const char *const k_fam_more[] = {
-    "sys.audit", "sys.ring", "train.footprint", "sys.aegis", NULL };
+    "sys.audit", "wifi.locate", "train.footprint", NULL };
 
 static const ui_mode_t k_modes[] = {
-    { "THE ROOM",   "what is around me",          NULL,          NULL },
-    { "ATTACKED?",  "is anyone attacking",        NULL,          k_fam_attacked },
-    { "FOLLOWED?",  "is anything following me",   NULL,          k_fam_followed },
-    { "THIS PLACE", "what is here, is it safe",   NULL,          k_fam_place },
-    { "FIND IT",    "walk me to it",              "wifi.locate", NULL },
-    { "MORE",       "settings, drills, session",  NULL,          k_fam_more },
+    { "THE ROOM",    "what is around me",          NULL, NULL },
+    { "ATTACKED?",   "is anyone attacking",        NULL, ph_group_attack },
+    { "FOLLOWED?",   "is anything following me",   NULL, ph_group_follow },
+    { "HACK TOOLS?", "is hacking gear nearby",     NULL, ph_group_tools },
+    { "THIS PLACE",  "what is here, is it safe",   NULL, ph_group_place },
+    { "MORE",        "settings and tools",       NULL, k_fam_more },
 };
 #define UI_MODE_N ((unsigned)(sizeof(k_modes) / sizeof(k_modes[0])))
 #define UI_MODE_TOOLS (UI_MODE_N - 1u)
+/* The place a question's light opens. */
+#define UI_MODE_OF_GROUP(g) (1u + (unsigned)(g))
+_Static_assert(sizeof(k_modes) / sizeof(k_modes[0]) == (unsigned)PH_GROUP_N + 2u,
+               "one place per question, plus THE ROOM and MORE");
 
 static unsigned s_mode_cursor;
 /* THE FAMILY PAGE. Which place, which page of its rows, when it was last
@@ -331,6 +347,11 @@ static bool s_browse_tools;
 #define PHAROS_PAINT_LOCK_MS 70
 
 static view_t s_view = VIEW_HOME;
+/* What was last PAINTED, and the gesture since, for telling the face which
+ * way a page change went (travel_tell in ui_nav.inc). */
+static view_t s_painted_view = VIEW_HOME;
+static unsigned s_painted_fam;
+static int s_travel_nav = -1;
 static unsigned s_detail_page;
 /* Which row the centre tap would open, as an absolute index across the whole
  * list. The page shown follows it, so moving the cursor off the bottom turns
@@ -521,24 +542,27 @@ static uint8_t s_alarm_band;
 /* REMEMBERED ACROSS BOOTS.
  *
  * A ring somebody spent a minute tuning and then lost to a power cycle is a
- * setting nobody tunes twice. Stored as a bitmap of armed watches plus a byte
- * of period per watch, keyed by POSITION in the ring order - which is a
- * deliberate trade: reordering the ring in a future firmware resets everyone's
- * choice, and that is better than a stale id-keyed map silently arming the
- * wrong watches. The version byte makes that reset explicit. */
-/* Bumped when the ring's SHAPE changes.
+ * setting nobody tunes twice. It is stored BY THE WATCH'S ID, as one blob
+ * whose bytes and rules live in pharos_tower.c (ptw_save, ptw_load) where a
+ * host test can reach them.
  *
- * The saved choice is keyed by position, so adding a watch shifts every
- * position after it. A version bump discards the old map rather than applying
- * it to the wrong watches - which is a deliberate, visible reset of somebody's
- * preferences, and far better than silently disarming the two newest sensors,
- * which is exactly what happened when Roster and Footprint were added. */
-#define RING_NVS_VERSION 2u
+ * It used to be a bitmap of sixteen keyed by POSITION, with a version byte
+ * that discarded the lot whenever the ring changed shape - "a deliberate,
+ * visible reset of somebody's preferences". Nobody saw it: an update that
+ * added a watch put every owner back on the shipped defaults, and a
+ * seventeenth watch had no bit to be saved in at all. That save is still
+ * read, once, by ptw_load_v2, and is removed the first time the ring is
+ * saved by name. */
+#define RING_NVS_KEY "ring_names"
+#define RING_NVS_V2 2u /* the position-keyed save, read but never written */
 
 unsigned pharos_ui_ring_count(void) { return s_tower.n; }
 
 uint32_t pharos_ui_ring_lap_ms(void) { return ptw_lap_ms(&s_tower); }
 bool pharos_ui_ring_running(void) { return s_tower_on; }
+/* What the owner chose, which is not the same thing while a page is open by
+ * hand: any open page holds the ring still, whatever was chosen. */
+bool pharos_ui_ring_chosen(void) { return !s_ring_paused_by_hand; }
 
 /* Hand the radio round the ring.
  *

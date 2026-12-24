@@ -335,6 +335,8 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
                 mk_mgmt(out, r->t_us, (r->emitted & 1u) ? PHAROS_ST_ASSOC_REQ
                                                         : PHAROS_ST_AUTH,
                         r->ap_bssid, client, jitter(r, -55, 4), 0, 0);
+                /* To an access point, address 3 is the network. */
+                memcpy(out->u.dot11.a3, r->ap_bssid, 6);
             }
         }
         r->emitted++;
@@ -661,6 +663,54 @@ bool pr_range_next(pr_range_t *r, pharos_event_t *out)
         r->emitted++;
         return true;
 
+    case PR_SCENARIO_TAMPER:
+        /* Three seconds of one ordinary network, and then for six seconds a
+         * second radio works on it three ways at once, the network's own
+         * beacons carrying on in between: an announcement that is not from
+         * the access point, telling everybody to move to channel 11; a
+         * beacon in its name whose elements do not parse; and sign-ins
+         * begun from a new invented address every time. Each is one family
+         * of evidence, and the three together are what one alone may not
+         * say. */
+        if (r->emitted >= 30u + 600u) return false;
+        if (r->emitted < 30u) {
+            r->t_us += 100000;
+            mk_drill_beacon(r, out, r->ap_bssid, 0);
+        } else {
+            const unsigned k = r->emitted - 30u;
+            r->t_us += 10000;
+            switch (k % 10u) {
+            case 0:
+                mk_drill_beacon(r, out, r->ap_bssid, 0);
+                break;
+            case 3:
+                mk_mgmt(out, r->t_us, PHAROS_ST_ACTION, BCAST, r->attacker,
+                        jitter(r, -40, 2), 0, 0);
+                memcpy(out->u.dot11.a3, r->ap_bssid, 6);
+                out->u.dot11.sec_flags |= PHAROS_SEC_F_CSA;
+                out->u.dot11.csa_channel = 11;
+                break;
+            case 6:
+                mk_drill_beacon(r, out, r->ap_bssid, 0);
+                out->u.dot11.rssi = jitter(r, -40, 2);
+                out->u.dot11.ie_count = 3;
+                out->u.dot11.sec_flags |= PHAROS_SEC_F_IE_BAD;
+                break;
+            default: {
+                const uint32_t x = xs(r);
+                uint8_t fake[6];
+                set_mac(fake, 0x02, (uint8_t)(x >> 24), (uint8_t)(x >> 16),
+                        (uint8_t)(x >> 8), (uint8_t)x, (uint8_t)k);
+                mk_mgmt(out, r->t_us, PHAROS_ST_AUTH, r->ap_bssid, fake,
+                        jitter(r, -40, 2), 0, 0);
+                memcpy(out->u.dot11.a3, r->ap_bssid, 6);
+                break;
+            }
+            }
+        }
+        r->emitted++;
+        return true;
+
     default:
         return false;
     }
@@ -744,12 +794,20 @@ static const pr_beat_t k_pmkid_beats[] = {
     { 18000, "The watch stays to listen. Nothing comes back: a PMKID harvest." },
 };
 
+static const pr_beat_t k_tamper_beats[] = {
+    { 0,    "One ordinary network, beaconing as it always does." },
+    { 3000, "A second radio tells its devices to move to channel 11." },
+    { 4000, "Broken beacons in its name, and sign-ins from invented addresses." },
+    { 6000, "Three kinds of forged frame at one network: that is somebody's hand." },
+};
+
 unsigned pr_range_beats(pr_scenario_t s, const pr_beat_t **beats)
 {
     switch (s) {
     case PR_SCENARIO_PAIR_SPAM:     *beats = k_pair_beats;    return 4;
     case PR_SCENARIO_HS_GRAB:       *beats = k_grab_beats;    return 4;
     case PR_SCENARIO_PMKID:         *beats = k_pmkid_beats;   return 4;
+    case PR_SCENARIO_TAMPER:        *beats = k_tamper_beats;  return 4;
     case PR_SCENARIO_BEACON_FLOOD:  *beats = k_mirage_beats;  return 4;
     case PR_SCENARIO_KARMA:         *beats = k_karma_beats;   return 4;
     case PR_SCENARIO_DEAUTH_FLOOD:  *beats = k_flood_beats;   return 5;
@@ -776,6 +834,7 @@ const char *pr_scenario_name(pr_scenario_t s)
     case PR_SCENARIO_PAIR_SPAM:     return "Pairing spam";
     case PR_SCENARIO_HS_GRAB:       return "Handshake grab";
     case PR_SCENARIO_PMKID:         return "PMKID harvest";
+    case PR_SCENARIO_TAMPER:        return "Network tampering";
     default:                        return "?";
     }
 }
@@ -805,6 +864,8 @@ const char *pr_scenario_teaches(pr_scenario_t s)
         return "Why a disconnect and then a handshake, repeated, is a capture.";
     case PR_SCENARIO_PMKID:
         return "Why silence only counts when somebody stayed to hear it.";
+    case PR_SCENARIO_TAMPER:
+        return "Why one odd frame is noted, and three kinds at one network are a hand.";
     default:
         return "";
     }
