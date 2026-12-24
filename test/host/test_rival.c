@@ -2119,6 +2119,12 @@ static void rival_sim(const sim_room_t *r, uint32_t seed, sim_out_t *o)
             spam_next += 1000000u / r->spam_hz + sim_rnd() % 10000u;
         }
         if ((t % 250000ull) == 0) { /* judged four times a second */
+            if (r->lens) {
+                /* Something is listening for Bluetooth all the time - its
+                 * own scan or the background observer - and the lens says
+                 * so on every judgement. */
+                prv_listen(&s, 250000ull);
+            }
             prv_evaluate(&s, t, &v);
             if (r->lens) {
                 prv_settle(&s, &shown, t, &v);
@@ -2287,6 +2293,383 @@ static void test_rival_a_second_run_is_a_second_attack(void)
     }
     g_sim_ring = NULL;
     g_sim_again_s = 0;
+}
+
+/* A PAUSE SOMEBODY COULD COUNT ALOUD. Found by the owner on the device,
+ * 2026-12-23: spam started, stopped, and started again, and the second run
+ * was not told. The test above waits ninety seconds between the two, and
+ * ninety was the only pause that worked.
+ *
+ * While it only overhears, the engine's windows are measured in time heard
+ * and a tenth to a quarter of the air is heard: four seconds of evidence is
+ * twenty on the wall, and it took that long again to let go. So a run that
+ * had stopped went on being IN USE for most of a minute, with the ring's
+ * clock of hostile advertisements still being wound - and a second run
+ * inside that minute was the first one, still going on, already told.
+ * Played here at every pause: under ten seconds never announced, twenty
+ * seconds one time in four, forty-five and over always.
+ *
+ * What ends an attack is not hearing it WHILE LISTENING, on the clock the
+ * world keeps: see PRV_LET_GO_US. The ring then needs its own fifteen
+ * seconds of quiet (PTW_EPISODE_QUIET_US), so a pause of twenty is two
+ * attacks and a pause of five is one that hiccupped. */
+static void test_rival_a_short_pause_is_still_a_pause(void)
+{
+    banner("rival: spam that stops for twenty seconds and starts again is told again");
+    static const int kinds[] = { SIM_ROTATE_MODELS, SIM_ONE_MODEL };
+    static const unsigned pauses[] = { 20, 30 };
+    static ptw_state_st ring;
+    g_sim_ring = &ring;
+    for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+        for (uint32_t seed = 1; seed <= 6; seed++) {
+            sim_out_t o;
+            for (unsigned p = 0; p < sizeof pauses / sizeof pauses[0]; p++) {
+                /* Twenty seconds of it, the pause, and twenty-five more. */
+                const unsigned again = 50u + pauses[p];
+                ptw_reset(&ring, 5000);
+                ptw_arm(&ring, "rf.rival", "Rival");
+                g_sim_episodes = g_sim_second_ms = 0;
+                g_sim_again_s = again;
+                const sim_room_t two = { 3, 250000, 0, 0, 20, kinds[k], 30, 50,
+                                         again + 25u, true, false };
+                rival_sim(&two, seed * 104729u, &o);
+                CHECK(g_sim_episodes == 2u,
+                      "kind %d #%u: a pause of %u s makes two attacks (%u told)",
+                      kinds[k], (unsigned)seed, pauses[p], g_sim_episodes);
+                CHECK(g_sim_second_ms >= again * 1000u &&
+                      g_sim_second_ms <= again * 1000u + 15000u,
+                      "kind %d #%u: after %u s the second is said %d ms after it began",
+                      kinds[k], (unsigned)seed, pauses[p],
+                      (int)g_sim_second_ms - (int)(again * 1000u));
+            }
+
+            /* THE TWIN: five seconds without it is the same attack, said
+             * once. Nothing here may make a hiccup a second alarm. */
+            ptw_reset(&ring, 5000);
+            ptw_arm(&ring, "rf.rival", "Rival");
+            g_sim_episodes = g_sim_second_ms = 0;
+            g_sim_again_s = 55;
+            const sim_room_t hiccup = { 3, 250000, 0, 0, 20, kinds[k], 30, 50, 80,
+                                        true, false };
+            rival_sim(&hiccup, seed * 104729u, &o);
+            CHECK(g_sim_episodes == 1u,
+                  "kind %d #%u: a pause of five seconds is one attack (%u told)",
+                  kinds[k], (unsigned)seed, g_sim_episodes);
+
+            /* And it is let go while the room is quiet: within twelve
+             * seconds of the last of it, not most of a minute. */
+            ptw_reset(&ring, 5000);
+            ptw_arm(&ring, "rf.rival", "Rival");
+            g_sim_episodes = g_sim_second_ms = 0;
+            g_sim_again_s = 0;
+            const sim_room_t once = { 3, 250000, 0, 0, 20, kinds[k], 30, 50, 100,
+                                      true, false };
+            rival_sim(&once, seed * 104729u, &o);
+            CHECK(o.first_alarm_ms >= 30000u && o.first_alarm_ms <= 40000u,
+                  "kind %d #%u: it was called (%u ms)", kinds[k], (unsigned)seed,
+                  o.first_alarm_ms);
+            CHECK(o.last_alarm_ms >= 50000u && o.last_alarm_ms <= 62000u,
+                  "kind %d #%u: IN USE was last said %d ms after it stopped",
+                  kinds[k], (unsigned)seed, (int)o.last_alarm_ms - 50000);
+        }
+    }
+    g_sim_ring = NULL;
+    g_sim_again_s = 0;
+}
+
+/* THE SAME SILENCE, LISTENED TO AND NOT. What lets a finding go early is
+ * eight seconds of LISTENING without its kind of advertisement, and each
+ * half of that sentence is a way to get it wrong. */
+static void test_rival_silence_is_only_silence_while_listening(void)
+{
+    banner("rival: eight seconds of silence ends it while listening, and not while deaf");
+    static prv_state_t s, deaf, lone;
+    prv_verdict_t v, shown;
+    uint8_t alen = 0;
+    unsigned n = 0;
+    memset(&shown, 0, sizeof shown);
+    prv_reset(&s);
+    prv_turn_end(&s, T0, 200);
+
+#define SPAM_ONE(state, at) do { \
+        const uint8_t a_[6] = { 0x02, 0x53, 0, (uint8_t)(n >> 8), (uint8_t)n, 0x09 }; \
+        const uint8_t *p_ = apple_pair((uint8_t)(1u + n % 14u), &alen); \
+        prv_observe_ble_adv((state), a_, NULL, p_, alen, -42, (at)); \
+        n++; \
+    } while (0)
+#define JUDGE(state) do { \
+        prv_evaluate((state), t, &v); \
+        prv_settle((state), &shown, t, &v); \
+        shown = v; \
+    } while (0)
+
+    /* A turn hears it in full and calls it. */
+    uint64_t t = T0 + 1000000ull, last_heard = 0;
+    prv_turn_begin(&s, t);
+    for (; t < T0 + 6000000ull; t += 1000ull) {
+        if (t % 50000ull == 25000ull) {
+            SPAM_ONE(&s, t);
+            last_heard = t;
+        }
+        if (t % 250000ull == 0) {
+            prv_listen(&s, 250000ull);
+            JUDGE(&s);
+        }
+    }
+    CHECK_EQ(v.band, PRV_BAND_ACTIVE);
+    prv_turn_end(&s, t, 200);
+
+    /* Half a minute of it overheard, four prompts a second, and the lens
+     * listening throughout. It never wavers - and the ring is told when
+     * the last prompt was HEARD, not when the windows last held one. */
+    unsigned not_active = 0, late_clock = 0;
+    for (; t < T0 + 36000000ull; t += 1000ull) {
+        if (t % 250000ull == 125000ull) {
+            SPAM_ONE(&s, t);
+            last_heard = t;
+        }
+        if (t % 250000ull == 0) {
+            prv_listen(&s, 250000ull);
+            JUDGE(&s);
+            if (v.band != PRV_BAND_ACTIVE) not_active++;
+            if (v.active_us != last_heard) late_clock++;
+        }
+    }
+    CHECK(not_active == 0 && (v.notes & PRV_NOTE_SUSTAINED),
+          "overheard and listening, it stands (%u judgements without it)", not_active);
+    CHECK(late_clock == 0,
+          "the ring's clock is the last prompt heard (%u judgements it was not)", late_clock);
+
+    /* Then nothing more is sent. Two futures from this instant. */
+    deaf = s;
+    const prv_verdict_t at_stop = shown;
+    const uint64_t stop = t;
+
+    /* And a third, first: ONE stranger walks past four seconds into the
+     * silence. One newcomer is not the attack going on - it takes two tells
+     * to be alive - so it is over nine seconds after the last prompt all
+     * the same. */
+    {
+        static prv_state_t one;
+        one = s;
+        unsigned still = 0;
+        for (uint64_t u = stop; u < stop + 12000000ull; u += 250000ull) {
+            if (u == stop + 4000000ull) {
+                const uint8_t a[6] = { 0x02, 0x57, 4, 3, 2, 1 };
+                prv_observe_ble_adv(&one, a, NULL, apple_pair(0x02, &alen), alen, -60, u);
+            }
+            prv_listen(&one, 250000ull);
+            prv_evaluate(&one, u, &v);
+            prv_settle(&one, &shown, u, &v);
+            shown = v;
+            if (u - last_heard >= 9000000ull && v.band == PRV_BAND_ACTIVE) still++;
+        }
+        CHECK(still == 0, "one passer-by does not keep it going (%u judgements IN USE)", still);
+        shown = at_stop;
+    }
+
+    /* FUTURE ONE: listening. It stands for eight seconds and is then over:
+     * not IN USE, not a lead, the radio not asked for, and the ring's clock
+     * left where the last prompt was. */
+    unsigned early = 0, late = 0, led = 0, asked = 0;
+    for (; t < stop + 20000000ull; t += 250000ull) {
+        prv_listen(&s, 250000ull);
+        JUDGE(&s);
+        const uint64_t since = t - last_heard;
+        if (since <= 7500000ull && v.band != PRV_BAND_ACTIVE) early++;
+        if (since >= 9000000ull && v.band == PRV_BAND_ACTIVE) late++;
+        if (v.notes & PRV_NOTE_LEAD) led++;
+        if (v.ask_turn) asked++;
+    }
+    CHECK(early == 0, "inside eight seconds it stood (%u judgements without it)", early);
+    CHECK(late == 0, "past nine it did not (%u judgements still IN USE)", late);
+    CHECK(led == 0 && asked == 0,
+          "an echo is not a lead (%u) and asks for nothing (%u)", led, asked);
+    CHECK(v.active_us == last_heard, "the ring's clock did not move after the last prompt");
+
+    /* One stranger walks past just after. Somebody new is not an attack:
+     * the windows were emptied, so there is nothing for him to complete. */
+    lone = s;
+    {
+        const uint8_t a[6] = { 0x02, 0x54, 1, 2, 3, 4 };
+        const uint8_t *p = apple_pair(0x02, &alen);
+        prv_observe_ble_adv(&lone, a, NULL, p, alen, -60, t);
+        prv_observe_ble_adv(&lone, a, NULL, p, alen, -60, t + 100000ull);
+        const uint64_t keep = t;
+        t += 250000ull;
+        prv_listen(&lone, 250000ull);
+        JUDGE(&lone);
+        CHECK(v.band < PRV_BAND_ACTIVE && !(v.notes & PRV_NOTE_LEAD) && !v.ask_turn,
+              "one stranger after it ended is not a lead (band %d)", (int)v.band);
+        t = keep;
+    }
+
+    /* And the next run has to earn its turn again: overheard, it is a lead
+     * that asks for the radio, not a finding. */
+    for (uint64_t u = t; u < t + 12000000ull; u += 1000ull) {
+        if (u % 100000ull == 0) SPAM_ONE(&s, u);
+        if (u % 250000ull == 0) prv_listen(&s, 250000ull);
+    }
+    t += 12000000ull;
+    JUDGE(&s);
+    CHECK((v.notes & PRV_NOTE_LEAD) && v.ask_turn && v.band < PRV_BAND_ACTIVE,
+          "the next run overheard is a lead that asks for its turn");
+
+    /* FUTURE TWO, THE TWIN: the same nine seconds, but nothing was
+     * listening (the observer was off; prv_listen is not called). Not
+     * hearing it then says nothing, and it stands. */
+    shown = at_stop;
+    unsigned dropped = 0;
+    for (t = stop; t < stop + 9000000ull; t += 250000ull) {
+        JUDGE(&deaf);
+        if (v.band != PRV_BAND_ACTIVE) dropped++;
+    }
+    CHECK(dropped == 0, "nine seconds deaf: it stood (%u judgements without it)", dropped);
+    /* The observer comes back and so do the prompts: never a wobble. */
+    for (; t < stop + 15000000ull; t += 1000ull) {
+        if (t % 250000ull == 125000ull) SPAM_ONE(&deaf, t);
+        if (t % 250000ull == 0) {
+            prv_listen(&deaf, 250000ull);
+            JUDGE(&deaf);
+            if (v.band != PRV_BAND_ACTIVE || (v.notes & PRV_NOTE_LEAD)) dropped++;
+        }
+    }
+    CHECK(dropped == 0, "and when hearing came back it was still standing (%u)", dropped);
+#undef SPAM_ONE
+#undef JUDGE
+}
+
+/* THE SAME FOR A FLOOD OF BARE ADDRESSES, which is counted in other windows
+ * than pairing prompts are: let go eight seconds after the last of it, and
+ * nothing left in those windows for the next judgement to call a lead. */
+static void test_rival_a_bare_flood_is_let_go_too(void)
+{
+    banner("rival: a flood of addresses with no payload is let go the same way");
+    static prv_state_t s;
+    prv_verdict_t v, shown;
+    unsigned n = 0;
+    memset(&shown, 0, sizeof shown);
+    prv_reset(&s);
+    prv_turn_end(&s, T0, 200);
+    uint64_t t = T0;
+    for (; t < T0 + 10000000ull; t += 250000ull) { /* the room is known */
+        prv_listen(&s, 250000ull);
+        prv_evaluate(&s, t, &v);
+        prv_settle(&s, &shown, t, &v);
+        shown = v;
+    }
+#define FLOOD_ONE(at) do { \
+        const uint8_t a_[6] = { 0x02, 0x58, 0, (uint8_t)(n >> 8), (uint8_t)n, 0x07 }; \
+        prv_observe_ble_adv(&s, a_, NULL, NULL, 0, (int8_t)(-50 + (int)(n % 3u)), (at)); \
+        n++; \
+    } while (0)
+    prv_turn_begin(&s, t);
+    for (; t < T0 + 15000000ull; t += 1000ull) {
+        if (t % 12500ull == 0) FLOOD_ONE(t);
+        if (t % 250000ull == 0) {
+            prv_listen(&s, 250000ull);
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, &shown, t, &v);
+            shown = v;
+        }
+    }
+    CHECK(v.band == PRV_BAND_ACTIVE && (v.notes & (PRV_NOTE_SPAM | PRV_NOTE_COHERENT)),
+          "the fixture is a flood (band %d, notes 0x%x)", (int)v.band, (unsigned)v.notes);
+    prv_turn_end(&s, t, 200);
+
+    /* Overheard for twenty seconds, sixteen new addresses a second. */
+    unsigned not_active = 0;
+    uint64_t last_heard = 0;
+    for (; t < T0 + 35000000ull; t += 1000ull) {
+        if (t % 62500ull == 31000ull) {
+            FLOOD_ONE(t);
+            last_heard = t;
+        }
+        if (t % 250000ull == 0) {
+            prv_listen(&s, 250000ull);
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, &shown, t, &v);
+            shown = v;
+            if (v.band != PRV_BAND_ACTIVE) not_active++;
+        }
+    }
+    CHECK(not_active == 0, "overheard, the flood stands (%u judgements without it)", not_active);
+
+    /* It stops. */
+    unsigned late = 0, led = 0, asked = 0;
+    for (; t < T0 + 60000000ull; t += 250000ull) {
+        prv_listen(&s, 250000ull);
+        prv_evaluate(&s, t, &v);
+        prv_settle(&s, &shown, t, &v);
+        shown = v;
+        if (t - last_heard >= 9000000ull && v.band == PRV_BAND_ACTIVE) late++;
+        if (v.notes & PRV_NOTE_LEAD) led++;
+        if (v.ask_turn) asked++;
+    }
+    CHECK(late == 0, "nine seconds after the last address it is over (%u still IN USE)", late);
+    CHECK(led == 0 && asked == 0,
+          "and what it left in the windows is no lead (%u) and asks for nothing (%u)",
+          led, asked);
+#undef FLOOD_ONE
+}
+
+/* ONE ADDRESS HAMMERING HAS NO TELL. It draws no new address and changes
+ * nothing about what it claims to be, so there is nothing whose absence
+ * could say it had stopped - and the rule above must leave it alone, even
+ * when two strangers happened to walk in while it was being called. */
+static void test_rival_a_hammer_is_not_let_go_for_want_of_strangers(void)
+{
+    banner("rival: one address hammering stands with no new address in sight");
+    static prv_state_t s;
+    prv_verdict_t v, shown;
+    uint8_t alen = 0;
+    memset(&shown, 0, sizeof shown);
+    prv_reset(&s);
+    prv_turn_end(&s, T0, 200);
+    static const uint8_t hammer[6] = { 0x02, 0x55, 9, 9, 9, 9 };
+    const uint8_t *p = apple_pair(0x0B, &alen);
+
+    uint64_t t = T0 + 1000000ull;
+    prv_turn_begin(&s, t);
+    for (; t < T0 + 7000000ull; t += 1000ull) {
+        if (t % 25000ull == 0) prv_observe_ble_adv(&s, hammer, NULL, p, alen, -40, t);
+        if (t % 250000ull == 0) {
+            prv_listen(&s, 250000ull);
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, &shown, t, &v);
+            shown = v;
+        }
+    }
+    CHECK(v.band == PRV_BAND_ACTIVE && v.pair_worst_addr >= PRV_SPAM_PAIR_RATE,
+          "the fixture is a hammer (band %d, busiest address %u)", (int)v.band,
+          (unsigned)v.pair_worst_addr);
+    prv_turn_end(&s, t, 200);
+
+    /* Overheard for forty seconds, eight a second. Two strangers in the
+     * first of them, then nobody new at all. */
+    unsigned not_active = 0, stale_clock = 0;
+    for (; t < T0 + 47000000ull; t += 1000ull) {
+        if (t % 125000ull == 0) prv_observe_ble_adv(&s, hammer, NULL, p, alen, -40, t);
+        if (t == T0 + 7300000ull || t == T0 + 7600000ull) {
+            const uint8_t a[6] = { 0x02, 0x56, 0, 0, 0, (uint8_t)(t / 100000ull) };
+            prv_observe_ble_adv(&s, a, NULL, apple_pair(0x03, &alen), alen, -70, t);
+        }
+        if (t % 250000ull == 0) {
+            prv_listen(&s, 250000ull);
+            prv_evaluate(&s, t, &v);
+            prv_settle(&s, &shown, t, &v);
+            shown = v;
+            if (v.band != PRV_BAND_ACTIVE) not_active++;
+            if (t - v.active_us > 500000ull) stale_clock++;
+        }
+    }
+    CHECK(not_active == 0,
+          "forty seconds of hammering overheard: let go on %u judgements", not_active);
+    /* And the ring's clock is wound by every judgement that still holds
+     * it. A hammer has no tell to date it by: the strangers who walked in
+     * forty seconds ago are not when it was last heard. */
+    CHECK(stale_clock == 0,
+          "the ring's clock ran behind a hammer on %u judgements", stale_clock);
 }
 
 /* OPENED BY HAND, IT HAS TO LET GO BY ITSELF. Found on the device, 2026-12-22:
@@ -3530,6 +3913,10 @@ void test_rival(void)
     test_rival_overheard_spam_gets_a_turn();
     test_rival_a_hint_asks_sooner();
     test_rival_a_second_run_is_a_second_attack();
+    test_rival_a_short_pause_is_still_a_pause();
+    test_rival_silence_is_only_silence_while_listening();
+    test_rival_a_bare_flood_is_let_go_too();
+    test_rival_a_hammer_is_not_let_go_for_want_of_strangers();
     test_rival_a_lens_held_open_lets_go();
     test_rival_how_long_a_finding_is_held();
     test_rival_a_crowd_does_not_hide_an_attack();

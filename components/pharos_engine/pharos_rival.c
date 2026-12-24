@@ -575,16 +575,10 @@ void prv_new_room(prv_state_t *s, uint64_t now_us)
     }
 }
 
-/* ---- the turn is the judge; see PRV_NOTE_LEAD in the header ------------ */
-void prv_turn_begin(prv_state_t *s, uint64_t now_us)
+/* The spam windows, emptied. The hardware table is kept - a Flipper on the
+ * desk is still on the desk. */
+static void windows_empty(prv_state_t *s, uint64_t now_us)
 {
-    if (!s) {
-        return;
-    }
-    prv_hearing(s, (uint16_t)PRV_HEAR_FULL, now_us);
-    /* The spam windows, emptied: whatever was overheard got this turn
-     * asked for, and may not also be the evidence it is judged on. The
-     * hardware table is kept - a Flipper on the desk is still on the desk. */
     s->adv_sec = 0;
     s->adv_slot = 0;
     memset(s->adv_distinct, 0, sizeof(s->adv_distinct));
@@ -605,6 +599,18 @@ void prv_turn_begin(prv_state_t *s, uint64_t now_us)
     s->coh_n = 0;
     s->coh_n_names = 0;
     s->coh_flood_us = 0;
+}
+
+/* ---- the turn is the judge; see PRV_NOTE_LEAD in the header ------------ */
+void prv_turn_begin(prv_state_t *s, uint64_t now_us)
+{
+    if (!s) {
+        return;
+    }
+    prv_hearing(s, (uint16_t)PRV_HEAR_FULL, now_us);
+    /* Whatever was overheard got this turn asked for, and may not also be
+     * the evidence it is judged on. */
+    windows_empty(s, now_us);
 
     s->turn_led = !s->confirmed && s->lead_us && now_us >= s->lead_us &&
                   (now_us - s->lead_us) < 2000000ull;
@@ -716,6 +722,31 @@ static bool still_standing(const prv_state_t *s, const prv_verdict_t *shown,
                           (now_us - s->turn_us) < PRV_SPAM_WINDOW_US);
 }
 
+/* Two tells within PRV_LET_GO_US of listening, up to now. */
+static bool tells_alive(const prv_state_t *s)
+{
+    return s->tell_n >= 2u && s->listen_us >= s->tell_listen_us[1] &&
+           (s->listen_us - s->tell_listen_us[1]) <= PRV_LET_GO_US;
+}
+
+/* Is the busiest address hammering? Then what the windows show needs no
+ * tell to be real: see PRV_LET_GO_US. */
+static bool hammering(const prv_verdict_t *v)
+{
+    return v->pair_worst_addr >= PRV_SPAM_PAIR_RATE;
+}
+
+/* The verdict with nothing being done in it: the tools that are here. */
+static void presence_only(prv_verdict_t *v, uint16_t doing)
+{
+    v->families = (uint8_t)(v->families & ~(PRV_FAM_ACTIVE | PRV_FAM_ONE_RADIO));
+    v->notes = (uint16_t)(v->notes & ~doing);
+    v->score = v->presence_score;
+    v->raw_score = v->presence_score;
+    v->band = band_of(v->score);
+    v->headline = prv_band_advice(v->band);
+}
+
 static void settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
                    prv_verdict_t *v)
 {
@@ -723,6 +754,23 @@ static void settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
     const bool raw = (v->families & PRV_FAM_ACTIVE) != 0;
     const uint16_t doing = PRV_NOTE_PAIR_SPAM | PRV_NOTE_SPAM | PRV_NOTE_COHERENT |
                            PRV_NOTE_MANY_NAMES | PRV_NOTE_NAMES_FORGED;
+
+    /* AN ECHO: the windows still hold it, tells were feeding it, and none
+     * has been heard for PRV_LET_GO_US of listening. It stopped. (On a turn
+     * it does not come to this: the windows there keep the wall clock and
+     * have drained first. And nothing need be said about `confirmed`: the
+     * next judgement finds nothing standing and withdraws it.) */
+    if (raw && tells_alive(s)) {
+        s->tell_fed = true;
+    } else if (raw && s->tell_fed && !hammering(v)) {
+        windows_empty(s, now_us);
+        presence_only(v, doing);
+        s->tell_fed = false;
+        return;
+    }
+    if (!raw) {
+        s->tell_fed = false;
+    }
 
     const uint64_t h_now = prv_heard_at(s, now_us);
     if (raw) {
@@ -757,12 +805,8 @@ static void settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
         s->lead_gap_us = 0; /* the first in a long while: no waiting */
     }
     s->lead_us = now_us;
-    v->families = (uint8_t)(v->families & ~(PRV_FAM_ACTIVE | PRV_FAM_ONE_RADIO));
-    v->notes = (uint16_t)((v->notes & ~doing) | PRV_NOTE_LEAD);
-    v->score = v->presence_score;
-    v->raw_score = v->presence_score;
-    v->band = band_of(v->score);
-    v->headline = prv_band_advice(v->band);
+    presence_only(v, doing);
+    v->notes |= PRV_NOTE_LEAD;
     v->ask_turn = (now_us >= s->turn_us) &&
                   (now_us - s->turn_us) >= s->lead_gap_us;
 }
@@ -778,7 +822,13 @@ void prv_settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
     const bool raw = (v->families & PRV_FAM_ACTIVE) != 0;
     settle(s, shown, now_us, v);
     if (raw && v->band >= PRV_BAND_ACTIVE) { /* a lead is shown below this */
-        s->active_us = now_us;
+        /* When it was last HEARD, where tells say when that was: the
+         * windows go on holding an attack after its last advertisement. */
+        const uint64_t at = (s->tell_fed && !hammering(v) && s->tell_wall_us &&
+                             s->tell_wall_us <= now_us) ? s->tell_wall_us : now_us;
+        if (at > s->active_us) {
+            s->active_us = at;
+        }
     }
     v->active_us = s->active_us;
     if (!s->on_turn && !s->confirmed && hinted(s, now_us)) {
@@ -1134,9 +1184,24 @@ static prv_one_radio_t find_one_radio(const prv_state_t *s, uint64_t now_us)
     return r;
 }
 
+/* One more thing no settled room does. Kept on a turn as well as off it:
+ * see PRV_LET_GO_US. */
+static void tell_note(prv_state_t *s, uint64_t t_us)
+{
+    s->tell_listen_us[1] = s->tell_listen_us[0];
+    s->tell_listen_us[0] = s->listen_us;
+    if (s->tell_n < 2u) {
+        s->tell_n++;
+    }
+    if (t_us > s->tell_wall_us) {
+        s->tell_wall_us = t_us;
+    }
+}
+
 /* One more thing no settled room does, while only overhearing. */
 static void hint_note(prv_state_t *s, int8_t rssi, uint64_t t_us)
 {
+    tell_note(s, t_us);
     if (s->turns && !s->on_turn) {
         s->hint_t[s->hint_i] = t_us;
         s->hint_rssi[s->hint_i] = rssi;
