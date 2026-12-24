@@ -572,6 +572,7 @@ void prv_new_room(prv_state_t *s, uint64_t now_us)
 {
     if (s) {
         s->new_room_until_us = prv_heard_at(s, now_us) + PRV_NEW_ROOM_US;
+        /* And what the last room wore is not what this one wears. */
     }
 }
 
@@ -601,6 +602,26 @@ static void windows_empty(prv_state_t *s, uint64_t now_us)
     s->coh_flood_us = 0;
 }
 
+/* ---- what the room wears; see PRV_KEEN_MODELS in the header ------------ */
+/* One overheard judgement's worth of the room. A window is PRV_SPAM_WINDOW_US
+ * of heard time, the same length the counts themselves are kept for. */
+static void room_learn(prv_state_t *s, uint8_t models, uint64_t h_now)
+{
+    if (!s->room_open) {
+        s->room_open = true;
+        s->room_now = 0;
+        s->room_h_us = h_now;
+    } else if (h_now < s->room_h_us || (h_now - s->room_h_us) >= PRV_SPAM_WINDOW_US) {
+        s->room_wears = s->room_now;
+        s->room_known = true;
+        s->room_now = 0;
+        s->room_h_us = h_now;
+    }
+    if (models > s->room_now) {
+        s->room_now = models;
+    }
+}
+
 /* ---- the turn is the judge; see PRV_NOTE_LEAD in the header ------------ */
 void prv_turn_begin(prv_state_t *s, uint64_t now_us)
 {
@@ -616,6 +637,9 @@ void prv_turn_begin(prv_state_t *s, uint64_t now_us)
                   (now_us - s->lead_us) < 2000000ull;
     s->turn_hinted = !s->confirmed && s->hint_us && now_us >= s->hint_us &&
                      (now_us - s->hint_us) < 2000000ull;
+    s->turn_keen = s->keen_us && now_us >= s->keen_us &&
+                   (now_us - s->keen_us) < 2000000ull;
+    s->turn_models = 0;
     memset(s->hint_t, 0, sizeof(s->hint_t));
     s->turns = true;
     s->on_turn = true;
@@ -634,7 +658,17 @@ void prv_turn_end(prv_state_t *s, uint64_t now_us, uint16_t permil_after)
         if (s->turn_saw) {
             s->lead_gap_us = 0;
             s->hint_gap_us = 0;
+            s->keen_gap_us = 0;
         } else {
+            /* A look that found nothing saw the room, and what the room is
+             * wearing. */
+            s->room_wears = s->turn_models;
+            s->room_known = true;
+            if (s->turn_keen) {
+                const uint64_t g = s->keen_gap_us * 2ull;
+                s->keen_gap_us = !g ? PRV_KEEN_GAP_US
+                               : (g > PRV_LEAD_GAP_MAX_US) ? PRV_LEAD_GAP_MAX_US : g;
+            }
             if (s->turn_hinted) {
                 const uint64_t g = s->hint_gap_us * 2ull;
                 s->hint_gap_us = !g ? PRV_HINT_GAP_US
@@ -657,8 +691,14 @@ void prv_turn_end(prv_state_t *s, uint64_t now_us, uint16_t permil_after)
     s->on_turn = false;
     s->turn_led = false;
     s->turn_hinted = false;
+    s->turn_keen = false;
     s->turn_us = now_us;
     prv_hearing(s, permil_after, now_us);
+    /* A window of the room begins again here, so that the first keen wait
+     * (PRV_KEEN_GAP_US) is over before it closes: a keen lead that is still
+     * there when its wait is up gets its second look before what it shows
+     * is taken for the room. */
+    s->room_open = false;
 }
 
 static prv_band_t band_of(uint8_t score)
@@ -777,6 +817,9 @@ static void settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
         s->raw_us = h_now;
     }
 
+    if (s->on_turn && v->pair_models > s->turn_models) {
+        s->turn_models = v->pair_models;
+    }
     if (!raw) {
         if (still_standing(s, shown, now_us, h_now)) {
             *v = *shown;
@@ -784,6 +827,7 @@ static void settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
             v->notes = (uint16_t)((v->notes | PRV_NOTE_SUSTAINED) & ~PRV_NOTE_LEAD);
         } else {
             s->confirmed = false;
+            room_learn(s, v->pair_models, h_now);
         }
         return;
     }
@@ -805,10 +849,27 @@ static void settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,
         s->lead_gap_us = 0; /* the first in a long while: no waiting */
     }
     s->lead_us = now_us;
+    /* Before the verdict is cut down to presence: is this the crowd's lead
+     * again, or one with models the room has never worn? */
+    const uint64_t since = now_us >= s->turn_us ? now_us - s->turn_us : 0ull;
+    const bool keen = s->room_known &&
+                      v->pair_models >= (unsigned)s->room_wears + PRV_KEEN_MODELS;
+    if (keen && (!s->keen_us || now_us < s->keen_us ||
+                 (now_us - s->keen_us) > PRV_LEAD_GAP_MAX_US)) {
+        s->keen_gap_us = 0; /* the first in a long while */
+    }
+    const bool keen_free = keen && now_us >= s->turn_us && since >= s->keen_gap_us;
+    if (!keen_free) {
+        /* The room, or a look has just said so: see PRV_KEEN_GAP_US. */
+        room_learn(s, v->pair_models, h_now);
+    }
     presence_only(v, doing);
     v->notes |= PRV_NOTE_LEAD;
-    v->ask_turn = (now_us >= s->turn_us) &&
-                  (now_us - s->turn_us) >= s->lead_gap_us;
+    v->ask_turn = (now_us >= s->turn_us) && since >= s->lead_gap_us;
+    if (keen_free) {
+        v->ask_turn = true;
+        s->keen_us = now_us;
+    }
 }
 
 void prv_settle(prv_state_t *s, const prv_verdict_t *shown, uint64_t now_us,

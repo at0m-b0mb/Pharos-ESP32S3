@@ -398,6 +398,81 @@ typedef enum {
  * Eight seconds: a tool heard twice a second leaves a gap that long about
  * once in ten million; one heard once a second, once in three thousand. */
 #define PRV_LET_GO_US 8000000ull /* listening time, which is wall time */
+
+/* ---- A LEAD THE ROOM HAS NOT WORN OUT ----------------------------------
+ *
+ * A lead that a look does not bear out makes the next one wait, and that is
+ * what keeps a crowd from costing a look every few seconds. But it made
+ * EVERY lead wait, and a crowd raises leads all day: in a concourse eight
+ * minutes old the wait had grown to minutes, real spam raised a lead inside
+ * it and waited with the rest. Twenty seconds of it at twenty prompts a
+ * second was called 4 times in 12; forty seconds, 7 in 12, twenty-one
+ * seconds in.
+ *
+ * The two leads were not alike. The crowd's had three accessory models in
+ * its window, the three it had had all morning. The spam's had sixteen. No
+ * other count told them apart - addresses, new ones a second, how many sat
+ * at one signal level all overlap, because people walking through are
+ * address churn by every count there is - but what a room is WEARING is a
+ * fact about the room, steady from minute to minute, and a tool that
+ * rotates its payload cannot help adding to it.
+ *
+ * So the engine keeps what the room wears: the most pairing models its
+ * windows showed in the last window it overheard, or on the last look
+ * that found nothing, whichever is the later. A lead with PRV_KEEN_MODELS
+ * more than what the room wears is KEEN, and a keen lead does not wait for
+ * the crowd's lead to be forgiven.
+ *
+ * It is still only a lead. It asks; the turn judges, as ever.
+ *
+ * What the room wears is learned from two places and not from a third:
+ *   - windows nobody had cause to doubt: a judgement that was not keen;
+ *   - a look that found nothing: what its own windows showed is the room,
+ *     seen properly, with nothing wrong in it;
+ *   - NOT from a keen lead that is free to ask. If the look it is sent
+ *     after comes too late, what it showed must not become the room: the
+ *     next run would be no news, and start, stop, start again is where all
+ *     of this began.
+ *
+ * And it has a wait of its own, for the crowd that really is varied, or
+ * has just arrived: a keen look that finds nothing makes the next keen
+ * lead wait PRV_KEEN_GAP_US, doubling. Inside that wait what the windows
+ * show IS learned, since a look has just said it is only the room; so a
+ * varied crowd costs a look or two and is then known.
+ *
+ * The first wait is shorter than a window of the room on purpose. A window
+ * is PRV_SPAM_WINDOW_US of HEARD time, seventeen seconds on the wall at a
+ * quarter of a scan, and one begins again at the end of every look: so a
+ * keen lead still there after fifteen seconds gets its second look before
+ * what it shows can be taken for the room. A missed run followed by the
+ * real one is caught by that; a varied crowd pays for it once.
+ *
+ * Tried and taken out, because no room that could be built showed any
+ * difference: holding the room's windows shut for a while after an attack
+ * is let go, so that its remains are not learned (in 216 runs of start,
+ * stop, start in three crowds the second run was announced exactly as
+ * often with it as without); and remembering the last four windows of the
+ * room, not the last one (crowds of 3 to 24 kinds of accessory, and every
+ * kind of spam in them: the same looks and the same calls, run for run);
+ * and forgetting the room on prv_new_room(). A window closes seventeen
+ * seconds after arriving anywhere, which is forgetting enough; and until
+ * it does, somebody who walks INTO an attack is better served by what the
+ * last room wore than by nothing.
+ *
+ * Tried and put back, because a room did show the difference: leaving a
+ * look that found nothing out of what the room wears. A crowd that turns
+ * varied then costs two looks, not one, and on a passing train, where a
+ * look is sometimes wrong (an older fault), three times the false alarms.
+ *
+ * What it does not do, said plainly:
+ *   - Spam that repeats ONE model from many addresses adds one model to
+ *     the room, and names with no pairing payload add none. Neither is
+ *     keen; both wait as before.
+ *   - A room wearing thirteen kinds or more leaves no space above it: the
+ *     table holds sixteen. Nothing is keen there.
+ *   - A quiet room has no wait to skip. Nothing changes in it. */
+#define PRV_KEEN_MODELS      3
+#define PRV_KEEN_GAP_US 15000000ull /* after a keen look that found nothing */
 #define PRV_HINT_WINDOW_US  5000000ull /* wall time */
 #define PRV_HINT_GAP_US   180000000ull /* after a wrong one; doubles */
 #define PRV_HINT_SLOTS     12
@@ -773,6 +848,20 @@ typedef struct {
     int8_t hint_rssi[PRV_HINT_SLOTS];
     uint8_t hint_i;
     bool turn_hinted;     /* this turn was asked for by a hint only   */
+    /* See PRV_KEEN_MODELS. What the room wears: the most pairing models
+     * in the last window closed, and in the window still open. */
+    uint8_t room_wears;
+    /* Nothing is keen until a first window has closed. A keen look wasted
+     * in the first seconds is paid for ten minutes later: the wait it
+     * earns doubles, and is not forgiven sooner than that. */
+    bool room_known;
+    uint8_t turn_models;  /* the most this look's own windows have shown */
+    uint8_t room_now;
+    bool room_open;       /* a window is open, begun at room_h_us        */
+    uint64_t room_h_us;   /* hearing clock: when the open window began   */
+    uint64_t keen_us;     /* when a keen lead last asked                 */
+    uint64_t keen_gap_us; /* ...and how long the next one waits          */
+    bool turn_keen;       /* this turn was asked for by a keen lead      */
     uint64_t hint_us;     /* when a hint was last in view             */
     uint64_t hint_gap_us; /* how long after a turn before the next    */
 
